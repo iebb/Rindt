@@ -1,0 +1,13 @@
+[telegram]
+api_key = "REPLACE_WITH_TELEGRAM_APP_HASH"
+api_id = 0
+bot_token = "REPLACE_WITH_TELEGRAM_BOT_TOKEN"
+target_user_id = 0
+allowed_user_ids = [] # Defaults to target_user_id; add private bot user IDs here.
+session = ".local/telegram"
+
+[justcall]
+accounts = ".local/accounts.json"
+monitor = "bin/justcall-monitor"
+ca = "certs/juphoon-ca.pem"
+record_after_seconds = 20

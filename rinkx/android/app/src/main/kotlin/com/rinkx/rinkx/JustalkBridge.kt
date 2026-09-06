@@ -1,0 +1,798 @@
+package com.rinkx.rinkx
+
+import android.Manifest
+import android.app.Activity
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.telephony.TelephonyManager
+import com.justalk.cloud.avatar.ZpandTimer
+import com.justalk.cloud.lemon.MtcCall
+import com.justalk.cloud.lemon.MtcCallConstants
+import com.justalk.cloud.lemon.MtcCallDbJNI
+import com.justalk.cloud.lemon.MtcCliCfgJNI
+import com.justalk.cloud.lemon.MtcCliDbJNI
+import com.justalk.cloud.lemon.MtcCliJNI
+import com.justalk.cloud.lemon.MtcConstants
+import com.justalk.cloud.lemon.MtcMediaConstants
+import com.justalk.cloud.lemon.MtcProfJNI
+import com.justalk.cloud.lemon.MtcSmgwJNI
+import com.justalk.cloud.lemon.MtcUeDbJNI
+import com.justalk.cloud.lemon.MtcUser
+import com.justalk.cloud.lemon.MtcVerJNI
+import com.justalk.cloud.zmf.ZmfAudio
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONObject
+
+class JustalkBridge(
+    context: Context,
+    messenger: BinaryMessenger,
+) : MethodChannel.MethodCallHandler {
+    private val activity = context as Activity
+    private val appContext = context.applicationContext
+    private val channel = MethodChannel(messenger, "rinkx/voice")
+    private val main = Handler(Looper.getMainLooper())
+    private val lock = Any()
+    private val cookie = AtomicLong(0)
+    private var initialized = false
+    private var registered = false
+    private var routerReady = false
+    private var pending: MethodChannel.Result? = null
+    private var pendingDial: Pair<MethodCall, MethodChannel.Result>? = null
+    private var registration: Map<String, String> = emptyMap()
+    private var registerGateway = true
+    private var activeAccountKey = ""
+    private var activeCallId: Int? = null
+    private var callState = "idle"
+    private var recordingPath: String? = null
+    private var audioStarted = false
+    private var previousAudioMode = AudioManager.MODE_NORMAL
+    private var muted = false
+    private var speaker = false
+
+    init {
+        instance = this
+        channel.setMethodCallHandler(this)
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "login" -> startLogin(call, result)
+            "logout" -> main.post { logout(result) }
+            "syncSmsAccounts" -> syncSmsAccounts(call, result)
+            "dial" -> startDial(call, result)
+            "hangup" -> main.post { hangup(result) }
+            "startRecording" -> main.post { startRecording(result) }
+            "stopRecording" -> main.post { stopRecording(result) }
+            "setMuted" -> main.post { setMuted(call, result) }
+            "setSpeaker" -> main.post { setSpeaker(call, result) }
+            "sendDtmf" -> main.post { sendDtmf(call, result) }
+            "deviceInfo" -> result.success(deviceInfo())
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun startLogin(call: MethodCall, result: MethodChannel.Result) {
+        val e164: String
+        val sipPassword: String
+        val password: String
+        val rootDer: String
+        try {
+            e164 = requireArgument(call, "e164")
+            registerGateway = call.argument<Boolean>("registerGateway") != false
+            sipPassword = if (registerGateway) requireArgument(call, "sipPwd") else ""
+            password = requireArgument(call, "password")
+            rootDer = requireArgument(call, "rootDer")
+            activeAccountKey = requireArgument(call, "accountKey")
+        } catch (error: IllegalArgumentException) {
+            result.error("invalid_argument", error.message, null)
+            return
+        }
+        synchronized(lock) {
+            if (pending != null) {
+                result.error("login_in_progress", "Router login is already running", null)
+                return
+            }
+            pending = result
+        }
+        registration = mapOf(
+            "SipNumber" to e164,
+            "SipPwd" to sipPassword,
+            "SipFlag" to "4",
+            "ChannelId" to "kcc",
+            "DeleteIntCode" to "1",
+            "AuthnamePrefix" to "CMIJEGOM",
+        )
+        main.post {
+            try {
+                initialize()
+                configureAndLogin(e164, password, rootDer)
+            } catch (error: Throwable) {
+                finishError("native_init", error.message ?: error.javaClass.simpleName)
+            }
+        }
+        main.postDelayed({
+            synchronized(lock) {
+                if (pending != null) finishError("timeout", "Router registration timed out")
+            }
+        }, 30_000)
+    }
+
+    private fun deviceInfo(): Map<String, String> {
+        val telephony = appContext.getSystemService(TelephonyManager::class.java)
+        val permitted = activity.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+        return mapOf(
+            "model" to Build.MODEL,
+            "deviceName" to Build.MODEL,
+            "msisdn" to if (permitted) runCatching { telephony.line1Number }.getOrNull().orEmpty() else "",
+            "version" to if (permitted) runCatching { telephony.deviceSoftwareVersion }.getOrNull().orEmpty() else "",
+            "imsi" to if (permitted) runCatching { telephony.subscriberId }.getOrNull().orEmpty() else "",
+        )
+    }
+
+    private fun initialize() {
+        if (initialized) return
+        System.loadLibrary("zmf")
+        System.loadLibrary("mtc")
+        val base = File(appContext.filesDir, "voice").apply { mkdirs() }
+        val profiles = File(base, "profiles").apply { mkdirs() }
+        val logs = File(base, "log").apply { mkdirs() }
+        MtcCliCfgJNI.Mtc_CliCfgSetLogLevel(3)
+        MtcCliCfgJNI.Mtc_CliCfgSetLogDir(logs.absolutePath)
+        MtcCliCfgJNI.Mtc_CliCfgSetLogPrint(true)
+        MtcCliCfgJNI.Mtc_CliCfgSetProvisionUnreadable(true)
+        MtcCliCfgJNI.Mtc_CliCfgSetAppVer(appContext.packageManager
+            .getPackageInfo(appContext.packageName, 0).longVersionCode.toString())
+        MtcCliCfgJNI.Mtc_CliCfgSetContext(appContext)
+        ZpandTimer.init(appContext, appContext.packageName)
+        check(MtcCliJNI.Mtc_CliInit(profiles.absolutePath, 0) == 0) {
+            "Mtc_CliInit failed"
+        }
+        check(MtcCliJNI.Mtc_CliSetJavaNotify(
+            "com/rinkx/rinkx/JustalkBridge",
+            "notified",
+        ) == 0) { "Mtc_CliSetJavaNotify failed" }
+        check(ZmfAudio.initialize(appContext) == 0) { "ZmfAudio initialize failed" }
+        initialized = true
+    }
+
+    private fun configureAndLogin(e164: String, password: String, rootDer: String) {
+        val profile = MessageDigest.getInstance("MD5")
+            .digest(e164.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+            .take(11)
+        File(File(appContext.filesDir, "voice/profiles"), profile).mkdirs()
+        check(MtcCliJNI.Mtc_CliOpen(profile) == 0) { "Mtc_CliOpen failed" }
+        MtcUeDbJNI.Mtc_UeDbSetUserName(e164)
+        MtcUeDbJNI.Mtc_UeDbSetNetwork(SERVER)
+        MtcUeDbJNI.Mtc_UeDbSetAppKey(APP_KEY)
+        MtcUeDbJNI.Mtc_UeDbSetPassword(password)
+        MtcUeDbJNI.Mtc_UeDbSetIdType(3)
+        MtcCallDbJNI.Mtc_CallDbSetCMCCVersionEnable(false)
+        MtcCliDbJNI.Mtc_CliDbApplyAll()
+        MtcProfJNI.Mtc_ProfSaveProvision()
+        MtcCliDbJNI.Mtc_CliDbSetHttpProxy("")
+        MtcCliDbJNI.Mtc_CliDbSetForceLogin(true)
+        MtcCliDbJNI.Mtc_CliDbSetTrustCert("test", rootDer)
+        MtcCliDbJNI.Mtc_CliDbSetTlsOnly(true)
+        MtcCliDbJNI.Mtc_CliDbSetStsEnable(false)
+        MtcCliDbJNI.Mtc_CliDbSetStsLoginEnable(true)
+        MtcCliDbJNI.Mtc_CliDbSetStsUploadType(1)
+        MtcCallDbJNI.Mtc_CallDbSetTtoRecv(false)
+        MtcCallDbJNI.Mtc_CallDbSetTtoSend(false)
+        MtcCallDbJNI.Mtc_CallDbSetStsEnable(true)
+        MtcCallDbJNI.Mtc_CallDbSetDirectConnectEnable(false)
+        MtcCallDbJNI.Mtc_CallDbSetMaxPtime(0)
+        MtcCallDbJNI.Mtc_CallDbSetPtime(0)
+        val codecCount = MtcCallDbJNI.Mtc_CallDbGetSuptAudioCodecCount()
+        for (index in 0 until codecCount) {
+            val codec = MtcCallDbJNI.Mtc_CallDbGetSuptAudioCodec(index)
+            MtcCallDbJNI.Mtc_CallDbSetAudioCodecEnable(codec, codec == "PCMA")
+        }
+        MtcCallDbJNI.Mtc_CallDbSetAudioRtxEnable(false)
+        MtcCallDbJNI.Mtc_CallDbSetTmmbrEnable(false)
+        MtcCallDbJNI.Mtc_CallDbSetRpsiEnable(false)
+        MtcCallDbJNI.Mtc_CallDbSetAudioRed(false)
+        MtcCallDbJNI.Mtc_CallDbSetSrtpCryptoType(0)
+        MtcCallDbJNI.Mtc_CallDbSetSrtpAuthRtp(false)
+        MtcProfJNI.Mtc_ProfSaveProvision()
+        check(MtcCliJNI.Mtc_CliStart() == 0) { "Mtc_CliStart failed" }
+        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.TERMINAL_SW_VERSION", Build.VERSION.RELEASE)
+        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.TERMINAL_MODEL", Build.MODEL)
+        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.TERMINAL_VENDOR", Build.MANUFACTURER)
+        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.CLIENT_VERSION", MtcVerJNI.Mtc_GetLemonVersion())
+        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.LANG", Locale.getDefault().toString())
+        check(MtcCliJNI.Mtc_CliLogin(1, null) == 0) { "Mtc_CliLogin failed" }
+    }
+
+    private fun handleNotify(name: String, info: String?) {
+        when (name) {
+            "MtcCliServerLoginOkNotification" -> main.post {
+                routerReady = true
+                if (registerGateway) {
+                    emitAccountStatus("registering")
+                    val params = JSONObject(registration).toString()
+                    if (MtcSmgwJNI.Mtc_SmgwUpdateStatus(cookie.incrementAndGet(), 4, params) != 0) {
+                        finishError("sip_register", "SipGateway updateStatus failed to start")
+                    }
+                } else {
+                    emitAccountStatus("online")
+                    finishSuccess(false)
+                }
+            }
+            "MtcCliServerLoginDidFailNotification" -> {
+                emitAccountStatus("failed", info ?: "Router login failed")
+                finishError("router_login", info ?: "Router login failed")
+            }
+            "MtcCliInactiveNotification" -> {
+                routerReady = false
+                registered = false
+                emitAccountStatus("failed", "Router session inactive")
+            }
+            "MtcSmgwUpdateStatusOkNotification" -> {
+                emitAccountStatus("online")
+                finishSuccess(true)
+            }
+            "MtcSmgwUpdateStatusFailNotification" -> {
+                emitAccountStatus("failed", info ?: "SipGateway registration failed")
+                finishError("sip_register", info ?: "SipGateway registration failed")
+            }
+            "MtcSmgwMessageRecvNotification" -> emitSms(info)
+            MtcCallConstants.MtcCallIncomingNotification -> {
+                emitCall("incoming", info)
+            }
+            MtcCallConstants.MtcCallTryingNotification -> emitCall("dialing", info)
+            MtcCallConstants.MtcCallAlertedNotification -> emitCall("ringing", info)
+            MtcCallConstants.MtcCallConnectingNotification -> emitCall("connecting", info)
+            MtcCallConstants.MtcCallTalkingNotification -> emitCall("connected", info)
+            MtcCallConstants.MtcCallDidTermNotification,
+            MtcCallConstants.MtcCallTermedNotification -> finishCall(info)
+        }
+    }
+
+    private fun emitSms(info: String?) {
+        val payload = try {
+            JSONObject(info ?: return)
+        } catch (_: Throwable) {
+            return
+        }
+        val text = payload.optString("MtcSmgwMessageKey")
+        val sender = payload.optString("MtcSmgwMessageFromKey")
+        if (text.isEmpty() || sender.isEmpty()) return
+        val receivedTime = System.currentTimeMillis()
+        val serverTime = payload.optLong("MtcSmgwMessageTimeKey", receivedTime)
+        val sentTime = if (serverTime < 1_626_364_800_000L) receivedTime else serverTime
+        SmsMessageReceiver.send(
+            appContext,
+            activeAccountKey,
+            registration["SipNumber"].orEmpty(),
+            sender,
+            text,
+            sentTime,
+        )
+    }
+
+    private fun finishSuccess(gatewayRegistered: Boolean) {
+        takePending()?.let { result ->
+            main.post {
+                registered = gatewayRegistered
+                if (gatewayRegistered) {
+                    try {
+                        val service = Intent(appContext, InboxSyncService::class.java)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            appContext.startForegroundService(service)
+                        } else {
+                            appContext.startService(service)
+                        }
+                    } catch (_: Throwable) {
+                        // The Router remains connected while the app process is alive.
+                    }
+                }
+                result.success(mapOf(
+                    "loggedIn" to true,
+                    "status" to if (gatewayRegistered) "registered" else "connected",
+                ))
+            }
+        }
+    }
+
+    private fun emitAccountStatus(state: String, detail: String = "") {
+        if (activeAccountKey.isEmpty()) return
+        main.post {
+            channel.invokeMethod("accountStatus", mapOf(
+                "accountKey" to activeAccountKey,
+                "state" to state,
+                "detail" to detail,
+            ))
+        }
+    }
+
+    private fun finishError(code: String, message: String) {
+        takePending()?.let { result ->
+            main.post {
+                cleanupNative()
+                result.error(code, message, null)
+            }
+        }
+    }
+
+    private fun takePending(): MethodChannel.Result? = synchronized(lock) {
+        val result = pending
+        pending = null
+        result
+    }
+
+    private fun logout(result: MethodChannel.Result) {
+        takePending()?.error("login_cancelled", "Router login was cancelled", null)
+        pendingDial?.second?.error("dial_cancelled", "The call was cancelled", null)
+        pendingDial = null
+        activeCallId?.let {
+            MtcCall.Mtc_CallTerm(it, MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL, "")
+        }
+        cleanupNative()
+        appContext.stopService(Intent(appContext, InboxSyncService::class.java))
+        result.success(null)
+    }
+
+    private fun cleanupNative() {
+        emitAccountStatus("offline")
+        stopRecordingInternal()
+        stopAudio()
+        if (initialized) {
+            try {
+                if (registered) {
+                    MtcSmgwJNI.Mtc_SmgwUpdateStatus(
+                        cookie.incrementAndGet(),
+                        3,
+                        JSONObject(registration).toString(),
+                    )
+                }
+                MtcCliJNI.Mtc_CliLogout()
+                MtcCliJNI.Mtc_CliStop()
+                MtcCliJNI.Mtc_CliClose()
+                MtcCliJNI.Mtc_CliDestroy()
+            } catch (_: Throwable) {
+            }
+            try {
+                ZmfAudio.terminate()
+            } catch (_: Throwable) {
+            }
+        }
+        initialized = false
+        registered = false
+        routerReady = false
+        activeCallId = null
+        activeAccountKey = ""
+        callState = "idle"
+        muted = false
+        speaker = false
+    }
+
+    private fun syncSmsAccounts(call: MethodCall, result: MethodChannel.Result) {
+        val accounts = call.argument<List<Map<String, Any?>>>("accounts").orEmpty()
+        main.post {
+            try {
+                workerServices.forEachIndexed { index, serviceClass ->
+                    if (index < accounts.size) {
+                        val account = accounts[index]
+                        val service = Intent(appContext, serviceClass).apply {
+                            action = SmsRouterService.ACTION_CONFIGURE
+                            putExtra(
+                                SmsRouterService.EXTRA_ACCOUNT_KEY,
+                                account["accountKey"]?.toString().orEmpty(),
+                            )
+                            putExtra(
+                                SmsRouterService.EXTRA_E164,
+                                account["e164"]?.toString().orEmpty(),
+                            )
+                            putExtra(
+                                SmsRouterService.EXTRA_PASSWORD,
+                                account["password"]?.toString().orEmpty(),
+                            )
+                            putExtra(
+                                SmsRouterService.EXTRA_SIP_PASSWORD,
+                                account["sipPwd"]?.toString().orEmpty(),
+                            )
+                            putExtra(
+                                SmsRouterService.EXTRA_ROOT_DER,
+                                account["rootDer"]?.toString().orEmpty(),
+                            )
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            appContext.startForegroundService(service)
+                        } else {
+                            appContext.startService(service)
+                        }
+                    } else {
+                        appContext.stopService(Intent(appContext, serviceClass))
+                    }
+                }
+                result.success(mapOf(
+                    "configured" to minOf(accounts.size, workerServices.size),
+                    "capacity" to workerServices.size,
+                ))
+            } catch (error: Throwable) {
+                result.error("sms_workers", error.message, null)
+            }
+        }
+    }
+
+    private fun startDial(call: MethodCall, result: MethodChannel.Result) {
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (pendingDial != null) {
+                result.error("permission_in_progress", "Microphone permission is pending", null)
+                return
+            }
+            pendingDial = call to result
+            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
+            return
+        }
+        main.post { performDial(call, result) }
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != AUDIO_PERMISSION_REQUEST) return
+        val request = pendingDial ?: return
+        pendingDial = null
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            main.post { performDial(request.first, request.second) }
+        } else {
+            request.second.error("microphone_denied", "Microphone permission is required", null)
+        }
+    }
+
+    private fun performDial(call: MethodCall, result: MethodChannel.Result) {
+        if (!routerReady) {
+            result.error("not_connected", "Voice is not connected", null)
+            return
+        }
+        if (activeCallId != null) {
+            result.error("call_in_progress", "Another call is active", null)
+            return
+        }
+        val number = call.argument<String>("number")
+            ?.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+            .orEmpty()
+        val displayName = call.argument<String>("displayName")
+            ?.trim()
+            .orEmpty()
+            .ifEmpty { registration["SipNumber"].orEmpty().ifEmpty { number } }
+        if (number.isEmpty()) {
+            result.error("invalid_number", "Enter a number", null)
+            return
+        }
+        try {
+            startAudio()
+            val uri = MtcUser.Mtc_UserFormUri(3, number)
+            val options = JSONObject().apply {
+                put(MtcCallConstants.MtcCallInfoHasVideoKey, false)
+                put(MtcCallConstants.MtcCallInfoDisplayNameKey, displayName)
+                put(MtcCallConstants.MtcCallInfoUserDataKey, "")
+            }
+            val callId = MtcCall.Mtc_CallJ(uri, 0L, options.toString())
+            if (callId == MtcConstants.ZMAXUINT) {
+                stopAudio()
+                result.error("dial_failed", "The call could not be started", null)
+                return
+            }
+            activeCallId = callId
+            callState = "dialing"
+            emitCallState(number = number)
+            result.success(mapOf("callId" to callId, "state" to callState))
+        } catch (error: Throwable) {
+            stopAudio()
+            result.error("dial_failed", error.message, null)
+        }
+    }
+
+    private fun hangup(result: MethodChannel.Result) {
+        val callId = activeCallId
+        if (callId == null) {
+            result.success(null)
+            return
+        }
+        val code = MtcCall.Mtc_CallTerm(
+            callId,
+            MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL,
+            "",
+        )
+        if (code == MtcConstants.ZOK) {
+            result.success(null)
+        } else {
+            result.error("hangup_failed", "The call could not be ended", code)
+        }
+    }
+
+    private fun startRecording(result: MethodChannel.Result) {
+        val callId = activeCallId
+        if (callId == null || callState != "connected") {
+            result.error("not_connected", "The call is not connected", null)
+            return
+        }
+        if (recordingPath != null) {
+            result.success(recordingPath)
+            return
+        }
+        val directory = File(appContext.filesDir, "voice/recordings").apply { mkdirs() }
+        val file = File(directory, "call-${System.currentTimeMillis()}.wav")
+        val code = MtcCall.Mtc_CallRecCallStart(
+            callId,
+            file.absolutePath,
+            MtcMediaConstants.EN_MTC_MFILE_WAV.toShort(),
+        )
+        if (code == MtcConstants.ZOK) {
+            recordingPath = file.absolutePath
+            emitCallState()
+            result.success(recordingPath)
+        } else {
+            result.error("record_failed", "Call recording could not start", code)
+        }
+    }
+
+    private fun stopRecording(result: MethodChannel.Result) {
+        val path = recordingPath
+        stopRecordingInternal()
+        emitCallState()
+        result.success(path)
+    }
+
+    private fun stopRecordingInternal() {
+        val callId = activeCallId
+        if (callId != null && recordingPath != null) {
+            try {
+                MtcCall.Mtc_CallRecCallStop(callId)
+            } catch (_: Throwable) {
+            }
+        }
+        recordingPath = null
+    }
+
+    private fun setMuted(call: MethodCall, result: MethodChannel.Result) {
+        val callId = activeCallId
+        if (callId == null) {
+            result.error("no_call", "No active call", null)
+            return
+        }
+        val value = call.argument<Boolean>("muted") == true
+        if (MtcCall.Mtc_CallSetMicMute(callId, value) == MtcConstants.ZOK) {
+            muted = value
+            emitCallState()
+            result.success(value)
+        } else {
+            result.error("mute_failed", "Microphone state could not be changed", null)
+        }
+    }
+
+    private fun setSpeaker(call: MethodCall, result: MethodChannel.Result) {
+        val value = call.argument<Boolean>("speaker") == true
+        val audioManager = appContext.getSystemService(AudioManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val type = if (value) {
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            } else {
+                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            }
+            val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == type }
+            if (device == null || !audioManager.setCommunicationDevice(device)) {
+                result.error("speaker_failed", "The requested audio route is unavailable", null)
+                return
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = value
+        }
+        speaker = value
+        emitCallState()
+        result.success(value)
+    }
+
+    private fun sendDtmf(call: MethodCall, result: MethodChannel.Result) {
+        val callId = activeCallId
+        val digit = call.argument<String>("digit")?.firstOrNull()
+        if (callId == null || digit == null) {
+            result.error("no_call", "No active call", null)
+            return
+        }
+        val tone = when (digit) {
+            '0' -> MtcCallConstants.EN_MTC_CALL_DTMF_0
+            '1' -> MtcCallConstants.EN_MTC_CALL_DTMF_1
+            '2' -> MtcCallConstants.EN_MTC_CALL_DTMF_2
+            '3' -> MtcCallConstants.EN_MTC_CALL_DTMF_3
+            '4' -> MtcCallConstants.EN_MTC_CALL_DTMF_4
+            '5' -> MtcCallConstants.EN_MTC_CALL_DTMF_5
+            '6' -> MtcCallConstants.EN_MTC_CALL_DTMF_6
+            '7' -> MtcCallConstants.EN_MTC_CALL_DTMF_7
+            '8' -> MtcCallConstants.EN_MTC_CALL_DTMF_8
+            '9' -> MtcCallConstants.EN_MTC_CALL_DTMF_9
+            '*' -> MtcCallConstants.EN_MTC_CALL_DTMF_STAR
+            '#' -> MtcCallConstants.EN_MTC_CALL_DTMF_POUND
+            else -> -1
+        }
+        if (tone < 0 || MtcCall.Mtc_CallDtmf(callId, tone, false, 0) != MtcConstants.ZOK) {
+            result.error("dtmf_failed", "The tone could not be sent", null)
+        } else {
+            result.success(null)
+        }
+    }
+
+    private fun startAudio() {
+        if (audioStarted) return
+        val audioManager = appContext.getSystemService(AudioManager::class.java)
+        previousAudioMode = audioManager.mode
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        audioManager.requestAudioFocus(
+            null,
+            AudioManager.STREAM_VOICE_CALL,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+        )
+        var code = ZmfAudio.outputStart(ZmfAudio.OUTPUT_VOICE_CALL, 16000, 0)
+        if (code != 0) code = ZmfAudio.outputStart(ZmfAudio.OUTPUT_VOICE_CALL, 44100, 0)
+        if (code == 0) {
+            code = ZmfAudio.inputStart(
+                ZmfAudio.INPUT_VOICE_COMMUNICATION,
+                16000,
+                0,
+                ZmfAudio.AEC_ON,
+                ZmfAudio.AGC_ON,
+            )
+            if (code != 0) {
+                code = ZmfAudio.inputStart(
+                    ZmfAudio.INPUT_VOICE_COMMUNICATION,
+                    44100,
+                    0,
+                    ZmfAudio.AEC_ON,
+                    ZmfAudio.AGC_ON,
+                )
+            }
+        }
+        if (code != 0) {
+            ZmfAudio.inputStopAll()
+            ZmfAudio.outputStopAll()
+            audioManager.mode = previousAudioMode
+            throw IllegalStateException("Audio initialization failed ($code)")
+        }
+        audioStarted = true
+        setSpeaker(MethodCall("setSpeaker", mapOf("speaker" to false)), NoopResult)
+    }
+
+    private fun stopAudio() {
+        if (!audioStarted) return
+        try {
+            ZmfAudio.inputStopAll()
+            ZmfAudio.outputStopAll()
+        } catch (_: Throwable) {
+        }
+        val audioManager = appContext.getSystemService(AudioManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+        @Suppress("DEPRECATION")
+        audioManager.abandonAudioFocus(null)
+        audioManager.mode = previousAudioMode
+        audioStarted = false
+    }
+
+    private fun emitCall(state: String, info: String?) {
+        val payload = try {
+            JSONObject(info ?: "{}")
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        val id = payload.optInt(MtcCallConstants.MtcCallIdKey, activeCallId ?: -1)
+        if (id >= 0) activeCallId = id
+        callState = state
+        emitCallState(description = payload.optString(MtcCallConstants.MtcCallDescriptionKey))
+    }
+
+    private fun finishCall(info: String?) {
+        val payload = try {
+            JSONObject(info ?: "{}")
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        val path = recordingPath
+        stopRecordingInternal()
+        stopAudio()
+        if (payload.optInt(MtcCallConstants.MtcCallStatusCodeKey) == CALL_STATUS_NOT_LOGGED_IN) {
+            routerReady = false
+            registered = false
+            emitAccountStatus("failed", "Router session expired")
+        }
+        callState = "ended"
+        emitCallState(
+            description = payload.optString(MtcCallConstants.MtcCallDescriptionKey),
+            recording = path,
+            details = payload.toString(),
+        )
+        activeCallId = null
+        muted = false
+        speaker = false
+    }
+
+    private fun emitCallState(
+        number: String? = null,
+        description: String? = null,
+        recording: String? = recordingPath,
+        details: String = "",
+    ) {
+        val callId = activeCallId
+        val peer = number ?: callId?.let {
+            try {
+                MtcCall.Mtc_CallGetPeerName(it)
+            } catch (_: Throwable) {
+                ""
+            }
+        }.orEmpty()
+        main.post {
+            channel.invokeMethod("callState", mapOf(
+                "callId" to callId,
+                "state" to callState,
+                "number" to peer,
+                "description" to description.orEmpty(),
+                "details" to details,
+                "recordingPath" to recording,
+                "recording" to (recordingPath != null),
+                "muted" to muted,
+                "speaker" to speaker,
+            ))
+        }
+    }
+
+    private object NoopResult : MethodChannel.Result {
+        override fun success(result: Any?) = Unit
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
+        override fun notImplemented() = Unit
+    }
+
+    private fun requireArgument(call: MethodCall, name: String): String =
+        call.argument<String>(name)?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("Missing $name")
+
+    companion object {
+        private const val CALL_STATUS_NOT_LOGGED_IN = 1220
+        private const val APP_KEY = "50f3e61050214e8e05a44095"
+        private const val SERVER =
+            "Router:tls -h awstlsa.jegotrip.com.cn -p 10900 -ri 30682;" +
+                "tls -h awstlsb.jegotrip.com.cn -p 10900 -ri 30692"
+        private const val AUDIO_PERMISSION_REQUEST = 10009
+        private val workerServices: List<Class<out Service>> = listOf(
+            SmsRouter0Service::class.java,
+            SmsRouter1Service::class.java,
+            SmsRouter2Service::class.java,
+            SmsRouter3Service::class.java,
+        )
+        @Volatile private var instance: JustalkBridge? = null
+
+        fun deliverSms(message: Map<String, Any>): Boolean {
+            val bridge = instance ?: return false
+            bridge.main.post { bridge.channel.invokeMethod("smsMessage", message) }
+            return true
+        }
+
+        fun deliverAccountStatus(status: Map<String, String>): Boolean {
+            val bridge = instance ?: return false
+            bridge.main.post { bridge.channel.invokeMethod("accountStatus", status) }
+            return true
+        }
+
+        @JvmStatic
+        fun notified(name: String, cookie: Int, info: String?): Int {
+            instance?.handleNotify(name, info)
+            return 0
+        }
+    }
+}

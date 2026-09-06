@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "justcall-telegram"
+version = "0.1.0"
+description = "Forward JustCall SMS and incoming-call alerts to Telegram"
+requires-python = ">=3.11"
+dependencies = [
+  "aiohttp>=3.12,<4",
+  "Telethon==1.44.0",
+  "py-tgcalls[telethon]==2.3.3",
+  "ntgcalls==2.2.5",
+]
+
+[project.scripts]
+justcall = "justcall.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["justcall*"]

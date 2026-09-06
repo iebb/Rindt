@@ -1,0 +1,52 @@
+package com.rinkx.rinkx
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+
+class MainActivity : FlutterActivity() {
+    private lateinit var mobileAuthBridge: MobileAuthBridge
+    private lateinit var justalkBridge: JustalkBridge
+    private var notificationPermissionRequested = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        justalkBridge = JustalkBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        mobileAuthBridge = MobileAuthBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        InboxHistoryBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        InboxSyncService.appVisible = true
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !notificationPermissionRequested &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionRequested = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10008)
+        }
+    }
+
+    override fun onPause() {
+        InboxSyncService.appVisible = false
+        super.onPause()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (::mobileAuthBridge.isInitialized) {
+            mobileAuthBridge.onRequestPermissionsResult(requestCode, grantResults)
+        }
+        if (::justalkBridge.isInitialized) {
+            justalkBridge.onRequestPermissionsResult(requestCode, grantResults)
+        }
+    }
+}

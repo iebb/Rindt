@@ -1,0 +1,660 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations_en.dart';
+import 'app_localizations_zh.dart';
+
+// ignore_for_file: type=lint
+
+/// Callers can lookup localized strings with an instance of L10n
+/// returned by `L10n.of(context)`.
+///
+/// Applications need to include `L10n.delegate()` in their app's
+/// `localizationDelegates` list, and the locales they support in the app's
+/// `supportedLocales` list. For example:
+///
+/// ```dart
+/// import 'l10n/app_localizations.dart';
+///
+/// return MaterialApp(
+///   localizationsDelegates: L10n.localizationsDelegates,
+///   supportedLocales: L10n.supportedLocales,
+///   home: MyApplicationHome(),
+/// );
+/// ```
+///
+/// ## Update pubspec.yaml
+///
+/// Please make sure to update your pubspec.yaml to include the following
+/// packages:
+///
+/// ```yaml
+/// dependencies:
+///   # Internationalization support.
+///   flutter_localizations:
+///     sdk: flutter
+///   intl: any # Use the pinned version from flutter_localizations
+///
+///   # Rest of dependencies
+/// ```
+///
+/// ## iOS Applications
+///
+/// iOS applications define key application metadata, including supported
+/// locales, in an Info.plist file that is built into the application bundle.
+/// To configure the locales supported by your app, you’ll need to edit this
+/// file.
+///
+/// First, open your project’s ios/Runner.xcworkspace Xcode workspace file.
+/// Then, in the Project Navigator, open the Info.plist file under the Runner
+/// project’s Runner folder.
+///
+/// Next, select the Information Property List item, select Add Item from the
+/// Editor menu, then select Localizations from the pop-up menu.
+///
+/// Select and expand the newly-created Localizations item then, for each
+/// locale your application supports, add a new item and select the locale
+/// you wish to add from the pop-up menu in the Value field. This list should
+/// be consistent with the languages listed in the L10n.supportedLocales
+/// property.
+abstract class L10n {
+  L10n(String locale)
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+
+  final String localeName;
+
+  static L10n of(BuildContext context) {
+    return Localizations.of<L10n>(context, L10n)!;
+  }
+
+  static const LocalizationsDelegate<L10n> delegate = _L10nDelegate();
+
+  /// A list of this localizations delegate along with the default localizations
+  /// delegates.
+  ///
+  /// Returns a list of localizations delegates containing this delegate along with
+  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
+  /// and GlobalWidgetsLocalizations.delegate.
+  ///
+  /// Additional delegates can be added by appending to this list in
+  /// MaterialApp. This list does not have to be used at all if a custom list
+  /// of delegates is preferred or required.
+  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
+      <LocalizationsDelegate<dynamic>>[
+        delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ];
+
+  /// A list of this localizations delegate's supported locales.
+  static const List<Locale> supportedLocales = <Locale>[
+    Locale('en'),
+    Locale('zh'),
+  ];
+
+  /// No description provided for @appName.
+  ///
+  /// In en, this message translates to:
+  /// **'Rinkx'**
+  String get appName;
+
+  /// No description provided for @signIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get signIn;
+
+  /// No description provided for @addAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add account'**
+  String get addAccount;
+
+  /// No description provided for @signInSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use your mainland China mobile number.'**
+  String get signInSubtitle;
+
+  /// No description provided for @reloginSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again to renew this account\'s session.'**
+  String get reloginSubtitle;
+
+  /// No description provided for @mobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Mobile'**
+  String get mobile;
+
+  /// No description provided for @smsCode.
+  ///
+  /// In en, this message translates to:
+  /// **'SMS code'**
+  String get smsCode;
+
+  /// No description provided for @password.
+  ///
+  /// In en, this message translates to:
+  /// **'Password'**
+  String get password;
+
+  /// No description provided for @sendCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Send code'**
+  String get sendCode;
+
+  /// No description provided for @resendIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Resend in {seconds}s'**
+  String resendIn(int seconds);
+
+  /// No description provided for @continueAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get continueAction;
+
+  /// No description provided for @signInWithPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Use password'**
+  String get signInWithPassword;
+
+  /// No description provided for @signInWithSms.
+  ///
+  /// In en, this message translates to:
+  /// **'Use SMS code'**
+  String get signInWithSms;
+
+  /// No description provided for @enterMobile.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an 11-digit mobile number'**
+  String get enterMobile;
+
+  /// No description provided for @enterSmsCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the SMS code'**
+  String get enterSmsCode;
+
+  /// No description provided for @enterPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter password'**
+  String get enterPassword;
+
+  /// No description provided for @openingCaptcha.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening captcha…'**
+  String get openingCaptcha;
+
+  /// No description provided for @captchaCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Captcha cancelled'**
+  String get captchaCancelled;
+
+  /// No description provided for @sendingCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending code…'**
+  String get sendingCode;
+
+  /// No description provided for @codeSent.
+  ///
+  /// In en, this message translates to:
+  /// **'Code sent'**
+  String get codeSent;
+
+  /// No description provided for @slideToVerify.
+  ///
+  /// In en, this message translates to:
+  /// **'Slide to verify'**
+  String get slideToVerify;
+
+  /// No description provided for @captchaFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Captcha failed to load.'**
+  String get captchaFailed;
+
+  /// No description provided for @skip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip'**
+  String get skip;
+
+  /// No description provided for @loadingCaptcha.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading captcha…'**
+  String get loadingCaptcha;
+
+  /// No description provided for @messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages'**
+  String get messages;
+
+  /// No description provided for @voice.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice'**
+  String get voice;
+
+  /// No description provided for @accounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts'**
+  String get accounts;
+
+  /// No description provided for @noMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'No messages yet'**
+  String get noMessages;
+
+  /// No description provided for @noMessagesHint.
+  ///
+  /// In en, this message translates to:
+  /// **'History and new SMS appear here after the number is parked.'**
+  String get noMessagesHint;
+
+  /// No description provided for @syncLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live'**
+  String get syncLive;
+
+  /// No description provided for @syncConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting…'**
+  String get syncConnecting;
+
+  /// No description provided for @syncOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get syncOffline;
+
+  /// No description provided for @numberParking.
+  ///
+  /// In en, this message translates to:
+  /// **'Number parking'**
+  String get numberParking;
+
+  /// No description provided for @numberParkingZh.
+  ///
+  /// In en, this message translates to:
+  /// **'号码托管'**
+  String get numberParkingZh;
+
+  /// No description provided for @parkingOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming calls and SMS for this number are parked on this device.'**
+  String get parkingOn;
+
+  /// No description provided for @parkingOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Parking is off for this number.'**
+  String get parkingOff;
+
+  /// No description provided for @deviceVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Device verified'**
+  String get deviceVerified;
+
+  /// No description provided for @deviceUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'Verification required'**
+  String get deviceUnverified;
+
+  /// No description provided for @verifyDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify device'**
+  String get verifyDevice;
+
+  /// No description provided for @phonePermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone permission'**
+  String get phonePermission;
+
+  /// No description provided for @phonePermissionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'To complete security verification, Rinkx needs phone permission to confirm that the managed number is active on this device. This currently supports mainland China Mobile numbers.'**
+  String get phonePermissionBody;
+
+  /// No description provided for @notNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Not now'**
+  String get notNow;
+
+  /// No description provided for @authorize.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorize'**
+  String get authorize;
+
+  /// No description provided for @trustedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This device can control parking.'**
+  String get trustedHint;
+
+  /// No description provided for @untrustedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorize phone access to confirm that the managed China Mobile number is active on this device.'**
+  String get untrustedHint;
+
+  /// No description provided for @enableRoamingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on data roaming'**
+  String get enableRoamingTitle;
+
+  /// No description provided for @enableRoamingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on data roaming for this SIM, then continue. Rinkx uses the mobile network to verify that this number is active on this device before enabling parking.'**
+  String get enableRoamingBody;
+
+  /// No description provided for @enableRoamingManuallyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on data roaming manually'**
+  String get enableRoamingManuallyTitle;
+
+  /// No description provided for @enableRoamingManuallyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rinkx when finished. iOS does not allow Rinkx to change this setting for you.'**
+  String get enableRoamingManuallyBody;
+
+  /// No description provided for @dataRoamingEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'I\'ve turned it on'**
+  String get dataRoamingEnabled;
+
+  /// No description provided for @operationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Operation failed'**
+  String get operationFailed;
+
+  /// No description provided for @operationFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The request could not be completed. Check your connection and try again.'**
+  String get operationFailedBody;
+
+  /// No description provided for @ok.
+  ///
+  /// In en, this message translates to:
+  /// **'OK'**
+  String get ok;
+
+  /// No description provided for @justalkRouter.
+  ///
+  /// In en, this message translates to:
+  /// **'Justalk router'**
+  String get justalkRouter;
+
+  /// No description provided for @connectRouter.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get connectRouter;
+
+  /// No description provided for @voiceConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting voice…'**
+  String get voiceConnecting;
+
+  /// No description provided for @retry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get retry;
+
+  /// No description provided for @enterNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a number'**
+  String get enterNumber;
+
+  /// No description provided for @callDialing.
+  ///
+  /// In en, this message translates to:
+  /// **'Dialing…'**
+  String get callDialing;
+
+  /// No description provided for @callRinging.
+  ///
+  /// In en, this message translates to:
+  /// **'Ringing…'**
+  String get callRinging;
+
+  /// No description provided for @callConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting…'**
+  String get callConnecting;
+
+  /// No description provided for @callConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get callConnected;
+
+  /// No description provided for @callEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'Call ended'**
+  String get callEnded;
+
+  /// No description provided for @mute.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute'**
+  String get mute;
+
+  /// No description provided for @record.
+  ///
+  /// In en, this message translates to:
+  /// **'Record'**
+  String get record;
+
+  /// No description provided for @recording.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording'**
+  String get recording;
+
+  /// No description provided for @speaker.
+  ///
+  /// In en, this message translates to:
+  /// **'Speaker'**
+  String get speaker;
+
+  /// No description provided for @recentCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent'**
+  String get recentCalls;
+
+  /// No description provided for @noRecentCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'No recent calls'**
+  String get noRecentCalls;
+
+  /// No description provided for @deleteDigit.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete digit'**
+  String get deleteDigit;
+
+  /// No description provided for @language.
+  ///
+  /// In en, this message translates to:
+  /// **'Language'**
+  String get language;
+
+  /// No description provided for @english.
+  ///
+  /// In en, this message translates to:
+  /// **'English'**
+  String get english;
+
+  /// No description provided for @simplifiedChinese.
+  ///
+  /// In en, this message translates to:
+  /// **'Simplified Chinese'**
+  String get simplifiedChinese;
+
+  /// No description provided for @active.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get active;
+
+  /// No description provided for @relogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again'**
+  String get relogin;
+
+  /// No description provided for @loginExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Login expired'**
+  String get loginExpired;
+
+  /// No description provided for @routerOnline.
+  ///
+  /// In en, this message translates to:
+  /// **'Router online'**
+  String get routerOnline;
+
+  /// No description provided for @routerConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Router connecting…'**
+  String get routerConnecting;
+
+  /// No description provided for @routerOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Router offline'**
+  String get routerOffline;
+
+  /// No description provided for @routerFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Router failed'**
+  String get routerFailed;
+
+  /// No description provided for @useAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Use'**
+  String get useAccount;
+
+  /// No description provided for @exportJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Export'**
+  String get exportJson;
+
+  /// No description provided for @importJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Import'**
+  String get importJson;
+
+  /// No description provided for @removeCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove current'**
+  String get removeCurrent;
+
+  /// No description provided for @switchAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch account'**
+  String get switchAccount;
+
+  /// No description provided for @cancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get cancel;
+
+  /// No description provided for @today.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get today;
+
+  /// No description provided for @yesterday.
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get yesterday;
+}
+
+class _L10nDelegate extends LocalizationsDelegate<L10n> {
+  const _L10nDelegate();
+
+  @override
+  Future<L10n> load(Locale locale) {
+    return SynchronousFuture<L10n>(lookupL10n(locale));
+  }
+
+  @override
+  bool isSupported(Locale locale) =>
+      <String>['en', 'zh'].contains(locale.languageCode);
+
+  @override
+  bool shouldReload(_L10nDelegate old) => false;
+}
+
+L10n lookupL10n(Locale locale) {
+  // Lookup logic when only language code is specified.
+  switch (locale.languageCode) {
+    case 'en':
+      return L10nEn();
+    case 'zh':
+      return L10nZh();
+  }
+
+  throw FlutterError(
+    'L10n.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
+}

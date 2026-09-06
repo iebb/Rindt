@@ -1,0 +1,300 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
+import '../protocol/justalk.dart';
+
+class RouterAccountStatus {
+  const RouterAccountStatus(this.state, {this.detail = ''});
+
+  final String state;
+  final String detail;
+
+  bool get online => state == 'online';
+}
+
+/// Voice session over Justalk Router (not IETF SIP on :10900).
+class RouterSession {
+  RouterSession() {
+    _native.setMethodCallHandler(_onNativeMethod);
+  }
+
+  static const _native = MethodChannel('rinkx/voice');
+
+  bool loggedIn = false;
+  String status = 'idle';
+  String? lastError;
+  int smsOnlineAccounts = 0;
+  int? callId;
+  String callState = 'idle';
+  String callNumber = '';
+  String? recordingPath;
+  bool recording = false;
+  bool muted = false;
+  bool speaker = false;
+  final Map<String, RouterAccountStatus> accountStatuses = {};
+  String _activeAccountKey = '';
+  final _messages = StreamController<Map<String, dynamic>>.broadcast();
+  final _changes = StreamController<void>.broadcast();
+
+  Stream<Map<String, dynamic>> get messages => _messages.stream;
+  Stream<void> get changes => _changes.stream;
+  bool get inCall => callId != null && callState != 'ended';
+  bool get connectedCall => inCall && callState == 'connected';
+
+  Future<dynamic> _onNativeMethod(MethodCall call) async {
+    if (call.method == 'smsMessage' && call.arguments is Map) {
+      _messages.add(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'accountStatus' && call.arguments is Map) {
+      final event = Map<String, dynamic>.from(call.arguments as Map);
+      final accountKey = '${event['accountKey'] ?? ''}';
+      final state = '${event['state'] ?? 'offline'}';
+      final detail = '${event['detail'] ?? ''}';
+      if (accountKey == _activeAccountKey) {
+        loggedIn = state == 'online';
+        status = state;
+        if (!loggedIn && detail.isNotEmpty) lastError = detail;
+      }
+      updateAccountStatus(accountKey, state, detail: detail);
+    } else if (call.method == 'callState' && call.arguments is Map) {
+      final event = Map<String, dynamic>.from(call.arguments as Map);
+      callState = '${event['state'] ?? callState}';
+      callNumber = '${event['number'] ?? callNumber}'.trim().isEmpty
+          ? callNumber
+          : '${event['number']}'.trim();
+      final rawId = event['callId'];
+      callId = rawId is int ? rawId : int.tryParse('$rawId');
+      recordingPath = '${event['recordingPath'] ?? ''}'.trim().isEmpty
+          ? recordingPath
+          : '${event['recordingPath']}';
+      recording = event['recording'] == true;
+      muted = event['muted'] == true;
+      speaker = event['speaker'] == true;
+      final description = '${event['description'] ?? ''}'.trim();
+      final details = '${event['details'] ?? ''}'.trim();
+      if (description.isNotEmpty) {
+        lastError = description;
+      } else if (callState == 'ended' && details.isNotEmpty) {
+        lastError = details;
+      }
+      if (callState == 'ended') callId = null;
+      _changes.add(null);
+    }
+  }
+
+  Future<String> _rootDer() async {
+    final pem = await rootBundle.loadString(Justalk.caAsset);
+    return pem
+        .replaceAll('-----BEGIN CERTIFICATE-----', '')
+        .replaceAll('-----END CERTIFICATE-----', '')
+        .replaceAll(RegExp(r'\s'), '');
+  }
+
+  Map<String, String> registerMap({
+    required String e164,
+    required String sipPwd,
+  }) => {
+    'AuthnamePrefix': Justalk.authnamePrefix,
+    'ChannelId': Justalk.channelId,
+    'DeleteIntCode': Justalk.deleteIntCode,
+    'SipNumber': e164,
+    'SipPwd': sipPwd,
+    'SipFlag': Justalk.sipFlag,
+  };
+
+  Future<bool> login({
+    required String e164,
+    required String csbToken,
+    required String sipPwd,
+    required String accountKey,
+    bool registerGateway = true,
+  }) async {
+    _activeAccountKey = accountKey;
+    status = 'connecting';
+    lastError = null;
+    updateAccountStatus(accountKey, 'connecting');
+    try {
+      final result = await _native.invokeMapMethod<String, dynamic>('login', {
+        'e164': e164,
+        'password': csbToken,
+        'sipPwd': sipPwd,
+        'rootDer': await _rootDer(),
+        'accountKey': accountKey,
+        'registerGateway': registerGateway,
+      });
+      loggedIn = result?['loggedIn'] == true;
+      status = '${result?['status'] ?? (loggedIn ? 'registered' : 'failed')}';
+      updateAccountStatus(
+        accountKey,
+        loggedIn ? 'online' : 'failed',
+        detail: loggedIn ? '' : status,
+      );
+      return loggedIn;
+    } on PlatformException catch (error) {
+      loggedIn = false;
+      status = 'failed';
+      lastError = error.message ?? error.code;
+      updateAccountStatus(accountKey, 'failed', detail: lastError ?? '');
+      return false;
+    } catch (error) {
+      loggedIn = false;
+      status = 'failed';
+      lastError = '$error';
+      updateAccountStatus(accountKey, 'failed', detail: lastError ?? '');
+      return false;
+    }
+  }
+
+  Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
+    try {
+      final rootDer = await _rootDer();
+      final registrations = accounts
+          .map((account) => {...account, 'rootDer': rootDer})
+          .toList();
+      final result = await _native.invokeMapMethod<String, dynamic>(
+        'syncSmsAccounts',
+        {'accounts': registrations},
+      );
+      final capacity = result?['capacity'] as int? ?? registrations.length;
+      for (var index = capacity; index < registrations.length; index++) {
+        updateAccountStatus(
+          registrations[index]['accountKey'] ?? '',
+          'failed',
+          detail: 'Background account limit reached',
+        );
+      }
+      _changes.add(null);
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<bool> dial(String number, {String displayName = ''}) async {
+    lastError = null;
+    try {
+      final result = await _native.invokeMapMethod<String, dynamic>('dial', {
+        'number': number,
+        'displayName': displayName,
+      });
+      callId = result?['callId'] as int?;
+      callState = '${result?['state'] ?? 'dialing'}';
+      callNumber = number;
+      _changes.add(null);
+      return callId != null;
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+      return false;
+    }
+  }
+
+  Future<Map<String, String>> deviceInfo() async {
+    final result = await _native.invokeMapMethod<String, dynamic>('deviceInfo');
+    return result?.map((key, value) => MapEntry(key, '$value')) ?? const {};
+  }
+
+  Future<void> hangup() async {
+    try {
+      await _native.invokeMethod<void>('hangup');
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<bool> startRecording() async {
+    try {
+      recordingPath = await _native.invokeMethod<String>('startRecording');
+      recording = recordingPath != null;
+      _changes.add(null);
+      return recording;
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+      return false;
+    }
+  }
+
+  Future<void> stopRecording() async {
+    try {
+      recordingPath =
+          await _native.invokeMethod<String>('stopRecording') ?? recordingPath;
+      recording = false;
+      _changes.add(null);
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<void> setMuted(bool value) async {
+    try {
+      muted =
+          await _native.invokeMethod<bool>('setMuted', {'muted': value}) ??
+          value;
+      _changes.add(null);
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<void> setSpeaker(bool value) async {
+    try {
+      speaker =
+          await _native.invokeMethod<bool>('setSpeaker', {'speaker': value}) ??
+          value;
+      _changes.add(null);
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<void> sendDtmf(String digit) async {
+    try {
+      await _native.invokeMethod<void>('sendDtmf', {'digit': digit});
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<void> logout() async {
+    final accountKey = _activeAccountKey;
+    try {
+      await _native.invokeMethod<void>('logout');
+    } on PlatformException {
+      // The native engine may already be stopped.
+    }
+    loggedIn = false;
+    status = 'idle';
+    callId = null;
+    callState = 'idle';
+    recording = false;
+    muted = false;
+    speaker = false;
+    _activeAccountKey = '';
+    if (accountKey.isNotEmpty) updateAccountStatus(accountKey, 'offline');
+  }
+
+  void updateAccountStatus(
+    String accountKey,
+    String state, {
+    String detail = '',
+  }) {
+    if (accountKey.isEmpty) return;
+    accountStatuses[accountKey] = RouterAccountStatus(state, detail: detail);
+    smsOnlineAccounts = accountStatuses.values
+        .where((item) => item.online)
+        .length;
+    _changes.add(null);
+  }
+
+  Future<void> dispose() async {
+    _native.setMethodCallHandler(null);
+    await _messages.close();
+    await _changes.close();
+  }
+}
