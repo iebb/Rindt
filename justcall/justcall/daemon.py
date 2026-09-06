@@ -10,6 +10,7 @@ import sqlite3
 from typing import Any
 
 from .config import Config, load_config, validate_runtime
+from .notifications import NotificationManager
 from .telegram import TelegramSink
 from .web import WebAdmin
 
@@ -46,7 +47,13 @@ async def serve(config_path: pathlib.Path) -> None:
                 (bridge, reloader), return_when=asyncio.FIRST_COMPLETED
             )
             if bridge in done:
-                await bridge
+                try:
+                    await bridge
+                except Exception as error:
+                    log.error("call bridge is stopped: %s", error)
+                    await reload_requested.wait()
+                    log.info("configuration saved; retrying call bridge")
+                    continue
                 return
             log.info("configuration saved; reloading call bridge")
         finally:
@@ -142,47 +149,58 @@ async def run(config: Config) -> None:
     validate_runtime(config)
     deliveries = DeliveryStore(config.session.parent / "events.sqlite3")
     sink = TelegramSink(config, deliveries)
-    await sink.start()
-    await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries)
-    diagnostic_args = []
-    if probe_after := os.environ.get("JUSTCALL_PROBE_AFTER"):
-        diagnostic_args = ["-probe-after", probe_after]
-    process_environment = os.environ.copy()
-    if config.verbose:
-        process_environment["JUSTCALL_VERBOSE"] = "1"
-    process = await asyncio.create_subprocess_exec(
-        str(config.monitor),
-        "-accounts",
-        str(config.accounts),
-        "-ca",
-        str(config.ca),
-        *diagnostic_args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        stdin=asyncio.subprocess.PIPE,
-        env=process_environment,
-    )
-    assert process.stdin is not None
-    sink.attach_monitor(process.stdin)
-    stderr_task = asyncio.create_task(_log_stderr(process), name="monitor-stderr")
+    notifications = NotificationManager(config.bark, config.notifications)
+    process: asyncio.subprocess.Process | None = None
+    stderr_task: asyncio.Task[None] | None = None
     try:
+        await sink.start()
+        await notifications.start()
+        await _replay_pending(
+            config.session.parent / "monitor-events.jsonl",
+            sink,
+            deliveries,
+            notifications,
+        )
+        diagnostic_args = []
+        if probe_after := os.environ.get("JUSTCALL_PROBE_AFTER"):
+            diagnostic_args = ["-probe-after", probe_after]
+        process_environment = os.environ.copy()
+        if config.verbose:
+            process_environment["JUSTCALL_VERBOSE"] = "1"
+        process = await asyncio.create_subprocess_exec(
+            str(config.monitor),
+            "-accounts",
+            str(config.accounts),
+            "-ca",
+            str(config.ca),
+            *diagnostic_args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.PIPE,
+            env=process_environment,
+        )
+        assert process.stdin is not None
+        sink.attach_monitor(process.stdin)
+        stderr_task = asyncio.create_task(_log_stderr(process), name="monitor-stderr")
         assert process.stdout is not None
         async for line in process.stdout:
             try:
                 event = json.loads(line)
-                await _dispatch(event, sink, deliveries)
+                await _dispatch(event, sink, deliveries, notifications)
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
         raise RuntimeError(f"JustCall monitor exited with status {return_code}")
     finally:
-        if process.returncode is None:
+        if process is not None and process.returncode is None:
             process.terminate()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(process.wait(), 5)
-        stderr_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await stderr_task
+        if stderr_task is not None:
+            stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await stderr_task
+        await notifications.close()
         await sink.close()
         deliveries.close()
 
@@ -193,17 +211,26 @@ async def _log_stderr(process: asyncio.subprocess.Process) -> None:
         log.info("monitor: %s", line.decode(errors="replace").rstrip())
 
 
-async def _dispatch(event: dict, sink: TelegramSink, deliveries: DeliveryStore) -> None:
+async def _dispatch(
+    event: dict,
+    sink: TelegramSink,
+    deliveries: DeliveryStore,
+    notifications: NotificationManager | None = None,
+) -> None:
     event_type = event.get("type")
     if event_type == "sms":
         event_id = str(event.get("event_id") or "")
         if event_id and deliveries.contains(event_id):
             return
+        if notifications is not None:
+            notifications.enqueue(event)
         await sink.sms(event)
         if event_id:
             deliveries.add_message(event)
             deliveries.add(event_id)
     elif event_type == "call":
+        if notifications is not None:
+            notifications.enqueue(event)
         await sink.incoming_call(event)
     elif event_type == "call_audio":
         await sink.call_audio(event)
@@ -213,7 +240,12 @@ async def _dispatch(event: dict, sink: TelegramSink, deliveries: DeliveryStore) 
         await sink.balance(event)
 
 
-async def _replay_pending(path: pathlib.Path, sink: TelegramSink, deliveries: DeliveryStore) -> None:
+async def _replay_pending(
+    path: pathlib.Path,
+    sink: TelegramSink,
+    deliveries: DeliveryStore,
+    notifications: NotificationManager | None = None,
+) -> None:
     if not path.is_file():
         return
     with path.open("r", encoding="utf-8") as source:
@@ -221,7 +253,7 @@ async def _replay_pending(path: pathlib.Path, sink: TelegramSink, deliveries: De
             try:
                 event = json.loads(line)
                 if event.get("type") in {"sms", "call"}:
-                    await _dispatch(event, sink, deliveries)
+                    await _dispatch(event, sink, deliveries, notifications)
             except Exception:
                 log.exception("failed to replay buffered monitor event")
                 raise

@@ -26,22 +26,57 @@ to the journal or HTTP access log.
 
 After signing in, the page can update:
 
-- Telegram API ID, API hash, bot token, target user, allowed bot users, and
-  session path.
-- Account export, monitor binary, Router CA, unanswered-call delay, and verbose
-  diagnostics.
-- Web listen address, port, and password.
+- Which providers receive incoming-message notifications: Telegram bot,
+  Telegram user, and Bark.
+- Which providers receive incoming-call notifications: Telegram user and Bark.
+- Whether unanswered calls are recorded and how long JustCall waits before
+  answering for recording.
+- Telegram bot credentials and allowed user IDs.
+- Telegram user API credentials and target user ID.
+- Bark server, device key, notification group, sound, urgency, and continuous
+  call alert behavior.
+- The web management password.
+
+Runtime paths, the monitor program, account storage path, CA path, diagnostics,
+and web bind details stay in `config.toml` and are not shown in the UI.
 
 The interface opens in Simplified Chinese and uses regular font weight
 throughout. The **账户** page lists only account names, numbers, and operational
 state. It can merge or replace a Rinkx JSON export, rename an account, or remove
-an account. HTTP tokens, SIP credentials, login tokens, and device identifiers
-are never rendered.
+an account. Chinese mobile numbers appear as `138 0000 0000` without the `+86`
+prefix. HTTP tokens, SIP credentials, login tokens, and device identifiers are
+never rendered.
 
 The **短信** page reads the existing delivery database and shows up to 200 recent
 messages. Messages can be filtered by account or searched by sender and content.
 Both pages require the same authenticated session and CSRF-protected forms as
 the settings page.
+
+## Telegram user login
+
+Save the Telegram API ID and API Hash first, then select **登录 Telegram 用户**.
+Enter the Telegram phone number with its country prefix, submit the login code,
+and enter the two-step verification password if Telegram requests it. The login
+flow remains available even while the call bridge is stopped because no saved
+Telegram session exists.
+
+The phone number, login code, and two-step verification password are never
+written to `config.toml` or application logs. A successful login atomically
+replaces the saved Telegram session and reloads the bridge.
+
+## Bark notifications
+
+Copy the device key from the Bark iOS app into the **Bark** provider section.
+The default server is `https://api.day.app`; a self-hosted Bark server can be
+used by changing the server address. The device key is stored in the owner-only
+`config.toml` and is never rendered back into the page or included in errors.
+
+Bark can notify on incoming SMS, incoming calls, or both according to the
+notification rules. Incoming-call alerts can optionally use Bark's 30-second
+continuous ring mode. The test button uses
+the values currently in the form without saving them. Runtime notifications go
+through a bounded background queue, so a slow or unavailable Bark server cannot
+delay Telegram event delivery or call signaling.
 
 Stored API hashes, bot tokens, and the web password are never rendered back
 into the page. Leaving a secret field blank preserves the current value. A save

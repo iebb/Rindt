@@ -1,11 +1,12 @@
 # justcall
 
-Monitors every account in a Rinkx/JustCall account export concurrently and forwards events to one Telegram user account.
+Monitors every account in a Rinkx/JustCall account export concurrently and routes events to configured notification providers.
 
-- Incoming SMS messages are sent as Telegram messages.
-- Incoming calls ring `target_user_id` through a private PyTgCalls call and bridge the caller audio when answered.
-- If Telegram is not answered within `record_after_seconds` (20 by default), the source call is answered, recorded, and sent to Telegram.
+- Incoming SMS messages can notify a Telegram bot, a Telegram user, and Bark independently.
+- Incoming calls can ring `target_user_id` through a private PyTgCalls call and can send a Bark alert.
+- Optional unanswered-call recording starts after the configured delay and sends the recording to Telegram.
 - Telegram authorization is stored in `.local/telegram.session` and is never committed.
+- Optional Bark notifications can deliver incoming SMS and call alerts without delaying Telegram handling.
 
 ## Configuration
 
@@ -23,13 +24,30 @@ session = ".local/telegram"
 accounts = ".local/accounts.json"
 monitor = "bin/justcall-monitor"
 ca = "certs/juphoon-ca.pem"
-record_after_seconds = 20
+verbose = false
 
 [web]
 enabled = true
 host = "127.0.0.1"
 port = 8080
 password = ""
+
+[bark]
+server_url = "https://api.day.app"
+device_key = ""
+group = "JustCall"
+sound = ""
+level = "active"
+continuous_call = false
+
+[notifications]
+message_telegram_bot = true
+message_telegram_user = false
+message_bark = false
+call_telegram_user = true
+call_bark = false
+record_unanswered = true
+record_after_seconds = 20
 ```
 
 `target_user_id` must identify a different Telegram user who can receive calls from the authenticated Telegram account.
@@ -37,10 +55,17 @@ password = ""
 The first config load replaces an empty or missing `web.password` with a strong
 random password and writes it to `config.toml` with mode `0600`. The password is
 never printed in logs. Read it from the `[web]` section, then open
-`http://127.0.0.1:8080`. The page edits Telegram, call bridge, diagnostics, and
-web settings; a valid save reloads the bridge automatically.
+`http://127.0.0.1:8080`. The page configures notification rules and providers;
+a valid save reloads the bridge automatically.
 The Chinese interface also includes account import, rename, and removal, plus a
-searchable viewer for received messages. Account credentials remain hidden.
+searchable viewer for received messages. Account numbers use local formatting
+without displaying the `+86` prefix, and account credentials remain hidden.
+Telegram user authorization can be completed inside the web UI with a phone
+number, login code, and two-step verification password when required.
+The Bark section accepts the device key copied from the Bark app, supports the
+official service or a self-hosted server, and can send a test notification
+before saving. Bark failures are logged without the device key and do not block
+Telegram or the call bridge.
 
 For a remote server, keep the default loopback address and use an SSH tunnel:
 
@@ -84,8 +109,8 @@ journalctl -u justcall -f
 
 ## Call diagnostics
 
-Turn on **Verbose diagnostics** in the web UI, set `verbose = true` under
-`[justcall]`, or set `JUSTCALL_VERBOSE=1` in the service environment for swap
+Set `verbose = true` under `[justcall]`, or set `JUSTCALL_VERBOSE=1` in the
+service environment for swap
 RPC IDs, reliable sequence/acknowledgement state, and request timing. Call
 progress and Telegram playback/microphone frame counts are logged without raw
 audio or credentials. Do not enable the older raw `ARCL_TRACE` for the daemon.

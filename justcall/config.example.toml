@@ -10,7 +10,6 @@ session = ".local/telegram"
 accounts = ".local/accounts.json"
 monitor = "bin/justcall-monitor"
 ca = "certs/juphoon-ca.pem"
-record_after_seconds = 20
 verbose = false
 
 [web]
@@ -19,3 +18,20 @@ host = "127.0.0.1"
 port = 8080
 # A strong random password is generated here automatically on first start.
 password = ""
+
+[bark]
+server_url = "https://api.day.app"
+device_key = ""
+group = "JustCall"
+sound = ""
+level = "active"
+continuous_call = false
+
+[notifications]
+message_telegram_bot = true
+message_telegram_user = false
+message_bark = false
+call_telegram_user = true
+call_bark = false
+record_unanswered = true
+record_after_seconds = 20

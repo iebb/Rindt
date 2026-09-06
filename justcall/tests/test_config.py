@@ -24,11 +24,18 @@ ca = "ca.pem"
     assert config.target_user_id == 456
     assert config.allowed_user_ids == (456,)
     assert config.accounts == tmp_path / "accounts.json"
-    assert config.record_after_seconds == 20
+    assert config.notifications.record_after_seconds == 20
     assert config.web.enabled is True
     assert config.web.host == "127.0.0.1"
     assert config.web.port == 8080
     assert len(config.web.password) >= 10
+    assert config.bark.server_url == "https://api.day.app"
+    assert config.notifications.message_telegram_bot is True
+    assert config.notifications.message_telegram_user is False
+    assert config.notifications.message_bark is False
+    assert config.notifications.call_telegram_user is True
+    assert config.notifications.call_bark is False
+    assert config.notifications.record_unanswered is True
     assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
 
     reloaded = load_config(config_path)

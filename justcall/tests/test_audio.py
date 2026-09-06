@@ -53,7 +53,12 @@ def test_e164_validation() -> None:
 
 def test_connect_telegram_enables_microphone_capture() -> None:
     sink = TelegramSink.__new__(TelegramSink)
-    sink.config = SimpleNamespace(record_after_seconds=30)
+    sink.config = SimpleNamespace(
+        notifications=SimpleNamespace(
+            record_after_seconds=30,
+            record_unanswered=True,
+        )
+    )
     sink.calls = _FakeCalls()
 
     outcome = asyncio.run(sink._connect_telegram(123, "call", asyncio.Event()))

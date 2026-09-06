@@ -113,9 +113,21 @@ class TelegramSink:
         account = html.escape(str(event.get("account") or event.get("account_index", "Unknown account")))
         sender = html.escape(str(event.get("sender") or "Unknown sender"))
         text = html.escape(str(event.get("text") or ""))
-        await self.bot.send_message(
-            f"<b>Incoming SMS</b>\nAccount: <code>{account}</code>\nFrom: <code>{sender}</code>\n\n{text}",
-        )
+        if self.config.notifications.message_telegram_bot:
+            try:
+                await self.bot.send_message(
+                    f"<b>Incoming SMS</b>\nAccount: <code>{account}</code>\nFrom: <code>{sender}</code>\n\n{text}",
+                )
+            except RuntimeError:
+                log.warning("Telegram bot SMS notification failed")
+        if self.config.notifications.message_telegram_user:
+            try:
+                await self.client.send_message(
+                    self.config.target_user_id,
+                    f"收到短信\n账户：{html.unescape(account)}\n来自：{html.unescape(sender)}\n\n{html.unescape(text)}",
+                )
+            except Exception:
+                log.warning("Telegram user SMS notification failed")
 
     async def incoming_call(self, event: dict[str, Any]) -> None:
         if event.get("direction") == "outgoing":
@@ -145,9 +157,11 @@ class TelegramSink:
         if now - self._last_call.get(key, 0) < 60:
             return
         self._last_call[key] = now
-        await self.bot.send_message(
-            f"<b>Incoming call</b>\nAccount: <code>{account}</code>\nFrom: <code>{html.escape(peer)}</code>",
-        )
+        if (
+            not self.config.notifications.call_telegram_user
+            and not self.config.notifications.record_unanswered
+        ):
+            return
         task = asyncio.create_task(
             self._route_call(call_id, account_index, account, peer),
             name=f"telegram-call-{call_id}",
@@ -164,9 +178,8 @@ class TelegramSink:
         if not pcm:
             return
         mode = self._call_modes.get(call_id)
-        if mode in {"bridge", "voicemail"}:
-            self._recordings.setdefault(call_id, bytearray()).extend(pcm)
         if mode == "voicemail":
+            self._recordings.setdefault(call_id, bytearray()).extend(pcm)
             return
         if call_id != self._active_call_id or not self._telegram_connected:
             return
@@ -335,8 +348,13 @@ class TelegramSink:
             self._call_accounts[call_id] = account_index
             self._active_call_id = call_id
             try:
-                outcome = await self._connect_telegram(target, call_id, done)
+                if self.config.notifications.call_telegram_user:
+                    outcome = await self._connect_telegram(target, call_id, done)
+                else:
+                    outcome = await self._wait_for_voicemail(done)
                 if outcome == "source_ended":
+                    return
+                if outcome == "unanswered":
                     return
                 if outcome == "voicemail":
                     self._call_modes[call_id] = "voicemail"
@@ -348,11 +366,9 @@ class TelegramSink:
 
                 self._telegram_connected = True
                 self._call_modes[call_id] = "bridge"
-                self._recordings[call_id] = bytearray()
                 self._start_playback(target, call_id)
                 await self._send_monitor_command(call_id, account_index, "answer_call", mode="bridge")
                 await done.wait()
-                await self._send_recording(call_id, account, peer)
             except Exception as error:
                 log.exception("Telegram call bridge failed in active phase: %s", type(error).__name__)
             finally:
@@ -458,11 +474,17 @@ class TelegramSink:
             context["done"].set()
 
     async def _connect_telegram(self, target: int, call_id: str, done: asyncio.Event) -> str:
-        deadline = asyncio.get_running_loop().time() + self.config.record_after_seconds
+        unanswered = (
+            "voicemail" if self.config.notifications.record_unanswered else "unanswered"
+        )
+        deadline = (
+            asyncio.get_running_loop().time()
+            + self.config.notifications.record_after_seconds
+        )
         for attempt in range(2):
             remaining = int(deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
-                return "voicemail"
+                return unanswered
             log.info("Telegram call connection attempt %d", attempt + 1)
             play_task = asyncio.create_task(
                 self.calls.play(
@@ -489,7 +511,7 @@ class TelegramSink:
                 log.info("Telegram call connected")
                 return "connected"
             except (TimedOutAnswer, CallBusy, CallDeclined, CallDiscarded):
-                return "voicemail"
+                return unanswered
             except TelegramServerError:
                 log.warning("Telegram media connection failed on attempt %d", attempt + 1)
                 with contextlib.suppress(Exception):
@@ -497,8 +519,23 @@ class TelegramSink:
                 if attempt == 0 and not done.is_set():
                     await asyncio.sleep(1)
                     continue
-                return "voicemail"
-        return "voicemail"
+                return unanswered
+        return unanswered
+
+    async def _wait_for_voicemail(self, done: asyncio.Event) -> str:
+        ended = asyncio.create_task(done.wait(), name="source-call-end-before-recording")
+        delay = asyncio.create_task(
+            asyncio.sleep(self.config.notifications.record_after_seconds),
+            name="unanswered-recording-delay",
+        )
+        completed, _ = await asyncio.wait(
+            {ended, delay}, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in (ended, delay):
+            if task not in completed:
+                task.cancel()
+        await asyncio.gather(ended, delay, return_exceptions=True)
+        return "source_ended" if ended in completed else "voicemail"
 
     def _start_playback(self, target: int, call_id: str) -> None:
         self._pstn_connected = False
