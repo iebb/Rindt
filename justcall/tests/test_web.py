@@ -1,5 +1,7 @@
 import asyncio
+import json
 import re
+import sqlite3
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -12,8 +14,26 @@ def test_web_admin_requires_password_and_saves_valid_config(tmp_path) -> None:
 
 
 async def _exercise_web_admin(tmp_path) -> None:
-    for name in ("accounts.json", "monitor", "ca.pem"):
+    for name in ("monitor", "ca.pem"):
         (tmp_path / name).write_text("test", encoding="utf-8")
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "app": "rinkx",
+                "accounts": [
+                    {
+                        "mobile": "5550001",
+                        "country_code": "86",
+                        "label": "测试账户",
+                        "http_token": "hidden-http-token",
+                        "phone_login_token": "hidden-login-token",
+                        "sip_password_enc": "hidden-sip-password",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         """[telegram]
@@ -36,6 +56,20 @@ password = "initial-password"
         encoding="utf-8",
     )
     config = load_config(config_path)
+    config.session.parent.mkdir(parents=True)
+    connection = sqlite3.connect(config.session.parent / "events.sqlite3")
+    connection.execute(
+        """CREATE TABLE messages (
+            event_id TEXT PRIMARY KEY, account_index INTEGER NOT NULL,
+            account TEXT NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL,
+            received_at TEXT DEFAULT CURRENT_TIMESTAMP)"""
+    )
+    connection.execute(
+        "INSERT INTO messages(event_id, account_index, account, sender, text) VALUES (?, ?, ?, ?, ?)",
+        ("message-1", 0, "+865550001", "+8613800000000", "测试短信内容"),
+    )
+    connection.commit()
+    connection.close()
     saved = asyncio.Event()
     admin = WebAdmin(config, saved.set)
     client = TestClient(TestServer(admin.application()))
@@ -59,11 +93,53 @@ password = "initial-password"
         response = await client.get("/")
         body = await response.text()
         assert response.status == 200
+        assert '<html lang="zh-CN">' in body
+        assert "设置" in body
         assert "secret-api-hash" not in body
         assert "secret-bot-token" not in body
         assert "initial-password" not in body
         csrf = re.search(r'name="csrf" value="([^"]+)"', body)
         assert csrf is not None
+
+        response = await client.get("/accounts")
+        accounts_body = await response.text()
+        assert response.status == 200
+        assert "账户管理" in accounts_body
+        assert "+865550001" in accounts_body
+        assert "hidden-http-token" not in accounts_body
+        assert "hidden-login-token" not in accounts_body
+        assert "hidden-sip-password" not in accounts_body
+
+        response = await client.post(
+            "/accounts/update",
+            data={
+                "csrf": csrf.group(1),
+                "index": "0",
+                "label": "新名称",
+                "action": "update",
+            },
+        )
+        assert response.status == 200
+        assert json.loads((tmp_path / "accounts.json").read_text())["accounts"][0]["label"] == "新名称"
+
+        response = await client.post(
+            "/accounts/import",
+            data={
+                "csrf": csrf.group(1),
+                "mode": "merge",
+                "account_json": json.dumps(
+                    {"accounts": [{"mobile": "5550002", "country_code": "86"}]}
+                ),
+            },
+        )
+        assert response.status == 200
+        assert len(json.loads((tmp_path / "accounts.json").read_text())["accounts"]) == 2
+
+        response = await client.get("/messages?q=测试")
+        messages_body = await response.text()
+        assert response.status == 200
+        assert "测试短信内容" in messages_body
+        assert "+8613800000000" in messages_body
 
         response = await client.post("/save", data={"csrf": "wrong-token"})
         assert response.status == 403
@@ -90,7 +166,7 @@ password = "initial-password"
             },
         )
         assert response.status == 200
-        assert "Configuration updated" in await response.text()
+        assert "设置已保存" in await response.text()
         await asyncio.wait_for(saved.wait(), timeout=1)
 
         updated = load_config(config_path)

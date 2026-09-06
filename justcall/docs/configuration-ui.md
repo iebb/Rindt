@@ -32,6 +32,17 @@ After signing in, the page can update:
   diagnostics.
 - Web listen address, port, and password.
 
+The interface opens in Simplified Chinese and uses regular font weight
+throughout. The **账户** page lists only account names, numbers, and operational
+state. It can merge or replace a Rinkx JSON export, rename an account, or remove
+an account. HTTP tokens, SIP credentials, login tokens, and device identifiers
+are never rendered.
+
+The **短信** page reads the existing delivery database and shows up to 200 recent
+messages. Messages can be filtered by account or searched by sender and content.
+Both pages require the same authenticated session and CSRF-protected forms as
+the settings page.
+
 Stored API hashes, bot tokens, and the web password are never rendered back
 into the page. Leaving a secret field blank preserves the current value. A save
 must pass the same runtime validation as normal service startup. Successful

@@ -39,6 +39,8 @@ random password and writes it to `config.toml` with mode `0600`. The password is
 never printed in logs. Read it from the `[web]` section, then open
 `http://127.0.0.1:8080`. The page edits Telegram, call bridge, diagnostics, and
 web settings; a valid save reloads the bridge automatically.
+The Chinese interface also includes account import, rename, and removal, plus a
+searchable viewer for received messages. Account credentials remain hidden.
 
 For a remote server, keep the default loopback address and use an SSH tunnel:
 
