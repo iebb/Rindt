@@ -9,11 +9,57 @@ import pathlib
 import sqlite3
 from typing import Any
 
-from .config import Config, validate_runtime
+from .config import Config, load_config, validate_runtime
 from .telegram import TelegramSink
+from .web import WebAdmin
 
 
 log = logging.getLogger(__name__)
+
+
+async def serve(config_path: pathlib.Path) -> None:
+    """Run the bridge and reload it after an authenticated web save."""
+    while True:
+        config = load_config(config_path)
+        reload_requested = asyncio.Event()
+        admin = WebAdmin(config, reload_requested.set) if config.web.enabled else None
+        bridge: asyncio.Task[None] | None = None
+        reloader: asyncio.Task[bool] | None = None
+        try:
+            if admin is not None:
+                await admin.start()
+            try:
+                validate_runtime(config)
+            except ValueError as error:
+                if admin is None:
+                    raise
+                log.error("call bridge is stopped: %s", error)
+                await reload_requested.wait()
+                log.info("configuration saved; retrying call bridge")
+                continue
+            bridge = asyncio.create_task(run(config), name="call-bridge")
+            if admin is None:
+                await bridge
+                return
+            reloader = asyncio.create_task(reload_requested.wait(), name="config-reload")
+            done, _ = await asyncio.wait(
+                (bridge, reloader), return_when=asyncio.FIRST_COMPLETED
+            )
+            if bridge in done:
+                await bridge
+                return
+            log.info("configuration saved; reloading call bridge")
+        finally:
+            if reloader is not None:
+                reloader.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reloader
+            if bridge is not None and not bridge.done():
+                bridge.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await bridge
+            if admin is not None:
+                await admin.close()
 
 
 class DeliveryStore:
@@ -101,6 +147,9 @@ async def run(config: Config) -> None:
     diagnostic_args = []
     if probe_after := os.environ.get("JUSTCALL_PROBE_AFTER"):
         diagnostic_args = ["-probe-after", probe_after]
+    process_environment = os.environ.copy()
+    if config.verbose:
+        process_environment["JUSTCALL_VERBOSE"] = "1"
     process = await asyncio.create_subprocess_exec(
         str(config.monitor),
         "-accounts",
@@ -111,6 +160,7 @@ async def run(config: Config) -> None:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.PIPE,
+        env=process_environment,
     )
     assert process.stdin is not None
     sink.attach_monitor(process.stdin)

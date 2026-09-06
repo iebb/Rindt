@@ -15,6 +15,7 @@ Copy `config.example.toml` to `config.toml` and set:
 [telegram]
 api_key = "your Telegram app hash"
 api_id = 123456
+bot_token = "your Telegram bot token"
 target_user_id = 123456789
 session = ".local/telegram"
 
@@ -23,9 +24,30 @@ accounts = ".local/accounts.json"
 monitor = "bin/justcall-monitor"
 ca = "certs/juphoon-ca.pem"
 record_after_seconds = 20
+
+[web]
+enabled = true
+host = "127.0.0.1"
+port = 8080
+password = ""
 ```
 
 `target_user_id` must identify a different Telegram user who can receive calls from the authenticated Telegram account.
+
+The first config load replaces an empty or missing `web.password` with a strong
+random password and writes it to `config.toml` with mode `0600`. The password is
+never printed in logs. Read it from the `[web]` section, then open
+`http://127.0.0.1:8080`. The page edits Telegram, call bridge, diagnostics, and
+web settings; a valid save reloads the bridge automatically.
+
+For a remote server, keep the default loopback address and use an SSH tunnel:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 your-server
+```
+
+See [Configuration web UI](docs/configuration-ui.md) for first-time setup,
+password behavior, and remote access.
 
 ## Install
 
@@ -60,10 +82,11 @@ journalctl -u justcall -f
 
 ## Call diagnostics
 
-Set `JUSTCALL_VERBOSE=1` in the service environment for swap RPC IDs,
-reliable sequence/acknowledgement state, and request timing. Call progress
-and Telegram playback/microphone frame counts are logged without raw audio
-or credentials. Do not enable the older raw `ARCL_TRACE` for the daemon.
+Turn on **Verbose diagnostics** in the web UI, set `verbose = true` under
+`[justcall]`, or set `JUSTCALL_VERBOSE=1` in the service environment for swap
+RPC IDs, reliable sequence/acknowledgement state, and request timing. Call
+progress and Telegram playback/microphone frame counts are logged without raw
+audio or credentials. Do not enable the older raw `ARCL_TRACE` for the daemon.
 
 For a read-only idle-session check, run the monitor with `-probe-after 10s`
 or set `JUSTCALL_PROBE_AFTER=10s` for the Python daemon. This queues

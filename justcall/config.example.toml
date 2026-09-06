@@ -11,3 +11,11 @@ accounts = ".local/accounts.json"
 monitor = "bin/justcall-monitor"
 ca = "certs/juphoon-ca.pem"
 record_after_seconds = 20
+verbose = false
+
+[web]
+enabled = true
+host = "127.0.0.1"
+port = 8080
+# A strong random password is generated here automatically on first start.
+password = ""

@@ -7,8 +7,8 @@ import pathlib
 
 from telethon import TelegramClient
 
-from .config import load_config
-from .daemon import run
+from .config import load_config, validate_telegram
+from .daemon import serve
 from .service import install, status, uninstall
 
 
@@ -21,6 +21,7 @@ def parser() -> argparse.ArgumentParser:
 
 async def login(config_path: str) -> None:
     config = load_config(config_path)
+    validate_telegram(config)
     config.session.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     client = TelegramClient(str(config.session), config.api_id, config.api_key)
     await client.start()
@@ -36,7 +37,7 @@ def main() -> None:
     if args.command == "login":
         asyncio.run(login(str(config_path)))
     elif args.command == "run":
-        asyncio.run(run(load_config(config_path)))
+        asyncio.run(serve(config_path))
     elif args.command == "install":
         install(config_path)
     elif args.command == "uninstall":

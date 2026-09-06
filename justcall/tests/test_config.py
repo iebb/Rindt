@@ -1,4 +1,5 @@
 import pathlib
+import stat
 
 from justcall.config import load_config
 
@@ -24,3 +25,12 @@ ca = "ca.pem"
     assert config.allowed_user_ids == (456,)
     assert config.accounts == tmp_path / "accounts.json"
     assert config.record_after_seconds == 20
+    assert config.web.enabled is True
+    assert config.web.host == "127.0.0.1"
+    assert config.web.port == 8080
+    assert len(config.web.password) >= 10
+    assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+
+    reloaded = load_config(config_path)
+    assert reloaded.web.password == config.web.password
+    assert f'password = "{config.web.password}"' in config_path.read_text(encoding="utf-8")
