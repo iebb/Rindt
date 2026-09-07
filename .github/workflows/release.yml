@@ -26,9 +26,9 @@ jobs:
     name: Rindt Android arm64
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -104,7 +104,7 @@ jobs:
           cd release
           sha256sum "rindt-${VERSION}-arm64-v8a.apk" > "rindt-${VERSION}-arm64-v8a.apk.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rindt-android
           path: release/*
@@ -125,15 +125,15 @@ jobs:
             goarch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: justcall/pyproject.toml
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: justcall/go.mod
           cache: false
@@ -182,7 +182,7 @@ jobs:
           cd release
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: jochen-linux-${{ matrix.arch }}
           path: |
@@ -198,9 +198,9 @@ jobs:
       - jochen-linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
