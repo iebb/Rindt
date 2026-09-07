@@ -13,6 +13,26 @@ import 'voice/router_session.dart';
 bool usesAutomaticDeviceVerification(TargetPlatform platform) =>
     platform != TargetPlatform.iOS;
 
+Future<({String token, String detail})> requestDeviceVerificationToken(
+  Future<Map<String, dynamic>?> Function() request,
+) async {
+  try {
+    final result = await request();
+    final token = '${result?['token'] ?? ''}';
+    return (
+      token: token,
+      detail: token.isEmpty
+          ? 'cmcc_token_failed CMCC returned an empty SSO token'
+          : '',
+    );
+  } on PlatformException catch (error) {
+    return (
+      token: '',
+      detail: '${error.code} ${error.message ?? 'CMCC token request failed'}',
+    );
+  }
+}
+
 class AppState extends ChangeNotifier {
   AppState() {
     _messageSubscription = voice.messages.listen(_storeIncomingMessage);
@@ -434,49 +454,37 @@ class AppState extends ChangeNotifier {
       current = current!.copyWith(deviceId: device, phoneUuid: device);
       await _saveCurrent();
     }
-    Map<String, dynamic>? tokenResult;
-    try {
-      tokenResult = await _deviceVerification.invokeMapMethod<String, dynamic>(
-        'getSsoToken',
-      );
-    } on PlatformException catch (error) {
-      throw ApiException(
-        error.code,
-        error.message ?? 'CMCC token request failed',
-      );
-    }
-    final ssoToken = '${tokenResult?['token'] ?? ''}';
-    if (ssoToken.isEmpty) {
-      throw ApiException(
-        'cmcc_token_failed',
-        'CMCC returned an empty SSO token',
-      );
-    }
+    final tokenResult = await requestDeviceVerificationToken(
+      () => _deviceVerification.invokeMapMethod<String, dynamic>('getSsoToken'),
+    );
+    final ssoToken = tokenResult.token;
 
-    String primaryDetail = '';
-    try {
-      final response = await api.verificationTrustfulDevice(
-        ssoToken: ssoToken,
-        deviceId: device,
-      );
-      final rawBody = response['body'];
-      final body = rawBody is Map
-          ? Map<String, dynamic>.from(rawBody)
-          : <String, dynamic>{};
-      if ('${response['code']}' == '0' &&
-          '${body['authentication_code']}' == '1') {
-        callStatus = body;
-        current = current!.copyWith(
-          authenticationCode: '1',
-          csForward: '${body['cs_forward'] ?? current!.csForward}',
+    var primaryDetail = tokenResult.detail;
+    if (ssoToken.isNotEmpty) {
+      try {
+        final response = await api.verificationTrustfulDevice(
+          ssoToken: ssoToken,
+          deviceId: device,
         );
-        await _saveCurrent();
-        _flash('CMCC verification succeeded; this device is trusted.');
-        return true;
+        final rawBody = response['body'];
+        final body = rawBody is Map
+            ? Map<String, dynamic>.from(rawBody)
+            : <String, dynamic>{};
+        if ('${response['code']}' == '0' &&
+            '${body['authentication_code']}' == '1') {
+          callStatus = body;
+          current = current!.copyWith(
+            authenticationCode: '1',
+            csForward: '${body['cs_forward'] ?? current!.csForward}',
+          );
+          await _saveCurrent();
+          _flash('CMCC verification succeeded; this device is trusted.');
+          return true;
+        }
+        primaryDetail = '${response['code']} ${response['msg'] ?? ''}'.trim();
+      } on ApiException catch (error) {
+        primaryDetail = error.toString();
       }
-      primaryDetail = '${response['code']} ${response['msg'] ?? ''}'.trim();
-    } on ApiException catch (error) {
-      primaryDetail = error.toString();
     }
 
     // The original client falls back to its network check only after CMCC fails.
