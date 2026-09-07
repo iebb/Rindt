@@ -676,7 +676,7 @@ class WebAdmin:
         return f"""{self._navigation("accounts", csrf)}{_error(error)}
         <section class="page-intro"><h1>账户管理</h1><p>当前共有 {len(accounts)} 个账户。敏感凭据不会显示在网页中。</p></section>
         <section class="account-list">{account_list}</section>
-        <section class="card"><h2>导入 Rinkx 账户</h2>
+        <section class="card account-import"><h2>导入 Rinkx 账户</h2>
         <p class="muted">从 Rinkx 导出账户 JSON，然后选择文件或直接粘贴。导入后会自动重新载入通话桥接。</p>
         <form method="post" action="/accounts/import" enctype="multipart/form-data" class="import-form">
           <input type="hidden" name="csrf" value="{_h(csrf)}">
@@ -911,7 +911,7 @@ class WebAdmin:
           <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 用户</h2><p class="muted">用于来电桥接，也可直接接收短信通知。</p></div><span class="tag">{telegram_status}</span></div>
             <div class="grid">
               {_field("API ID", "api_id", str(config.api_id), "number", required=True)}
-              {_field("API Hash", "api_key", "", "password", placeholder="留空保留当前 API Hash")}
+              {_field("API Hash", "api_key", config.api_key, placeholder="Telegram API Hash")}
               {_field("目标用户 ID", "target_user_id", str(config.target_user_id), "number", required=True, wide=True)}
             </div>
             <a class="button secondary top-gap" href="/providers/telegram-user">登录 Telegram 用户</a>
@@ -1058,7 +1058,7 @@ body{margin:0;background:#f4f7f5;color:var(--ink);font:15px/1.5 ui-sans-serif,sy
 main{width:min(920px,calc(100% - 32px));margin:32px auto 80px}
 header{display:flex;align-items:center;gap:20px;margin-bottom:34px}.brand{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--accent);color:#fff;text-decoration:none}nav{display:flex;gap:6px;flex:1}nav a{color:var(--muted);padding:8px 13px;border-radius:9px;text-decoration:none}nav a.active{background:var(--soft);color:var(--accent)}
 h1{font-size:clamp(30px,5vw,44px);line-height:1.08;letter-spacing:-.035em;margin:4px 0}h2{font-size:20px;margin:0 0 18px}.page-intro{margin-bottom:24px}.page-intro p{color:var(--muted);margin:8px 0}.eyebrow{letter-spacing:.12em;font-size:12px;color:var(--accent);margin:0}.muted,.actions p{color:var(--muted)}
-.card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 10px 35px rgba(29,65,46,.06)}.settings,.message-list{display:grid;gap:18px}.account-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.wide{grid-column:1/-1}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 10px 35px rgba(29,65,46,.06)}.settings,.message-list{display:grid;gap:18px}.account-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.account-import{margin-top:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.wide{grid-column:1/-1}
 label{display:grid;gap:7px}input,textarea,select{width:100%;border:1px solid #bdccc3;border-radius:10px;padding:11px 12px;background:#fbfdfc;color:var(--ink);font:inherit;outline:none}textarea{resize:vertical;min-height:120px}input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(19,122,75,.12)}
 button,.button{border:0;border-radius:10px;background:var(--accent);color:#fff;padding:11px 18px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}.quiet{background:transparent;color:var(--muted);border:1px solid var(--line)}.secondary{background:var(--soft);color:var(--accent)}.top-gap{margin-top:18px}.danger{background:#fff;color:var(--danger);border:1px solid #eccaca}
 .actions{display:flex;align-items:center;justify-content:space-between;gap:20px}.actions p{margin:0;max-width:550px}.login{max-width:440px;margin:12vh auto}.login form,.import-form,.provider-login{display:grid;gap:18px;margin-top:24px}.file-picker{position:relative;border:1px dashed #9fb4a7;border-radius:10px;padding:14px;text-align:center;color:var(--accent);cursor:pointer}.file-picker input{position:absolute;inset:0;opacity:0;cursor:pointer}.mark{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:white;margin-bottom:24px}

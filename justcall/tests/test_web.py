@@ -108,7 +108,7 @@ notify_calls = true
         assert response.status == 200
         assert '<html lang="zh-CN">' in body
         assert "设置" in body
-        assert "secret-api-hash" not in body
+        assert 'value="secret-api-hash"' in body
         assert "secret-bot-token" not in body
         assert "initial-password" not in body
         assert "hidden-bark-key" not in body

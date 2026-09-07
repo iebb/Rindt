@@ -79,11 +79,12 @@ the values currently in the form without saving them. Runtime notifications go
 through a bounded background queue, so a slow or unavailable Bark server cannot
 delay Telegram event delivery or call signaling.
 
-Stored API hashes, bot tokens, and the web password are never rendered back
-into the page. Leaving a secret field blank preserves the current value. A save
-must pass the same runtime validation as normal service startup. Successful
-saves replace `config.toml` atomically, retain mode `0600`, and reload the call
-bridge without restarting systemd.
+The Telegram API Hash is shown as a normal editable setting. Bot tokens, Bark
+device keys, and the web password are never rendered back into the page.
+Leaving a secret field blank preserves the current value. A save must pass the
+same runtime validation as normal service startup. Successful saves replace
+`config.toml` atomically, retain mode `0600`, and reload the call bridge without
+restarting systemd.
 
 Authentication sessions expire after 12 hours. The UI uses an HTTP-only,
 same-site cookie, per-session form tokens, strict browser security headers, and
