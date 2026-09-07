@@ -3,9 +3,9 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "justcall-telegram"
-version = "0.1.0"
-description = "Forward JustCall SMS and incoming-call alerts to Telegram"
+name = "jochen"
+version = "1.0.0"
+description = "Forward Jochen SMS and incoming-call alerts to Telegram"
 requires-python = ">=3.11"
 dependencies = [
   "aiohttp>=3.12,<4",
@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+jochen = "justcall.cli:main"
 justcall = "justcall.cli:main"
 
 [tool.setuptools.packages.find]

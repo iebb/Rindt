@@ -1,4 +1,4 @@
-# Rinkx
+# Rindt
 
 Flutter client for call forwarding, inbox, and Justalk voice (Router TLS, not SIP REGISTER).
 

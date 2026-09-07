@@ -1,4 +1,4 @@
-package com.rinkx.rinkx
+package pm.sox.rin
 
 import android.content.BroadcastReceiver
 import android.content.Context

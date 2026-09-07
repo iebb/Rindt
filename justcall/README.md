@@ -1,6 +1,6 @@
-# justcall
+# Jochen
 
-Monitors every account in a Rinkx/JustCall account export concurrently and routes events to configured notification providers.
+Monitors every account in a Rindt account export concurrently and routes events to configured notification providers.
 
 - Incoming SMS messages can notify a Telegram bot, a Telegram user, and Bark independently.
 - Incoming calls can ring `target_user_id` through a private PyTgCalls call and can send a Bark alert.
@@ -20,9 +20,9 @@ bot_token = "your Telegram bot token"
 target_user_id = 123456789
 session = ".local/telegram"
 
-[justcall]
+[jochen]
 accounts = ".local/accounts.json"
-monitor = "bin/justcall-monitor"
+monitor = "bin/jochen-monitor"
 ca = "certs/juphoon-ca.pem"
 verbose = false
 
@@ -35,7 +35,7 @@ password = ""
 [bark]
 server_url = "https://api.day.app"
 device_key = ""
-group = "JustCall"
+group = "Jochen"
 sound = ""
 level = "active"
 continuous_call = false
@@ -78,17 +78,18 @@ password behavior, and remote access.
 
 ## Install
 
-Linux x86-64 and Python 3.11 or newer are required.
+Linux x86-64 or arm64 and Python 3.11 or newer are required when installing
+from source. Ready-to-run archives are available from GitHub Releases.
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install .
 mkdir -p bin .local
-go build -o bin/justcall-monitor ./cmd/monitor
+go build -o bin/jochen-monitor ./cmd/monitor
 cp config.example.toml config.toml
 chmod 600 config.toml .local/accounts.json
-.venv/bin/justcall --config config.toml login
-sudo .venv/bin/justcall --config config.toml install
+.venv/bin/jochen --config config.toml login
+sudo .venv/bin/jochen --config config.toml install
 ```
 
 The `login` command prompts for the Telegram phone, login code, and two-factor password when required, then saves the session under `.local/`.
@@ -96,27 +97,27 @@ The `login` command prompts for the Telegram phone, login code, and two-factor p
 ## Service Commands
 
 ```bash
-sudo .venv/bin/justcall --config config.toml install
-.venv/bin/justcall --config config.toml status
-sudo .venv/bin/justcall --config config.toml uninstall
+sudo .venv/bin/jochen --config config.toml install
+.venv/bin/jochen --config config.toml status
+sudo .venv/bin/jochen --config config.toml uninstall
 ```
 
 Inspect logs with:
 
 ```bash
-journalctl -u justcall -f
+journalctl -u jochen -f
 ```
 
 ## Call diagnostics
 
-Set `verbose = true` under `[justcall]`, or set `JUSTCALL_VERBOSE=1` in the
+Set `verbose = true` under `[jochen]`, or set `JOCHEN_VERBOSE=1` in the
 service environment for swap
 RPC IDs, reliable sequence/acknowledgement state, and request timing. Call
 progress and Telegram playback/microphone frame counts are logged without raw
 audio or credentials. Do not enable the older raw `ARCL_TRACE` for the daemon.
 
 For a read-only idle-session check, run the monitor with `-probe-after 10s`
-or set `JUSTCALL_PROBE_AFTER=10s` for the Python daemon. This queues
+or set `JOCHEN_PROBE_AFTER=10s` for the Python daemon. This queues
 `getRelations.User.User` ten seconds after each account becomes ready;
 it does not place a phone or Telegram call.
 

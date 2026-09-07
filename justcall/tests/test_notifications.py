@@ -39,7 +39,7 @@ async def _exercise_bark_delivery() -> None:
     config = BarkConfig(
         server_url=str(server.make_url("")).rstrip("/"),
         device_key="synthetic-device-key",
-        group="JustCall",
+        group="Jochen",
         sound="minuet",
         level="timeSensitive",
         continuous_call=True,
@@ -69,7 +69,7 @@ async def _exercise_bark_delivery() -> None:
         "title": "短信 · 138 0000 0001",
         "body": "10086\n测试短信",
         "level": "timeSensitive",
-        "group": "JustCall",
+        "group": "Jochen",
         "sound": "minuet",
     }
     assert received[1]["title"] == "来电 · 138 0000 0001"

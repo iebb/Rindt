@@ -67,7 +67,7 @@ def load_config(path: str | pathlib.Path) -> Config:
         raw = tomllib.load(source)
 
     telegram = raw.get("telegram", raw)
-    service = raw.get("justcall", {})
+    service = raw.get("jochen", raw.get("justcall", {}))
     web = raw.get("web", {})
     bark = raw.get("bark", {})
     notifications = raw.get("notifications", {})
@@ -92,7 +92,7 @@ def load_config(path: str | pathlib.Path) -> Config:
         allowed_user_ids=allowed_user_ids,
         session=_resolved(base, str(telegram.get("session", ".local/telegram"))),
         accounts=_resolved(base, str(service.get("accounts", ".local/accounts.json"))),
-        monitor=_resolved(base, str(service.get("monitor", "bin/justcall-monitor"))),
+        monitor=_resolved(base, str(service.get("monitor", "bin/jochen-monitor"))),
         ca=_resolved(base, str(service.get("ca", "certs/juphoon-ca.pem"))),
         verbose=bool(service.get("verbose", False)),
         web=WebConfig(
@@ -104,7 +104,7 @@ def load_config(path: str | pathlib.Path) -> Config:
         bark=BarkConfig(
             server_url=str(bark.get("server_url", "https://api.day.app")).strip(),
             device_key=str(bark.get("device_key", "")).strip(),
-            group=str(bark.get("group", "JustCall")).strip(),
+            group=str(bark.get("group", "Jochen")).strip(),
             sound=str(bark.get("sound", "")).strip(),
             level=str(bark.get("level", "active")).strip(),
             continuous_call=bool(bark.get("continuous_call", False)),
@@ -149,7 +149,7 @@ def validate_runtime(config: Config) -> None:
     if not config.allowed_user_ids or any(user_id <= 0 for user_id in config.allowed_user_ids):
         raise ValueError("telegram allowed_user_ids must contain positive user IDs")
     if config.notifications.record_after_seconds <= 0:
-        raise ValueError("justcall record_after_seconds must be positive")
+        raise ValueError("jochen record_after_seconds must be positive")
     if not config.accounts.is_file():
         raise ValueError(f"accounts export not found: {config.accounts}")
     if not config.monitor.is_file():
@@ -199,7 +199,7 @@ target_user_id = {config.target_user_id}
 allowed_user_ids = [{allowed}]
 session = {_toml_string(_config_path(base, config.session))}
 
-[justcall]
+[jochen]
 accounts = {_toml_string(_config_path(base, config.accounts))}
 monitor = {_toml_string(_config_path(base, config.monitor))}
 ca = {_toml_string(_config_path(base, config.ca))}

@@ -162,11 +162,13 @@ async def run(config: Config) -> None:
             notifications,
         )
         diagnostic_args = []
-        if probe_after := os.environ.get("JUSTCALL_PROBE_AFTER"):
+        if probe_after := os.environ.get("JOCHEN_PROBE_AFTER") or os.environ.get(
+            "JUSTCALL_PROBE_AFTER"
+        ):
             diagnostic_args = ["-probe-after", probe_after]
         process_environment = os.environ.copy()
         if config.verbose:
-            process_environment["JUSTCALL_VERBOSE"] = "1"
+            process_environment["JOCHEN_VERBOSE"] = "1"
         process = await asyncio.create_subprocess_exec(
             str(config.monitor),
             "-accounts",
@@ -190,7 +192,7 @@ async def run(config: Config) -> None:
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
-        raise RuntimeError(f"JustCall monitor exited with status {return_code}")
+        raise RuntimeError(f"Jochen monitor exited with status {return_code}")
     finally:
         if process is not None and process.returncode is None:
             process.terminate()

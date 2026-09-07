@@ -23,17 +23,17 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(overlayStyle);
-  runApp(const RinkxApp());
+  runApp(const RindtApp());
 }
 
-class RinkxApp extends StatefulWidget {
-  const RinkxApp({super.key});
+class RindtApp extends StatefulWidget {
+  const RindtApp({super.key});
 
   @override
-  State<RinkxApp> createState() => _RinkxAppState();
+  State<RindtApp> createState() => _RindtAppState();
 }
 
-class _RinkxAppState extends State<RinkxApp> {
+class _RindtAppState extends State<RindtApp> {
   final AppState state = AppState();
   late final HomePage _home = HomePage(state: state);
   late final LoginPage _login = LoginPage(state: state);
@@ -67,7 +67,7 @@ class _RinkxAppState extends State<RinkxApp> {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
       child: CupertinoApp(
-        title: 'Rinkx',
+        title: 'Rindt',
         debugShowCheckedModeBanner: false,
         localizationsDelegates: const [
           L10n.delegate,

@@ -1,4 +1,4 @@
-package com.rinkx.rinkx
+package pm.sox.rin
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,7 +18,7 @@ class InboxSyncService : Service() {
             SYNC_NOTIFICATION_ID,
             NotificationCompat.Builder(this, SYNC_CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Rinkx inbox sync")
+                .setContentTitle("Rindt inbox sync")
                 .setContentText("Listening for JegoTrip SMS")
                 .setContentIntent(openAppIntent(this))
                 .setOngoing(true)

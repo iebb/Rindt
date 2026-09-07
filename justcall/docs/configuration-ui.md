@@ -1,6 +1,6 @@
 # Configuration web UI
 
-The JustCall service includes a small password-protected configuration page.
+The Jochen service includes a small password-protected configuration page.
 It starts on `http://127.0.0.1:8080` by default, including when the Telegram or
 call bridge settings are incomplete. The page shows the validation error while
 the bridge remains stopped.
@@ -8,7 +8,7 @@ the bridge remains stopped.
 ## First start
 
 Copy `config.example.toml` to `config.toml` and start the service. When
-`web.password` is missing or empty, JustCall generates a random password and
+`web.password` is missing or empty, Jochen generates a random password and
 writes the complete configuration atomically with owner-only permissions:
 
 ```toml
@@ -29,7 +29,7 @@ After signing in, the page can update:
 - Which providers receive incoming-message notifications: Telegram bot,
   Telegram user, and Bark.
 - Which providers receive incoming-call notifications: Telegram user and Bark.
-- Whether unanswered calls are recorded and how long JustCall waits before
+- Whether unanswered calls are recorded and how long Jochen waits before
   answering for recording.
 - Telegram bot credentials and allowed user IDs.
 - Telegram user API credentials and target user ID.
@@ -42,8 +42,8 @@ and web bind details stay in `config.toml` and are not shown in the UI.
 
 The interface opens in Simplified Chinese and uses regular font weight
 throughout. The **账户** page lists only account names, numbers, and operational
-state in compact cards with the saved JustCall avatar. It can merge or replace a
-Rinkx JSON export, rename an account inline, or remove an account after a
+state in compact cards with the saved Jochen avatar. It can merge or replace a
+Rindt JSON export, rename an account inline, or remove an account after a
 separate confirmation page. Chinese mobile numbers appear as `138 0000 0000`
 without the `+86` prefix. HTTP tokens, SIP credentials, login tokens, and device
 identifiers are never rendered.

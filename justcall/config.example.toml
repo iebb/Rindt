@@ -6,9 +6,9 @@ target_user_id = 0
 allowed_user_ids = [] # Defaults to target_user_id; add private bot user IDs here.
 session = ".local/telegram"
 
-[justcall]
+[jochen]
 accounts = ".local/accounts.json"
-monitor = "bin/justcall-monitor"
+monitor = "bin/jochen-monitor"
 ca = "certs/juphoon-ca.pem"
 verbose = false
 
@@ -22,7 +22,7 @@ password = ""
 [bark]
 server_url = "https://api.day.app"
 device_key = ""
-group = "JustCall"
+group = "Jochen"
 sound = ""
 level = "active"
 continuous_call = false

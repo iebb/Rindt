@@ -9,7 +9,7 @@ class L10nEn extends L10n {
   L10nEn([String locale = 'en']) : super(locale);
 
   @override
-  String get appName => 'Rinkx';
+  String get appName => 'Rindt';
 
   @override
   String get signIn => 'Sign in';
@@ -135,7 +135,7 @@ class L10nEn extends L10n {
 
   @override
   String get phonePermissionBody =>
-      'To complete security verification, Rinkx needs phone permission to confirm that the managed number is active on this device. This currently supports mainland China Mobile numbers.';
+      'To complete security verification, Rindt needs phone permission to confirm that the managed number is active on this device. This currently supports mainland China Mobile numbers.';
 
   @override
   String get notNow => 'Not now';
@@ -155,14 +155,14 @@ class L10nEn extends L10n {
 
   @override
   String get enableRoamingBody =>
-      'Turn on data roaming for this SIM, then continue. Rinkx uses the mobile network to verify that this number is active on this device before enabling parking.';
+      'Turn on data roaming for this SIM, then continue. Rindt uses the mobile network to verify that this number is active on this device before enabling parking.';
 
   @override
   String get enableRoamingManuallyTitle => 'Turn on data roaming manually';
 
   @override
   String get enableRoamingManuallyBody =>
-      'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rinkx when finished. iOS does not allow Rinkx to change this setting for you.';
+      'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished. iOS does not allow Rindt to change this setting for you.';
 
   @override
   String get dataRoamingEnabled => 'I\'ve turned it on';

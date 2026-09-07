@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -129,7 +128,7 @@ func (controller *callController) maintainSecondary() error {
 		return fmt.Errorf("secondary Router health response: %w", err)
 	}
 	controller.lastSecondaryHealth = time.Now()
-	if os.Getenv("JUSTCALL_VERBOSE") != "" {
+	if verboseEnabled() {
 		log.Printf("account %d: secondary Router healthy elapsed=%s", controller.index, time.Since(started).Round(time.Millisecond))
 	}
 	return nil

@@ -181,7 +181,7 @@ class Vault {
 
   String exportJson(List<SavedAccount> accounts) =>
       const JsonEncoder.withIndent('  ').convert({
-        'app': 'rinkx',
+        'app': 'rindt',
         'accounts': accounts.map((a) => a.toJson()).toList(),
       });
 

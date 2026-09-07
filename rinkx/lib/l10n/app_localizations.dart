@@ -100,7 +100,7 @@ abstract class L10n {
   /// No description provided for @appName.
   ///
   /// In en, this message translates to:
-  /// **'Rinkx'**
+  /// **'Rindt'**
   String get appName;
 
   /// No description provided for @signIn.
@@ -340,7 +340,7 @@ abstract class L10n {
   /// No description provided for @phonePermissionBody.
   ///
   /// In en, this message translates to:
-  /// **'To complete security verification, Rinkx needs phone permission to confirm that the managed number is active on this device. This currently supports mainland China Mobile numbers.'**
+  /// **'To complete security verification, Rindt needs phone permission to confirm that the managed number is active on this device. This currently supports mainland China Mobile numbers.'**
   String get phonePermissionBody;
 
   /// No description provided for @notNow.
@@ -376,7 +376,7 @@ abstract class L10n {
   /// No description provided for @enableRoamingBody.
   ///
   /// In en, this message translates to:
-  /// **'Turn on data roaming for this SIM, then continue. Rinkx uses the mobile network to verify that this number is active on this device before enabling parking.'**
+  /// **'Turn on data roaming for this SIM, then continue. Rindt uses the mobile network to verify that this number is active on this device before enabling parking.'**
   String get enableRoamingBody;
 
   /// No description provided for @enableRoamingManuallyTitle.
@@ -388,7 +388,7 @@ abstract class L10n {
   /// No description provided for @enableRoamingManuallyBody.
   ///
   /// In en, this message translates to:
-  /// **'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rinkx when finished. iOS does not allow Rinkx to change this setting for you.'**
+  /// **'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished. iOS does not allow Rindt to change this setting for you.'**
   String get enableRoamingManuallyBody;
 
   /// No description provided for @dataRoamingEnabled.

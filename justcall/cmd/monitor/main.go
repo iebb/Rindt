@@ -445,7 +445,7 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	if err != nil {
 		return err
 	}
-	if os.Getenv("JUSTCALL_VERBOSE") != "" {
+	if verboseEnabled() {
 		trace := func(format string, args ...any) { log.Printf("account %d: "+format, append([]any{index}, args...)...) }
 		swap.SetTrace(trace)
 		accountStream.SetTrace(trace)
@@ -939,13 +939,17 @@ func (media *callMedia) connect(request arcl.SwapRequest) error {
 		return err
 	}
 	media.endpointStream = endpointStream
-	if os.Getenv("JUSTCALL_VERBOSE") != "" {
+	if verboseEnabled() {
 		endpointStream.SetTrace(func(format string, args ...any) { log.Printf("Endpoint media: "+format, args...) })
 		directStream.SetTrace(func(format string, args ...any) { log.Printf("ContentDirect media: "+format, args...) })
 	}
 	media.stream = directStream
 	log.Printf("ContentDirect media connected")
 	return nil
+}
+
+func verboseEnabled() bool {
+	return os.Getenv("JOCHEN_VERBOSE") != "" || os.Getenv("JUSTCALL_VERBOSE") != ""
 }
 
 func waitForTalking(session *arcl.SwapSession, media *callMedia, timeout time.Duration) error {

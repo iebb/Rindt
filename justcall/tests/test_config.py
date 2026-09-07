@@ -41,3 +41,4 @@ ca = "ca.pem"
     reloaded = load_config(config_path)
     assert reloaded.web.password == config.web.password
     assert f'password = "{config.web.password}"' in config_path.read_text(encoding="utf-8")
+    assert "[jochen]" in config_path.read_text(encoding="utf-8")

@@ -1,3 +1,3 @@
-"""JustCall Telegram forwarding service."""
+"""Jochen Telegram forwarding service."""
 
 __version__ = "0.1.0"

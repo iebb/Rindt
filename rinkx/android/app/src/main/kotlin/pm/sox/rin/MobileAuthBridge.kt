@@ -1,4 +1,4 @@
-package com.rinkx.rinkx
+package pm.sox.rin
 
 import android.Manifest
 import android.content.Context

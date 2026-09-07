@@ -1,4 +1,4 @@
-package com.rinkx.rinkx
+package pm.sox.rin
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -149,7 +149,7 @@ abstract class SmsRouterService : Service() {
         ZpandTimer.init(applicationContext, "$packageName.sms$slot")
         check(MtcCliJNI.Mtc_CliInit(profiles.absolutePath, 0) == 0) { "Mtc_CliInit failed" }
         check(MtcCliJNI.Mtc_CliSetJavaNotify(
-            "com/rinkx/rinkx/SmsRouterService",
+            "pm/sox/rin/SmsRouterService",
             "notified",
         ) == 0) { "Mtc_CliSetJavaNotify failed" }
         initialized = true
@@ -277,7 +277,7 @@ abstract class SmsRouterService : Service() {
 
     private fun notification(text: String) = NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(R.mipmap.ic_launcher)
-        .setContentTitle("Rinkx multi-number SMS")
+        .setContentTitle("Rindt multi-number SMS")
         .setContentText(text)
         .setContentIntent(PendingIntent.getActivity(
             this,
@@ -323,8 +323,8 @@ abstract class SmsRouterService : Service() {
     private val notificationId get() = 12300 + slot
 
     companion object {
-        const val ACTION_CONFIGURE = "com.rinkx.rinkx.CONFIGURE_SMS_ROUTER"
-        const val ACTION_STOP = "com.rinkx.rinkx.STOP_SMS_ROUTER"
+        const val ACTION_CONFIGURE = "pm.sox.rin.CONFIGURE_SMS_ROUTER"
+        const val ACTION_STOP = "pm.sox.rin.STOP_SMS_ROUTER"
         const val EXTRA_ACCOUNT_KEY = "accountKey"
         const val EXTRA_E164 = "e164"
         const val EXTRA_PASSWORD = "password"

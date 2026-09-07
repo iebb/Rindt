@@ -1,0 +1,19 @@
+[Unit]
+Description=Jochen SMS listener and secure event buffer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/jochen
+ExecStart=/opt/jochen/bin/jochen-monitor -accounts /opt/jochen/.local/accounts.json -ca /opt/jochen/certs/juphoon-ca.pem
+Restart=always
+RestartSec=1
+UMask=0077
+StandardOutput=append:/opt/jochen/.local/monitor-events.jsonl
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

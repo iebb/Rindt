@@ -76,7 +76,7 @@ def load_account_document(path: pathlib.Path) -> tuple[dict, list[dict]]:
 
 def load_account_document_from_value(parsed: object) -> tuple[dict, list[dict]]:
     if isinstance(parsed, list):
-        document = {"app": "rinkx", "accounts": parsed}
+        document = {"app": "rindt", "accounts": parsed}
     elif isinstance(parsed, dict) and isinstance(parsed.get("accounts"), list):
         document = parsed
     else:
@@ -280,7 +280,7 @@ class WebAdmin:
                 try:
                     document, existing = load_account_document(self.config.accounts)
                 except ValueError:
-                    document, existing = {"app": "rinkx", "accounts": []}, []
+                    document, existing = {"app": "rindt", "accounts": []}, []
                 merged = {_account_key(account): account for account in existing}
                 for account in incoming:
                     merged[_account_key(account)] = account
@@ -552,7 +552,7 @@ class WebAdmin:
             validate_bark(candidate.bark, require_key=True)
             await send_bark(
                 candidate.bark,
-                "JustCall 测试通知",
+                "Jochen 测试通知",
                 "Bark 推送配置正常。",
             )
         except (TypeError, ValueError, OSError, RuntimeError, asyncio.TimeoutError) as error:
@@ -676,12 +676,12 @@ class WebAdmin:
         return f"""{self._navigation("accounts", csrf)}{_error(error)}
         <section class="page-intro"><h1>账户管理</h1><p>当前共有 {len(accounts)} 个账户。敏感凭据不会显示在网页中。</p></section>
         <section class="account-list">{account_list}</section>
-        <section class="card account-import"><h2>导入 Rinkx 账户</h2>
-        <p class="muted">从 Rinkx 导出账户 JSON，然后选择文件或直接粘贴。导入后会自动重新载入通话桥接。</p>
+        <section class="card account-import"><h2>导入 Rindt 账户</h2>
+        <p class="muted">从 Rindt 导出账户 JSON，然后选择文件或直接粘贴。导入后会自动重新载入通话桥接。</p>
         <form method="post" action="/accounts/import" enctype="multipart/form-data" class="import-form">
           <input type="hidden" name="csrf" value="{_h(csrf)}">
           <label class="file-picker"><span>选择 JSON 文件（最大 512 KB）</span><input type="file" name="account_file" accept="application/json,.json"></label>
-          <label>或粘贴 JSON<textarea name="account_json" rows="6" placeholder="粘贴 Rinkx 导出的 JSON"></textarea></label>
+          <label>或粘贴 JSON<textarea name="account_json" rows="6" placeholder="粘贴 Rindt 导出的 JSON"></textarea></label>
           <label>导入方式<select name="mode"><option value="merge">合并并更新</option><option value="replace">替换全部账户</option></select></label>
           <button type="submit">导入账户</button>
         </form></section>"""
@@ -853,7 +853,7 @@ class WebAdmin:
 
     def _login_form(self, error: str) -> str:
         return f"""<section class="card login"><div class="mark">JC</div>
-        <p class="eyebrow">JustCall 桥接</p><h1>管理中心</h1>
+        <p class="eyebrow">Jochen 桥接</p><h1>管理中心</h1>
         <p class="muted">登录后管理 Telegram 转发、账户和短信。</p>
         {_error(error)}
         <form method="post" action="/login">
@@ -920,7 +920,7 @@ class WebAdmin:
             <div class="grid">
               {_field("服务器地址", "bark_server_url", config.bark.server_url, placeholder="https://api.day.app", wide=True)}
               {_field("设备密钥", "bark_device_key", "", "password", placeholder="留空保留当前设备密钥", wide=True)}
-              {_field("通知分组", "bark_group", config.bark.group, placeholder="JustCall")}
+              {_field("通知分组", "bark_group", config.bark.group, placeholder="Jochen")}
               {_field("提示音", "bark_sound", config.bark.sound, placeholder="留空使用默认提示音")}
               <label>通知级别<select name="bark_level">{bark_levels}</select></label>
               <div class="check-stack">
@@ -940,7 +940,7 @@ class WebAdmin:
 
     def _page(self, title: str, body: str, status: int = 200) -> web.Response:
         document = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} · JustCall</title>
+        <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} · Jochen</title>
         <style>{_CSS}</style></head><body><main>{body}</main></body></html>"""
         return web.Response(text=document, content_type="text/html", status=status)
 
@@ -1013,7 +1013,7 @@ def _localized_error(error: object) -> str:
         "telegram api_key, api_id, and bot_token are required": "请填写 Telegram API ID、API Hash 和机器人令牌",
         "telegram target_user_id must be a positive user ID": "Telegram 通话目标用户 ID 必须是正数",
         "telegram allowed_user_ids must contain positive user IDs": "允许使用机器人的用户 ID 必须是正数",
-        "justcall record_after_seconds must be positive": "无人接听等待秒数必须大于 0",
+        "jochen record_after_seconds must be positive": "无人接听等待秒数必须大于 0",
         "web host is required": "网页监听地址不能为空",
         "web port must be between 1 and 65535": "网页端口必须在 1 到 65535 之间",
         "web password must contain at least 10 characters": "网页密码至少需要 10 个字符",

@@ -134,7 +134,7 @@ class _AccountSwitcher extends StatelessWidget {
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              current?.display ?? 'Rinkx',
+              current?.display ?? 'Rindt',
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 fontWeight: FontWeight.w600,

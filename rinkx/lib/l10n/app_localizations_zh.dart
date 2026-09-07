@@ -9,7 +9,7 @@ class L10nZh extends L10n {
   L10nZh([String locale = 'zh']) : super(locale);
 
   @override
-  String get appName => 'Rinkx';
+  String get appName => 'Rindt';
 
   @override
   String get signIn => '登录';
@@ -150,14 +150,14 @@ class L10nZh extends L10n {
 
   @override
   String get enableRoamingBody =>
-      '请先为此 SIM 卡开启数据漫游，然后继续。Rinkx 会通过移动网络验证该号码正在本机使用，验证成功后再开启号码托管。';
+      '请先为此 SIM 卡开启数据漫游，然后继续。Rindt 会通过移动网络验证该号码正在本机使用，验证成功后再开启号码托管。';
 
   @override
   String get enableRoamingManuallyTitle => '请手动开启数据漫游';
 
   @override
   String get enableRoamingManuallyBody =>
-      '请在 iPhone 上打开“设置”>“蜂窝网络”，选择此 SIM 卡并开启“数据漫游”。完成后返回 Rinkx。iOS 不允许 Rinkx 代为更改此设置。';
+      '请在 iPhone 上打开“设置”>“蜂窝网络”，选择此 SIM 卡并开启“数据漫游”。完成后返回 Rindt。iOS 不允许 Rindt 代为更改此设置。';
 
   @override
   String get dataRoamingEnabled => '我已开启';

@@ -282,7 +282,7 @@ class TelegramSink:
 
     def _home_response(self) -> dict[str, Any]:
         return self._response(
-            "<b>JustCall</b>\nChoose an action or use /dial, /status, and /messages.",
+            "<b>Jochen</b>\nChoose an action or use /dial, /status, and /messages.",
             [
                 [("Dial a number", "menu:dial")],
                 [("Account status", "menu:status"), ("Recent SMS", "menu:messages")],

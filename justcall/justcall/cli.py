@@ -13,7 +13,7 @@ from .service import install, status, uninstall
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(prog="justcall")
+    result = argparse.ArgumentParser(prog="jochen")
     result.add_argument("--config", default="config.toml")
     result.add_argument("command", choices=("login", "run", "install", "uninstall", "status"))
     return result

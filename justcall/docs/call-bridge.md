@@ -1,6 +1,6 @@
 # Call bridge architecture
 
-JustCall connects one Telegram private call to one JegoTrip/Justalk PSTN call.
+Jochen connects one Telegram private call to one JegoTrip/Justalk PSTN call.
 The Python process owns Telegram and call lifecycle state. The Go monitor owns
 the proprietary Router signaling session and ContentDirect RTP media.
 
@@ -31,7 +31,7 @@ to reset the virtual stream and can cut audio after only a few seconds.
 
 ## Diagnostics and verification
 
-Set `JUSTCALL_VERBOSE=1` for metadata-only transport traces. Logs include RPC
+Set `JOCHEN_VERBOSE=1` for metadata-only transport traces. Logs include RPC
 IDs, sequence and acknowledgement state, call transitions, frame counters, and
 timings. They exclude raw audio, credentials, numbers, and RPC argument bodies.
 Do not enable `ARCL_TRACE` in the daemon because that legacy trace can include

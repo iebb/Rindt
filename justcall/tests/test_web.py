@@ -22,7 +22,7 @@ async def _exercise_web_admin(tmp_path) -> None:
     (tmp_path / "accounts.json").write_text(
         json.dumps(
             {
-                "app": "rinkx",
+                "app": "rindt",
                 "accounts": [
                     {
                         "mobile": "13800000001",
@@ -62,7 +62,7 @@ password = "initial-password"
 enabled = true
 server_url = "https://api.day.app"
 device_key = "hidden-bark-key"
-group = "JustCall"
+group = "Jochen"
 notify_sms = true
 notify_calls = true
 """,
@@ -220,7 +220,7 @@ notify_calls = true
                 "record_after_seconds": "25",
                 "bark_server_url": "https://api.day.app",
                 "bark_device_key": "",
-                "bark_group": "JustCall",
+                "bark_group": "Jochen",
                 "bark_sound": "",
                 "bark_level": "active",
                 "bark_continuous_call": "on",

@@ -30,7 +30,7 @@ class TelegramBot:
             "setMyCommands",
             {
                 "commands": [
-                    {"command": "status", "description": "Check JustCall account status"},
+                    {"command": "status", "description": "Check Jochen account status"},
                     {"command": "dial", "description": "Dial an E.164 number"},
                     {"command": "messages", "description": "Get recent SMS for one account"},
                     {"command": "help", "description": "Show command usage"},

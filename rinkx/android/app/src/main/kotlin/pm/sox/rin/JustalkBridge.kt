@@ -1,4 +1,4 @@
-package com.rinkx.rinkx
+package pm.sox.rin
 
 import android.Manifest
 import android.app.Activity
@@ -162,7 +162,7 @@ class JustalkBridge(
             "Mtc_CliInit failed"
         }
         check(MtcCliJNI.Mtc_CliSetJavaNotify(
-            "com/rinkx/rinkx/JustalkBridge",
+            "pm/sox/rin/JustalkBridge",
             "notified",
         ) == 0) { "Mtc_CliSetJavaNotify failed" }
         check(ZmfAudio.initialize(appContext) == 0) { "ZmfAudio initialize failed" }
