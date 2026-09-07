@@ -16,8 +16,8 @@ def install(config_path: pathlib.Path) -> None:
     _require_root()
     # Stop the pre-login listener before the Telegram daemon starts its own monitor.
     for monitor_unit_name in MONITOR_UNIT_NAMES:
-        subprocess.run(["systemctl", "disable", "--now", monitor_unit_name], check=False)
-    subprocess.run(["systemctl", "disable", "--now", LEGACY_UNIT_NAME], check=False)
+        _disable_optional(monitor_unit_name)
+    _disable_optional(LEGACY_UNIT_NAME)
     working_directory = config_path.parent
     session_directory = config_path.parent / ".local"
     session_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -59,6 +59,15 @@ def status() -> int:
 def _require_root() -> None:
     if os.geteuid() != 0:
         raise PermissionError("service installation requires root")
+
+
+def _disable_optional(unit_name: str) -> None:
+    subprocess.run(
+        ["systemctl", "disable", "--now", unit_name],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def _command(config_path: pathlib.Path) -> str:
