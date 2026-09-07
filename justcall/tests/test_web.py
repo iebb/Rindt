@@ -28,6 +28,8 @@ async def _exercise_web_admin(tmp_path) -> None:
                         "mobile": "13800000001",
                         "country_code": "86",
                         "label": "测试账户",
+                        "avatar_url": "https://example.com/avatar.png",
+                        "cs_forward": "2",
                         "http_token": "hidden-http-token",
                         "phone_login_token": "hidden-login-token",
                         "sip_password_enc": "hidden-sip-password",
@@ -129,6 +131,10 @@ notify_calls = true
         assert "账户管理" in accounts_body
         assert "138 0000 0001" in accounts_body
         assert "+8613800000001" not in accounts_body
+        assert 'src="https://example.com/avatar.png"' in accounts_body
+        assert "已开启托管" in accounts_body
+        assert "停泊" not in accounts_body
+        assert "账户名称（可选）" in accounts_body
         assert "hidden-http-token" not in accounts_body
         assert "hidden-login-token" not in accounts_body
         assert "hidden-sip-password" not in accounts_body
@@ -157,6 +163,35 @@ notify_calls = true
         )
         assert response.status == 200
         assert len(json.loads((tmp_path / "accounts.json").read_text())["accounts"]) == 2
+
+        response = await client.post(
+            "/accounts/update",
+            data={
+                "csrf": csrf.group(1),
+                "index": "1",
+                "action": "delete",
+            },
+        )
+        assert response.status == 400
+        assert len(json.loads((tmp_path / "accounts.json").read_text())["accounts"]) == 2
+
+        response = await client.get("/accounts/delete?index=1")
+        confirmation_body = await response.text()
+        assert response.status == 200
+        assert "确认删除这个账户" in confirmation_body
+        assert "5550002" in confirmation_body
+
+        response = await client.post(
+            "/accounts/update",
+            data={
+                "csrf": csrf.group(1),
+                "index": "1",
+                "action": "delete",
+                "confirm": "delete",
+            },
+        )
+        assert response.status == 200
+        assert len(json.loads((tmp_path / "accounts.json").read_text())["accounts"]) == 1
 
         response = await client.get("/messages?q=测试")
         messages_body = await response.text()

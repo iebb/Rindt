@@ -42,10 +42,11 @@ and web bind details stay in `config.toml` and are not shown in the UI.
 
 The interface opens in Simplified Chinese and uses regular font weight
 throughout. The **账户** page lists only account names, numbers, and operational
-state. It can merge or replace a Rinkx JSON export, rename an account, or remove
-an account. Chinese mobile numbers appear as `138 0000 0000` without the `+86`
-prefix. HTTP tokens, SIP credentials, login tokens, and device identifiers are
-never rendered.
+state in compact cards with the saved JustCall avatar. It can merge or replace a
+Rinkx JSON export, rename an account inline, or remove an account after a
+separate confirmation page. Chinese mobile numbers appear as `138 0000 0000`
+without the `+86` prefix. HTTP tokens, SIP credentials, login tokens, and device
+identifiers are never rendered.
 
 The **短信** page reads the existing delivery database and shows up to 200 recent
 messages. Messages can be filtered by account or searched by sender and content.

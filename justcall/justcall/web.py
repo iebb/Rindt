@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from telethon import TelegramClient
@@ -57,7 +58,7 @@ class TelegramLogin:
 def _set_security_headers(response: web.StreamResponse) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'unsafe-inline'; "
+        "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -159,6 +160,7 @@ class WebAdmin:
             [
                 web.get("/", self.index),
                 web.get("/accounts", self.accounts_page),
+                web.get("/accounts/delete", self.delete_account_page),
                 web.post("/accounts/import", self.import_accounts),
                 web.post("/accounts/update", self.update_account),
                 web.get("/messages", self.messages_page),
@@ -296,6 +298,41 @@ class WebAdmin:
         self._schedule_reload()
         return self._saved_page("账户已导入", "通话桥接正在重新载入账户。", "/accounts")
 
+    async def delete_account_page(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        try:
+            _, accounts = load_account_document(self.config.accounts)
+            index = int(request.query.get("index", "-1"))
+            if index < 0 or index >= len(accounts):
+                raise ValueError("账户不存在")
+        except (TypeError, ValueError, OSError) as error:
+            return self._page(
+                "账户管理",
+                self._accounts_view(session[1], _safe_accounts(self.config.accounts), str(error)),
+                status=400,
+            )
+        account = accounts[index]
+        number = _account_number(account)
+        label = str(account.get("label", "")).strip()
+        description = f"{label} · {number}" if label else number
+        return self._page(
+            "确认删除账户",
+            f"""{self._navigation("accounts", session[1])}
+            <section class="card confirm-card"><p class="eyebrow">删除账户</p>
+            <h1>确认删除这个账户？</h1><p class="confirm-account">{_h(description)}</p>
+            <p class="muted">删除后，该账户将停止接收短信和来电。</p>
+            <div class="confirm-actions"><a class="button quiet" href="/accounts">取消</a>
+            <form method="post" action="/accounts/update">
+              <input type="hidden" name="csrf" value="{_h(session[1])}">
+              <input type="hidden" name="index" value="{index}">
+              <input type="hidden" name="action" value="delete">
+              <input type="hidden" name="confirm" value="delete">
+              <button class="danger" type="submit">确认删除</button>
+            </form></div></section>""",
+        )
+
     async def update_account(self, request: web.Request) -> web.Response:
         session = self._session(request)
         if session is None:
@@ -309,6 +346,8 @@ class WebAdmin:
                 raise ValueError("账户不存在")
             action = str(form.get("action", "update"))
             if action == "delete":
+                if not secrets.compare_digest(str(form.get("confirm", "")), "delete"):
+                    raise ValueError("请先确认删除账户")
                 if len(accounts) == 1:
                     raise ValueError("至少需要保留一个账户")
                 accounts.pop(index)
@@ -612,6 +651,7 @@ class WebAdmin:
         for index, account in enumerate(accounts):
             number = _account_number(account)
             label = str(account.get("label", ""))
+            avatar = _account_avatar(account)
             states = []
             if account.get("login_expired") is True:
                 states.append('<span class="tag warning">登录已过期</span>')
@@ -619,17 +659,18 @@ class WebAdmin:
                 states.append('<span class="tag">凭据完整</span>')
             else:
                 states.append('<span class="tag warning">凭据不完整</span>')
-            parking = "已开启停泊" if str(account.get("cs_forward", "")) == "2" else "未开启停泊"
-            states.append(f'<span class="tag">{parking}</span>')
+            hosting = "已开启托管" if str(account.get("cs_forward", "")) == "2" else "未开启托管"
+            states.append(f'<span class="tag">{hosting}</span>')
             cards.append(
                 f"""<form method="post" action="/accounts/update" class="account-card">
                 <input type="hidden" name="csrf" value="{_h(csrf)}">
                 <input type="hidden" name="index" value="{index}">
-                <div class="account-head"><div><p class="account-number">{_h(number)}</p>
-                <div class="tags">{''.join(states)}</div></div><span class="index">#{index + 1}</span></div>
-                {_field("账户名称", "label", label, placeholder="可选名称")}
-                <div class="row-actions"><button name="action" value="update">保存名称</button>
-                <button class="danger" name="action" value="delete">删除账户</button></div></form>"""
+                <div class="account-head"><div class="account-identity">{avatar}<div>
+                <p class="account-number">{_h(number)}</p><div class="tags">{''.join(states)}</div>
+                </div></div><span class="index">#{index + 1}</span></div>
+                <div class="account-edit"><input name="label" value="{_h(label)}" aria-label="账户名称" placeholder="账户名称（可选）">
+                <button name="action" value="update">保存</button>
+                <a class="button danger" href="/accounts/delete?index={index}">删除</a></div></form>"""
             )
         account_list = "".join(cards) or '<p class="empty">暂无账户</p>'
         return f"""{self._navigation("accounts", csrf)}{_error(error)}
@@ -937,6 +978,20 @@ def _account_number(account: dict) -> str:
     return mobile
 
 
+def _account_avatar(account: dict) -> str:
+    value = str(account.get("avatar_url") or account.get("icon") or "").strip()
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        parsed = None
+    if parsed is not None and parsed.scheme == "https" and parsed.netloc:
+        return (
+            f'<img class="account-avatar" src="{_h(value)}" alt="" '
+            'loading="lazy" referrerpolicy="no-referrer">'
+        )
+    return '<span class="account-avatar account-avatar-fallback" aria-hidden="true">JC</span>'
+
+
 def _account_has_credentials(account: dict) -> bool:
     return bool(
         str(account.get("http_token", "")).strip()
@@ -1003,12 +1058,12 @@ body{margin:0;background:#f4f7f5;color:var(--ink);font:15px/1.5 ui-sans-serif,sy
 main{width:min(920px,calc(100% - 32px));margin:32px auto 80px}
 header{display:flex;align-items:center;gap:20px;margin-bottom:34px}.brand{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--accent);color:#fff;text-decoration:none}nav{display:flex;gap:6px;flex:1}nav a{color:var(--muted);padding:8px 13px;border-radius:9px;text-decoration:none}nav a.active{background:var(--soft);color:var(--accent)}
 h1{font-size:clamp(30px,5vw,44px);line-height:1.08;letter-spacing:-.035em;margin:4px 0}h2{font-size:20px;margin:0 0 18px}.page-intro{margin-bottom:24px}.page-intro p{color:var(--muted);margin:8px 0}.eyebrow{letter-spacing:.12em;font-size:12px;color:var(--accent);margin:0}.muted,.actions p{color:var(--muted)}
-.card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 10px 35px rgba(29,65,46,.06)}.settings,.account-list,.message-list{display:grid;gap:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.wide{grid-column:1/-1}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 10px 35px rgba(29,65,46,.06)}.settings,.message-list{display:grid;gap:18px}.account-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.wide{grid-column:1/-1}
 label{display:grid;gap:7px}input,textarea,select{width:100%;border:1px solid #bdccc3;border-radius:10px;padding:11px 12px;background:#fbfdfc;color:var(--ink);font:inherit;outline:none}textarea{resize:vertical;min-height:120px}input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(19,122,75,.12)}
 button,.button{border:0;border-radius:10px;background:var(--accent);color:#fff;padding:11px 18px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}.quiet{background:transparent;color:var(--muted);border:1px solid var(--line)}.secondary{background:var(--soft);color:var(--accent)}.top-gap{margin-top:18px}.danger{background:#fff;color:var(--danger);border:1px solid #eccaca}
 .actions{display:flex;align-items:center;justify-content:space-between;gap:20px}.actions p{margin:0;max-width:550px}.login{max-width:440px;margin:12vh auto}.login form,.import-form,.provider-login{display:grid;gap:18px;margin-top:24px}.file-picker{position:relative;border:1px dashed #9fb4a7;border-radius:10px;padding:14px;text-align:center;color:var(--accent);cursor:pointer}.file-picker input{position:absolute;inset:0;opacity:0;cursor:pointer}.mark{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:white;margin-bottom:24px}
 .error,.notice{border-radius:10px;padding:10px 12px}.error{background:#fff0f0;color:var(--danger);border:1px solid #f1cccc}.notice{background:var(--soft);color:var(--accent);border:1px solid #cce6d5}.check{grid-column:1/-1;display:flex;align-items:center;padding:13px;border:1px solid var(--line);border-radius:10px}.check input,.inline-check input,.rule-options input{width:18px;height:18px;margin:0 10px 0 0}.check span{display:grid}.check-stack{display:grid;gap:8px}.check-stack .check{grid-column:auto}.check small{color:var(--muted)}
 .rule-list{display:grid;gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}.rule-row,.record-rule{display:grid;grid-template-columns:190px 1fr;gap:18px;align-items:center;padding:16px}.rule-row+.rule-row,.record-rule{border-top:1px solid var(--line)}.rule-options{display:flex;flex-wrap:wrap;gap:10px 20px}.rule-options label,.inline-check{display:flex;align-items:center}.record-rule{grid-template-columns:1fr auto}.seconds{display:flex;align-items:center;gap:8px}.seconds input{width:84px}.provider-head{display:flex;justify-content:space-between;gap:20px;align-items:start;margin-bottom:18px}.provider-head h2,.provider-head p{margin-top:0}.provider-head h2{margin-bottom:6px}.provider-head p{margin-bottom:0}.provider-status{margin-top:0}
-.centered{text-align:center;max-width:560px;margin:15vh auto}.centered .button{margin-top:12px}.success{color:var(--accent);letter-spacing:.12em;font-size:12px}.account-card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:22px;display:grid;grid-template-columns:1fr auto;gap:18px;align-items:end}.account-head{grid-column:1/-1;display:flex;justify-content:space-between;align-items:start}.account-number{font-size:20px;margin:0 0 8px}.index{color:var(--muted)}.tags{display:flex;flex-wrap:wrap;gap:7px}.tag{background:var(--soft);color:var(--accent);border-radius:999px;padding:3px 9px;font-size:12px}.tag.warning{background:#fff2df;color:#8c5818}.row-actions{display:flex;gap:8px}.filters{display:grid;grid-template-columns:220px 1fr auto;align-items:end;gap:14px;margin-bottom:18px}.message-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px 20px}.message-meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--muted);font-size:13px}.message-card p{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.empty{border:1px dashed #bdccc3;border-radius:14px;padding:30px;text-align:center;color:var(--muted)}
-@media(max-width:650px){main{margin-top:20px}header{gap:10px;align-items:center}nav{gap:0}nav a{padding:7px 9px}.grid,.filters,.rule-row,.record-rule{grid-template-columns:1fr}.wide{grid-column:auto}.actions{align-items:stretch;flex-direction:column}.actions button{width:100%}.card{padding:20px}.account-card{grid-template-columns:1fr}.row-actions{justify-content:stretch}.row-actions button{flex:1}.provider-head{align-items:center}}
+.centered{text-align:center;max-width:560px;margin:15vh auto}.centered .button{margin-top:12px}.success{color:var(--accent);letter-spacing:.12em;font-size:12px}.account-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:15px;display:grid;gap:13px}.account-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.account-identity{display:flex;align-items:center;gap:11px;min-width:0}.account-avatar{width:42px;height:42px;border-radius:50%;object-fit:cover;flex:0 0 auto;background:var(--soft);border:1px solid var(--line)}.account-avatar-fallback{display:grid;place-items:center;color:var(--accent);font-size:12px}.account-number{font-size:17px;line-height:1.2;margin:0 0 5px;white-space:nowrap}.index{color:var(--muted);font-size:12px}.tags{display:flex;flex-wrap:wrap;gap:5px}.tag{background:var(--soft);color:var(--accent);border-radius:999px;padding:2px 7px;font-size:11px}.tag.warning{background:#fff2df;color:#8c5818}.account-edit{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:7px}.account-edit input{min-width:0;padding:8px 10px}.account-edit button,.account-edit .button{padding:8px 11px}.confirm-card{max-width:520px;margin:10vh auto}.confirm-account{font-size:20px;margin:20px 0 4px}.confirm-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:24px}.confirm-actions form{margin:0}.filters{display:grid;grid-template-columns:220px 1fr auto;align-items:end;gap:14px;margin-bottom:18px}.message-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px 20px}.message-meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--muted);font-size:13px}.message-card p{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.empty{border:1px dashed #bdccc3;border-radius:14px;padding:30px;text-align:center;color:var(--muted)}
+@media(max-width:720px){main{margin-top:20px}header{gap:10px;align-items:center}nav{gap:0}nav a{padding:7px 9px}.grid,.filters,.rule-row,.record-rule,.account-list{grid-template-columns:1fr}.wide{grid-column:auto}.actions{align-items:stretch;flex-direction:column}.actions button{width:100%}.card{padding:20px}.account-edit{grid-template-columns:minmax(0,1fr) auto auto}.provider-head{align-items:center}}
 """
