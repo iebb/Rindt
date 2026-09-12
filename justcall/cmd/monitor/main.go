@@ -869,13 +869,20 @@ func (media *callMedia) connect(request arcl.SwapRequest) error {
 	if err != nil {
 		return fmt.Errorf("decode %s: %w", request.Command, err)
 	}
-	endpointValue := event.Fields["endpoint"]
-	if endpointValue == "" {
-		endpointValue = event.Fields["calleeEp"]
+	return media.connectFields(event.Fields)
+}
+
+func (media *callMedia) connectFields(fields map[string]string) error {
+	if media.stream != nil {
+		return nil
 	}
-	content := event.Fields["content"]
+	endpointValue := fields["endpoint"]
+	if endpointValue == "" {
+		endpointValue = fields["calleeEp"]
+	}
+	content := fields["content"]
 	if content == "" {
-		content = event.Fields["rtpGateway.cp"]
+		content = fields["rtpGateway.cp"]
 	}
 	if endpointValue == "" || content == "" {
 		return errors.New("call event is missing Endpoint media routing")

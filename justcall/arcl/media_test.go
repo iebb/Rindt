@@ -87,6 +87,48 @@ func TestEncodeAcceptCall(t *testing.T) {
 	}
 }
 
+func TestDecodeAcceptCallResponse(t *testing.T) {
+	fields := map[string]string{
+		"endpoint": "#callee:sarc -h 3110 -p 19058;",
+		"content":  "#audio@RtpGateway.HK.H3.Main",
+	}
+	var response Encoder
+	response.Write([]byte{0, 1})
+	if err := response.StringMap(fields, []string{"endpoint", "content"}); err != nil {
+		t.Fatal(err)
+	}
+	response.Uint32(0)
+	decoded, err := DecodeAcceptCallResponse(response.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.Fields, fields) || !reflect.DeepEqual(decoded.FieldOrder, []string{"endpoint", "content"}) {
+		t.Fatalf("answer route was not preserved: %#v", decoded)
+	}
+	for size := 0; size < response.Len(); size++ {
+		if _, err := DecodeAcceptCallResponse(response.Bytes()[:size]); err == nil {
+			t.Fatalf("accepted truncated answer of %d bytes", size)
+		}
+	}
+	for name, mutate := range map[string]func([]byte){
+		"version":  func(b []byte) { b[0] = 1 },
+		"rejected": func(b []byte) { b[1] = 0 },
+		"bool":     func(b []byte) { b[1] = 2 },
+		"trailer":  func(b []byte) { b[len(b)-1] = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := append([]byte(nil), response.Bytes()...)
+			mutate(body)
+			if _, err := DecodeAcceptCallResponse(body); err == nil {
+				t.Fatal("accepted invalid answer")
+			}
+		})
+	}
+	if _, err := DecodeAcceptCallResponse(append(response.Bytes(), 0)); err == nil {
+		t.Fatal("accepted trailing data")
+	}
+}
+
 func TestEncodeReleaseCall(t *testing.T) {
 	arguments, err := EncodeReleaseCall(42)
 	if err != nil {

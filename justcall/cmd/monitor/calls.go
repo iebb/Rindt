@@ -49,7 +49,7 @@ type activeCall struct {
 	accepted          bool
 	serverOID         string
 	media             callMedia
-	mediaRequest      *arcl.SwapRequest
+	mediaFields       map[string]string
 	mediaAcknowledged bool
 	prefix            [5]byte
 	hasPrefix         bool
@@ -59,13 +59,20 @@ type activeCall struct {
 	lastAudioAt       time.Time
 	receivedAudio     bool
 	audioFrames       uint64
+	txAudioFrames     uint64
+}
+
+type callSession interface {
+	Queue(string, []byte, map[string]string, []string) uint32
+	Respond(uint32, uint32, []byte)
+	TakeResponse(uint32) (arcl.SwapResponse, bool)
 }
 
 type callController struct {
 	lastSecondaryHealth time.Time
 	index               int
 	account             arcl.Account
-	session             *arcl.SwapSession
+	session             callSession
 	mediaBase           callMedia
 	commands            chan monitorCommand
 	emit                func(monitorEvent)
@@ -281,6 +288,7 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 			controller.active = &activeCall{
 				invite: &invite, callID: invite.CallID, peer: invite.Peer,
 				direction: "incoming", media: controller.mediaBase,
+				startedAt: time.Now(),
 				serverOID: firstMetadata(invite.Fields, "callServerEx.oid", "CallServerEx.Oid", "callServerOid"),
 			}
 			keys := make([]string, 0, len(invite.Fields))
@@ -317,8 +325,7 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 	}
 	if hasMediaRoute(event.Fields) {
 		log.Printf("account %d: call media route received via %s", controller.index, request.Command)
-		copy := request
-		call.mediaRequest = &copy
+		call.mediaFields = event.Fields
 		call.mediaAcknowledged = false
 	}
 	switch request.Command {
@@ -327,10 +334,7 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 			controller.finishCall("answered_elsewhere", false)
 			return true
 		}
-		call.accepted = true
-		log.Printf("account %d: call accepted locally", controller.index)
-		call.startedAt = time.Now()
-		controller.emitCall("connected", "")
+		controller.markAccepted()
 	case "onWaitingAcception.CallClientEx.CallEx":
 		if call.direction == "outgoing" {
 			controller.emitCall("ringing", "")
@@ -385,7 +389,38 @@ func (controller *callController) checkAcceptResponse() {
 		controller.failCall("answer_rejected", fmt.Errorf("status %d", response.Status))
 		return
 	}
-	log.Printf("account %d: call answer RPC accepted", controller.index)
+	answer, err := arcl.DecodeAcceptCallResponse(response.Body)
+	if err != nil {
+		controller.failCall("answer_rejected", fmt.Errorf("decode answer (%d bytes): %w", len(response.Body), err))
+		return
+	}
+	keys := append([]string(nil), answer.FieldOrder...)
+	sort.Strings(keys)
+	log.Printf("account %d: call answer result bytes=%d fields=%s", controller.index, len(response.Body), strings.Join(keys, ","))
+	// The callee gets its Endpoint/content route in this RPC result. The
+	// server sends onAccepted to the caller, so waiting for it here leaves
+	// incoming calls silent indefinitely.
+	if hasMediaRoute(answer.Fields) {
+		call.mediaFields = answer.Fields
+		call.mediaAcknowledged = true // A received RPC result needs no event reply.
+		log.Printf("account %d: media route received with answer result", controller.index)
+	}
+	if call.mediaFields == nil {
+		controller.failCall("answer_media_missing", errors.New("answer result is missing Endpoint media routing"))
+		return
+	}
+	controller.markAccepted()
+}
+
+func (controller *callController) markAccepted() {
+	call := controller.active
+	if call == nil || call.accepted {
+		return
+	}
+	call.accepted = true
+	call.startedAt = time.Now()
+	log.Printf("account %d: call accepted locally (%s)", controller.index, call.direction)
+	controller.emitCall("connected", "")
 }
 
 func (controller *callController) checkReleaseResponse() {
@@ -416,7 +451,7 @@ func (controller *callController) poll() {
 	if time.Since(controller.lastDiagnostic) >= 5*time.Second && (controller.active != nil || controller.probeID != 0) {
 		controller.lastDiagnostic = time.Now()
 		if call := controller.active; call != nil {
-			log.Printf("account %d: call progress age=%s create_pending=%v accepted=%v media=%v rx_frames=%d tx_buffer=%d", controller.index, time.Since(call.startedAt).Round(time.Millisecond), call.createRequestID != 0, call.accepted, call.media.stream != nil, call.audioFrames, len(call.txPCM))
+			log.Printf("account %d: call progress direction=%s age=%s create_pending=%v answer_pending=%v accepted=%v media=%v rx_frames=%d tx_frames=%d tx_buffer=%d", controller.index, call.direction, time.Since(call.startedAt).Round(time.Millisecond), call.createRequestID != 0, call.acceptRequestID != 0, call.accepted, call.media.stream != nil, call.audioFrames, call.txAudioFrames, len(call.txPCM))
 		} else {
 			log.Printf("account %d: session probe waiting elapsed=%s", controller.index, time.Since(controller.probeAt).Round(time.Millisecond))
 		}
@@ -521,16 +556,16 @@ func (controller *callController) releaseCall(reason string) {
 
 func (controller *callController) connectSavedMedia() {
 	call := controller.active
-	if call == nil || call.media.stream != nil || call.mediaRequest == nil || !call.mediaAcknowledged || call.mode == "" {
+	if call == nil || call.media.stream != nil || call.mediaFields == nil || !call.mediaAcknowledged || call.mode == "" {
 		return
 	}
-	if err := call.media.connect(*call.mediaRequest); err != nil {
+	if err := call.media.connectFields(call.mediaFields); err != nil {
 		controller.failCall("media_connect", err)
 	}
 }
 
 func (controller *callController) markMediaAcknowledged() {
-	if controller.active != nil && controller.active.mediaRequest != nil {
+	if controller.active != nil && controller.active.mediaFields != nil {
 		controller.active.mediaAcknowledged = true
 	}
 }
@@ -554,6 +589,7 @@ func (controller *callController) flushOutgoingAudio() {
 			return
 		}
 		call.txPCM = call.txPCM[320:]
+		call.txAudioFrames++
 	}
 }
 
@@ -563,9 +599,10 @@ func (controller *callController) emitCall(state, peer string) {
 	}
 	if controller.active.receivedAudio {
 		log.Printf(
-			"account %d: call media summary frames=%d last_audio_ago=%s",
+			"account %d: call media summary rx_frames=%d tx_frames=%d last_audio_ago=%s",
 			controller.index,
 			controller.active.audioFrames,
+			controller.active.txAudioFrames,
 			time.Since(controller.active.lastAudioAt).Round(time.Millisecond),
 		)
 	}

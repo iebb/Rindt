@@ -28,6 +28,44 @@ type CallInvite struct {
 	FieldOrder []string
 }
 
+type AcceptCallResponse struct {
+	Fields     map[string]string
+	FieldOrder []string
+}
+
+// DecodeAcceptCallResponse decodes the answer result returned to the callee.
+// Unlike the caller's onAccepted event, it has no call ID: version, accepted
+// bool, output parameter map, and the trailing reserved word.
+func DecodeAcceptCallResponse(data []byte) (AcceptCallResponse, error) {
+	d := NewDecoder(data)
+	version, err := d.Byte()
+	if err != nil {
+		return AcceptCallResponse{}, err
+	}
+	if version != 0 {
+		return AcceptCallResponse{}, fmt.Errorf("unexpected accept-call response version %d", version)
+	}
+	accepted, err := d.Bool()
+	if err != nil {
+		return AcceptCallResponse{}, err
+	}
+	if !accepted {
+		return AcceptCallResponse{}, errors.New("accept call was rejected")
+	}
+	fields, order, err := d.StringMap()
+	if err != nil {
+		return AcceptCallResponse{}, fmt.Errorf("decode accept-call output parameters: %w", err)
+	}
+	reserved, err := d.Uint32()
+	if err != nil {
+		return AcceptCallResponse{}, err
+	}
+	if reserved != 0 || d.Remaining() != 0 {
+		return AcceptCallResponse{}, errors.New("invalid accept-call response trailer")
+	}
+	return AcceptCallResponse{Fields: fields, FieldOrder: order}, nil
+}
+
 type ArcRoute struct {
 	OID  string
 	Host uint16
