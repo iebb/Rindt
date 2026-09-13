@@ -17,6 +17,7 @@ type VirtualStream struct {
 	lastReliableTx    uint16
 	hasReliableTx     bool
 	trace             func(string, ...any)
+	mediaStats        MediaStats
 	conn              *TLSConn
 	alternate         *TLSConn
 	connDead          bool

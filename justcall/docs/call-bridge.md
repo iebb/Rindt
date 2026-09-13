@@ -44,6 +44,28 @@ Telegram kept sending microphone frames while the provider side remained
 missing transition and route handling. The wire layout and route keys were
 cross-checked against the original Android SDK's accept-result handler.
 
+The subsequent 2026-09-14 call reached `accepted=true media=true`, but both
+provider RX and TX remained zero while microphone PCM accumulated. Transmit
+previously waited for a received five-byte ContentDirect prefix. The bridge
+now generates its own prefix and starts transmitting immediately after
+acceptance and media setup. An idle bridge or voicemail sends paced silence
+to prime the route; actual microphone audio is sent when available. Pending
+microphone PCM is limited to the most recent 500 ms.
+
+The original SDK's Mpath encoder at ARM64 address `0x659d60` packs a big-endian
+32-bit header as `fragment:2 | path:2 | sequence:14 | time:14`, where time is
+milliseconds divided by four. The media channel byte follows. ContentDirect
+uses relay path 2 (`0x4a7568`); each transmitted packet gets the sender's own
+sequence and clock, independently of received packets. Audio starts on channel
+0 and follows the received audio channel when available. The peer's changing
+sequence/timestamp must never be echoed as the sender's header.
+
+The 2026-09-14 owned-account test confirmed path 2, channel 0 and the new
+packet/level diagnostics on live early media (three PCMA silence packets,
+peak/RMS 8). The provider released that call before acceptance or an incoming
+invitation. This does not verify audible incoming media; that remains a live
+listening check after deployment.
+
 ## Reliable media control
 
 Endpoint and ContentDirect carry reliable encrypted control packets alongside
@@ -62,7 +84,27 @@ IDs, sequence and acknowledgement state, call transitions, frame counters, and
 timings. They exclude raw audio, credentials, numbers, and RPC argument bodies.
 Incoming answer diagnostics include response length and output field names,
 followed by media connection status. Progress includes direction, pending
-answer state, received/sent provider audio frame counts, and queued PCM bytes.
+answer state, received/sent provider audio frame counts, and queued PCM duration.
+Every five seconds, and even for calls ending with zero audio, diagnostics show:
+
+- Provider datagrams, reliable controls, keepalives, RTCP, malformed packets,
+  fragmented packets and unsupported RTP payload types. Fragment reassembly
+  and codecs other than PCMA are not implemented; their counters expose them.
+- RTP sequence gaps, late/duplicate packets, SSRC changes, send errors,
+  independent media/RTP sequence metadata and time since the last RX/TX frame.
+- Microphone, provider and Telegram playback levels (`peak`, `rms`, `signal`),
+  queue drops, playback underruns and the age of the last microphone callback.
+  `signal` means peak PCM magnitude above 32; A-law silence decodes to +/-8.
+  The short connection beep contributes to playback levels, so increasing
+  provider RX/signal counts are needed to confirm that caller audio arrives.
+
+For a silent call, `media waiting_for_first_rtp` with increasing TX means that
+the monitor has sent audio but has decoded no provider RTP. Check datagram and
+discard counters to distinguish no incoming traffic from an unsupported format.
+Increasing provider RX with Telegram `provider_age=never` points to IPC/call
+matching; provider frames with growing playback underruns or stale microphone
+age identify the respective Telegram audio direction. Sequence-gap counts are
+observed gaps, not final network loss estimates: late packets can fill a gap.
 Do not enable `ARCL_TRACE` in the daemon because that legacy trace can include
 packet prefixes.
 
@@ -85,4 +127,6 @@ connected`, followed by increasing provider RX/TX and Telegram playback counters
 Listen in both directions for at least 15 seconds, then hang up. Unit tests cover
 both bridge and voicemail acceptance without `onAccepted`, malformed/rejected
 responses, missing media routes, and duplicate acceptance events; they do not
-replace the live listening check.
+replace the live listening check. A gateway regression also withholds inbound
+RTP until Jochen sends first, and packet fixtures cover the native header,
+sequence/timestamp rollover, digital silence and discarded packet diagnostics.

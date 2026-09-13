@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import struct
 from types import SimpleNamespace
@@ -8,11 +9,22 @@ from pytgcalls.types import RecordStream
 from justcall.telegram import (
     TELEGRAM_FRAME_BYTES,
     TelegramSink,
+    _AudioMeter,
     _downsample_48k_to_8k,
     _establishment_beep,
     _is_e164,
     _upsample_8k_to_48k,
 )
+
+
+def test_audio_levels_distinguish_pcma_silence_from_signal() -> None:
+    meter = _AudioMeter()
+    meter.add(struct.pack("<hh", 8, -8) * 80)
+    assert (meter.frames, meter.signal_frames, meter.peak, meter.rms) == (1, 0, 8, 8)
+    meter.add(struct.pack("<hh", 1000, -1000) * 80)
+    assert meter.signal_frames == 1
+    assert meter.peak == 1000
+    assert 707 <= meter.rms <= 708
 
 
 class _FakeCalls:
@@ -84,6 +96,36 @@ def test_remote_audio_is_forwarded_to_monitor() -> None:
     assert command["type"] == "call_audio"
     assert command["account_index"] == 3
     assert command["call_id"] == "42"
+
+
+def test_provider_audio_reaches_telegram_playback_with_levels() -> None:
+    sink = TelegramSink.__new__(TelegramSink)
+    sink._active_call_id = "42"
+    sink._call_modes = {"42": "bridge"}
+    sink._call_accounts = {"42": 3}
+    sink._telegram_connected = True
+    sink._pstn_connected = True
+    sink._playback_buffer = bytearray()
+    sink._reset_audio_diagnostics()
+    sent = []
+
+    async def send_frame(_target, _device, pcm):
+        sent.append(pcm)
+        sink._telegram_connected = False
+
+    sink.calls = SimpleNamespace(send_frame=send_frame)
+    source = struct.pack("<h", 1000) * 160
+
+    async def run():
+        await sink.call_audio({"call_id": "42", "audio": base64.b64encode(source).decode()})
+        await sink._playback_loop(123, "42")
+
+    asyncio.run(run())
+
+    assert sent == [struct.pack("<h", 1000) * (TELEGRAM_FRAME_BYTES // 2)]
+    assert sink._audio_meter("provider").rms == 1000
+    assert sink._audio_meter("playback").signal_frames == 1
+    assert sink._last_provider_audio_at > 0
 
 
 def test_establishment_beep_is_frame_aligned() -> None:

@@ -43,6 +43,30 @@ TELEGRAM_FRAME_SECONDS = 0.01
 TELEGRAM_BUFFER_LIMIT = 48_000 * 2 * 2
 
 
+class _AudioMeter:
+    """Aggregate PCM levels; never retain or log audio samples."""
+
+    def __init__(self) -> None:
+        self.frames = self.bytes = self.signal_frames = self.peak = 0
+        self.squares = 0
+
+    def add(self, pcm: bytes) -> None:
+        if not pcm or len(pcm) % 2:
+            return
+        peak = 0
+        for (sample,) in struct.iter_unpack("<h", pcm):
+            peak = max(peak, abs(sample))
+            self.squares += sample * sample
+        self.frames += 1
+        self.bytes += len(pcm)
+        self.signal_frames += int(peak > 32)  # PCMA digital silence is +/-8.
+        self.peak = max(self.peak, peak)
+
+    @property
+    def rms(self) -> int:
+        return int(math.sqrt(self.squares / (self.bytes // 2))) if self.bytes else 0
+
+
 class TelegramSink:
     def __init__(self, config: Config, deliveries: Any) -> None:
         self.config = config
@@ -74,6 +98,7 @@ class TelegramSink:
         self._playback_buffer = bytearray()
         self._playback_task: asyncio.Task[None] | None = None
         self._pstn_connected = False
+        self._reset_audio_diagnostics()
 
     async def start(self) -> None:
         await self.client.connect()
@@ -174,18 +199,30 @@ class TelegramSink:
         try:
             pcm = base64.b64decode(str(event.get("audio") or ""), validate=True)
         except ValueError:
+            self._audio_drops["invalid_provider"] = self._audio_drops.get("invalid_provider", 0) + 1
             return
-        if not pcm:
+        if not pcm or len(pcm) % 2:
             return
         mode = self._call_modes.get(call_id)
         if mode == "voicemail":
             self._recordings.setdefault(call_id, bytearray()).extend(pcm)
             return
         if call_id != self._active_call_id or not self._telegram_connected:
+            self._audio_drops["inactive_provider"] = self._audio_drops.get("inactive_provider", 0) + 1
             return
+        meter = self._audio_meter("provider")
+        meter.add(pcm)
+        self._last_provider_audio_at = time.monotonic()
         self._playback_buffer.extend(_upsample_8k_to_48k(pcm))
         if len(self._playback_buffer) > TELEGRAM_BUFFER_LIMIT:
+            self._playback_dropped_bytes += len(self._playback_buffer) - TELEGRAM_BUFFER_LIMIT
             del self._playback_buffer[:-TELEGRAM_BUFFER_LIMIT]
+        if meter.frames == 1 or meter.frames % 250 == 0:
+            log.info(
+                "Telegram provider audio account=%s frames=%d signal=%d peak=%d rms=%d buffered_ms=%.1f dropped_bytes=%d",
+                self._call_accounts.get(call_id), meter.frames, meter.signal_frames, meter.peak, meter.rms,
+                len(self._playback_buffer) / 96, self._playback_dropped_bytes,
+            )
 
     async def status(self, event: dict[str, Any]) -> None:
         account_index = int(event.get("account_index", -1))
@@ -540,6 +577,7 @@ class TelegramSink:
     def _start_playback(self, target: int, call_id: str) -> None:
         self._pstn_connected = False
         self._microphone_frames = 0
+        self._reset_audio_diagnostics()
         self._playback_buffer.clear()
         self._playback_buffer.extend(_establishment_beep())
         self._playback_task = asyncio.create_task(
@@ -555,12 +593,25 @@ class TelegramSink:
         self._playback_buffer.clear()
         self._pstn_connected = False
 
+    def _reset_audio_diagnostics(self) -> None:
+        self._audio_meters: dict[str, _AudioMeter] = {}
+        self._audio_drops: dict[str, int] = {}
+        self._playback_dropped_bytes = 0
+        self._last_provider_audio_at = 0.0
+        self._last_microphone_audio_at = 0.0
+
+    def _audio_meter(self, name: str) -> _AudioMeter:
+        if not hasattr(self, "_audio_meters"):
+            self._reset_audio_diagnostics()
+        return self._audio_meters.setdefault(name, _AudioMeter())
+
     async def _playback_loop(self, target: int, call_id: str) -> None:
         loop = asyncio.get_running_loop()
         next_frame_at = loop.time()
         silence = bytes(TELEGRAM_FRAME_BYTES)
         sent_frames = 0
-        nonzero_frames = 0
+        underruns = 0
+        meter = self._audio_meter("playback")
         started_at = loop.time()
         log.info("Telegram playback started: rate=48000 channels=1 frame_bytes=%d", TELEGRAM_FRAME_BYTES)
         while self._telegram_connected:
@@ -569,16 +620,20 @@ class TelegramSink:
                 del self._playback_buffer[:TELEGRAM_FRAME_BYTES]
             else:
                 frame = silence
+                underruns += 1
             try:
                 send_started = loop.time()
                 await self.calls.send_frame(target, Device.MICROPHONE, frame)
                 sent_frames += 1
-                nonzero_frames += int(any(frame))
+                meter.add(frame)
                 if sent_frames == 1 or sent_frames % 500 == 0:
                     log.info(
-                        "Telegram playback frames=%d nonzero=%d elapsed=%.3fs send_ms=%.2f buffered_bytes=%d pstn_connected=%s",
-                        sent_frames, nonzero_frames, loop.time() - started_at,
-                        (loop.time() - send_started) * 1000, len(self._playback_buffer), self._pstn_connected,
+                        "Telegram playback account=%s frames=%d signal=%d peak=%d rms=%d underruns=%d elapsed=%.3fs send_ms=%.2f buffered_ms=%.1f dropped_bytes=%d pstn_connected=%s provider_age=%s microphone_age=%s drops=%s",
+                        self._call_accounts.get(self._active_call_id or call_id),
+                        sent_frames, meter.signal_frames, meter.peak, meter.rms, underruns, loop.time() - started_at,
+                        (loop.time() - send_started) * 1000, len(self._playback_buffer) / 96,
+                        self._playback_dropped_bytes, self._pstn_connected,
+                        _audio_age(self._last_provider_audio_at), _audio_age(self._last_microphone_audio_at), self._audio_drops,
                     )
             except NotInCallError:
                 done = self._call_done.get(self._active_call_id or call_id)
@@ -605,10 +660,13 @@ class TelegramSink:
         if account_index is None:
             return
         count = getattr(self, "_microphone_frames", 0)
+        meter = self._audio_meter("microphone")
         for frame in update.frames:
             count += 1
+            meter.add(frame.frame)
+            self._last_microphone_audio_at = time.monotonic()
             if count == 1 or count % 500 == 0:
-                log.info("Telegram microphone frames=%d frame_bytes=%d", count, len(frame.frame))
+                log.info("Telegram microphone account=%d frames=%d frame_bytes=%d signal=%d peak=%d rms=%d", account_index, count, len(frame.frame), meter.signal_frames, meter.peak, meter.rms)
             pcm = _downsample_48k_to_8k(frame.frame)
             if pcm:
                 await self._send_monitor_command(call_id, account_index, "call_audio", audio=pcm)
@@ -693,6 +751,10 @@ class TelegramSink:
                 if attempt == 2:
                     raise
                 await asyncio.sleep(2 ** attempt)
+
+
+def _audio_age(at: float) -> str:
+    return f"{time.monotonic() - at:.3f}s" if at else "never"
 
 
 def _upsample_8k_to_48k(pcm: bytes) -> bytes:

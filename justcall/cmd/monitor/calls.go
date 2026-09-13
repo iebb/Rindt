@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	voicemailMaximum   = 2 * time.Minute
-	mediaSilenceLimit  = 10 * time.Second
-	outgoingSetupLimit = 60 * time.Second
-	releaseLimit       = 8 * time.Second
-	activeCallInterval = 20 * time.Millisecond
+	voicemailMaximum    = 2 * time.Minute
+	mediaSilenceLimit   = 10 * time.Second
+	outgoingSetupLimit  = 60 * time.Second
+	releaseLimit        = 8 * time.Second
+	activeCallInterval  = 20 * time.Millisecond
+	transmitBufferLimit = 8000 // At most 500 ms of 8 kHz signed 16-bit PCM.
 )
 
 type monitorCommand struct {
@@ -51,15 +52,22 @@ type activeCall struct {
 	media             callMedia
 	mediaFields       map[string]string
 	mediaAcknowledged bool
-	prefix            [5]byte
-	hasPrefix         bool
 	packetizer        *arcl.RTPPacketizer
+	audioChannel      byte
 	txPCM             []byte
 	startedAt         time.Time
 	lastAudioAt       time.Time
 	receivedAudio     bool
 	audioFrames       uint64
 	txAudioFrames     uint64
+	microphone        arcl.PCMStats
+	txDroppedBytes    uint64
+	micBeforeAnswer   uint64
+	micInvalid        uint64
+	mediaConnectedAt  time.Time
+	lastTransmitAt    time.Time
+	lastMicrophoneAt  time.Time
+	primingFrames     uint64
 }
 
 type callSession interface {
@@ -84,6 +92,8 @@ type callController struct {
 }
 
 func readMonitorCommands(input io.Reader, channels []chan monitorCommand, emit func(monitorEvent)) {
+	dropped := make([]uint64, len(channels))
+	lastDropLog := make([]time.Time, len(channels))
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 2<<20)
 	for scanner.Scan() {
@@ -100,6 +110,12 @@ func readMonitorCommands(input io.Reader, channels []chan monitorCommand, emit f
 			select {
 			case channels[command.AccountIndex] <- command:
 			default:
+				i := command.AccountIndex
+				dropped[i]++
+				if time.Since(lastDropLog[i]) >= 5*time.Second {
+					log.Printf("account %d: microphone command queue full dropped=%d queued=%d", i, dropped[i], len(channels[i]))
+					lastDropLog[i] = time.Now()
+				}
 			}
 			continue
 		}
@@ -111,6 +127,7 @@ func readMonitorCommands(input io.Reader, channels []chan monitorCommand, emit f
 }
 
 func newCallController(index int, account arcl.Account, session *arcl.SwapSession, media callMedia, commands chan monitorCommand, emit func(monitorEvent)) *callController {
+	media.index = index
 	return &callController{
 		index: index, account: account, session: session, mediaBase: media, commands: commands, emit: emit,
 	}
@@ -208,17 +225,21 @@ func (controller *callController) processCommand(command monitorCommand) {
 		}
 		call.mode = command.Mode
 		call.acceptRequestID = controller.session.Queue(arcl.CmdAcceptCall, arguments, map[string]string{"id": oid}, []string{"id"})
-		log.Printf("account %d: call answer queued (%s)", controller.index, call.mode)
+		log.Printf("account %d: call answer queued (%s) sdp_audio_port=%d", controller.index, call.mode, port)
 		controller.emitCall("answering", "")
 	case "call_audio":
 		if call.mode != "bridge" || !call.accepted {
+			call.micBeforeAnswer++
 			return
 		}
 		pcm, err := base64.StdEncoding.DecodeString(command.Audio)
 		if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {
+			call.micInvalid++
 			return
 		}
-		call.txPCM = append(call.txPCM, pcm...)
+		call.microphone.Add(pcm)
+		call.lastMicrophoneAt = time.Now()
+		call.queuePCM(pcm)
 		controller.flushOutgoingAudio()
 	case "hangup_call":
 		controller.releaseCall("telegram_hangup")
@@ -451,7 +472,7 @@ func (controller *callController) poll() {
 	if time.Since(controller.lastDiagnostic) >= 5*time.Second && (controller.active != nil || controller.probeID != 0) {
 		controller.lastDiagnostic = time.Now()
 		if call := controller.active; call != nil {
-			log.Printf("account %d: call progress direction=%s age=%s create_pending=%v answer_pending=%v accepted=%v media=%v rx_frames=%d tx_frames=%d tx_buffer=%d", controller.index, call.direction, time.Since(call.startedAt).Round(time.Millisecond), call.createRequestID != 0, call.acceptRequestID != 0, call.accepted, call.media.stream != nil, call.audioFrames, call.txAudioFrames, len(call.txPCM))
+			controller.logAudioProgress("progress")
 		} else {
 			log.Printf("account %d: session probe waiting elapsed=%s", controller.index, time.Since(controller.probeAt).Round(time.Millisecond))
 		}
@@ -478,6 +499,20 @@ func (controller *callController) poll() {
 	if call.media.stream == nil {
 		return
 	}
+	// Start transmitting as soon as media is ready. Some callee gateways do
+	// not send RTP until they receive it; waiting for a receive prefix deadlocks.
+	controller.flushOutgoingAudio()
+	if controller.active != call || controller.restartErr != nil {
+		return
+	}
+	// Prime an idle bridge (including voicemail) without waiting for microphone
+	// callbacks. This sends silence only after acceptance and never in a burst.
+	if call.accepted && time.Since(call.lastTransmitAt) >= 100*time.Millisecond {
+		if !controller.sendAudioFrame(make([]byte, 320)) {
+			return
+		}
+		call.primingFrames++
+	}
 	if call.media.endpointStream != nil {
 		if err := call.media.endpointStream.PollControl(time.Millisecond); err != nil && !isTimeout(err) {
 			controller.failCall("endpoint_control", err)
@@ -485,13 +520,15 @@ func (controller *callController) poll() {
 		}
 	}
 	if time.Since(call.media.lastKeepAlive) >= time.Second {
-		for _, stream := range []*arcl.VirtualStream{call.media.endpointStream, call.media.stream} {
-			if stream != nil {
-				if err := stream.KeepAlive(); err != nil {
-					controller.failCall("media_keepalive", err)
-					return
-				}
+		if call.media.endpointStream != nil {
+			if err := call.media.endpointStream.KeepAlive(); err != nil {
+				controller.failCall("media_keepalive", err)
+				return
 			}
+		}
+		if err := call.media.stream.KeepAlive(); err != nil {
+			controller.failCall("media_keepalive", err)
+			return
 		}
 		call.media.lastKeepAlive = time.Now()
 	}
@@ -505,12 +542,15 @@ func (controller *callController) poll() {
 			controller.finishCall("media_closed", false)
 			return
 		}
-		call.prefix = frame.Prefix
-		call.hasPrefix = true
+		if call.packetizer != nil && call.packetizer.Channel != frame.Prefix[4] {
+			log.Printf("account %d: media audio channel changed from=%d to=%d", controller.index, call.packetizer.Channel, frame.Prefix[4])
+			call.packetizer.Channel = frame.Prefix[4]
+		}
+		call.audioChannel = frame.Prefix[4]
 		call.receivedAudio = true
 		call.audioFrames++
 		if call.lastAudioAt.IsZero() {
-			log.Printf("account %d: first caller audio frame received", controller.index)
+			log.Printf("account %d: first caller audio frame received after_media=%s channel=%d pcm_bytes=%d", controller.index, time.Since(call.mediaConnectedAt).Round(time.Millisecond), frame.Prefix[4], len(frame.PCM))
 		}
 		call.lastAudioAt = time.Now()
 		controller.emit(monitorEvent{
@@ -561,7 +601,9 @@ func (controller *callController) connectSavedMedia() {
 	}
 	if err := call.media.connectFields(call.mediaFields); err != nil {
 		controller.failCall("media_connect", err)
+		return
 	}
+	call.mediaConnectedAt = time.Now()
 }
 
 func (controller *callController) markMediaAcknowledged() {
@@ -572,39 +614,81 @@ func (controller *callController) markMediaAcknowledged() {
 
 func (controller *callController) flushOutgoingAudio() {
 	call := controller.active
-	if call == nil || !call.accepted || !call.hasPrefix || call.media.stream == nil {
+	if call == nil || !call.accepted || call.releaseRequestID != 0 || call.media.stream == nil {
 		return
+	}
+	for len(call.txPCM) >= 320 {
+		if !controller.sendAudioFrame(call.txPCM[:320]) {
+			return
+		}
+		call.txPCM = call.txPCM[320:]
+	}
+}
+
+func (controller *callController) sendAudioFrame(pcm []byte) bool {
+	call := controller.active
+	if call == nil || !call.accepted || call.releaseRequestID != 0 || call.media.stream == nil {
+		return false
 	}
 	if call.packetizer == nil {
 		packetizer, err := arcl.NewRTPPacketizer()
 		if err != nil {
 			controller.failCall("media_send", err)
-			return
+			return false
 		}
 		call.packetizer = packetizer
+		call.packetizer.Channel = call.audioChannel
 	}
-	for len(call.txPCM) >= 320 {
-		if err := call.media.stream.WriteContentDirectPCM(call.prefix, call.packetizer, call.txPCM[:320]); err != nil {
-			controller.failCall("media_send", err)
-			return
+	if err := call.media.stream.WriteContentDirectPCM(call.packetizer, pcm); err != nil {
+		controller.failCall("media_send", err)
+		return false
+	}
+	call.txAudioFrames++
+	call.lastTransmitAt = time.Now()
+	if call.txAudioFrames == 1 {
+		log.Printf("account %d: first provider audio frame sent received_peer_audio=%v channel=%d", controller.index, call.receivedAudio, call.packetizer.Channel)
+	}
+	return true
+}
+
+func (call *activeCall) queuePCM(pcm []byte) {
+	if len(pcm) >= transmitBufferLimit {
+		call.txDroppedBytes += uint64(len(call.txPCM) + len(pcm) - transmitBufferLimit)
+		call.txPCM = append(call.txPCM[:0], pcm[len(pcm)-transmitBufferLimit:]...)
+		return
+	}
+	call.txPCM = append(call.txPCM, pcm...)
+	if excess := len(call.txPCM) - transmitBufferLimit; excess > 0 {
+		call.txDroppedBytes += uint64(excess)
+		copy(call.txPCM, call.txPCM[excess:])
+		call.txPCM = call.txPCM[:transmitBufferLimit]
+	}
+}
+
+func audioAge(at time.Time) string {
+	if at.IsZero() {
+		return "never"
+	}
+	return time.Since(at).Round(time.Millisecond).String()
+}
+
+func (controller *callController) logAudioProgress(kind string) {
+	call := controller.active
+	if call == nil {
+		return
+	}
+	log.Printf("account %d: call %s direction=%s age=%s create_pending=%v answer_pending=%v accepted=%v media=%v rx_frames=%d tx_frames=%d tx_buffer_ms=%d tx_dropped_bytes=%d mic_frames=%d mic_signal=%d mic_peak=%d mic_rms=%d mic_before_answer=%d mic_invalid=%d rx_age=%s tx_age=%s mic_age=%s priming_frames=%d", controller.index, kind, call.direction, audioAge(call.startedAt), call.createRequestID != 0, call.acceptRequestID != 0, call.accepted, call.media.stream != nil, call.audioFrames, call.txAudioFrames, len(call.txPCM)/16, call.txDroppedBytes, call.microphone.Frames, call.microphone.SignalFrames, call.microphone.Peak, call.microphone.RMS(), call.micBeforeAnswer, call.micInvalid, audioAge(call.lastAudioAt), audioAge(call.lastTransmitAt), audioAge(call.lastMicrophoneAt), call.primingFrames)
+	if call.media.stream != nil {
+		log.Printf("account %d: media diagnostics %s", controller.index, call.media.stream.MediaStats())
+		if call.accepted && call.audioFrames == 0 && time.Since(call.mediaConnectedAt) >= 5*time.Second {
+			log.Printf("account %d: media waiting_for_first_rtp elapsed=%s sent_frames=%d", controller.index, audioAge(call.mediaConnectedAt), call.txAudioFrames)
 		}
-		call.txPCM = call.txPCM[320:]
-		call.txAudioFrames++
 	}
 }
 
 func (controller *callController) emitCall(state, peer string) {
 	if controller.active == nil {
 		return
-	}
-	if controller.active.receivedAudio {
-		log.Printf(
-			"account %d: call media summary rx_frames=%d tx_frames=%d last_audio_ago=%s",
-			controller.index,
-			controller.active.audioFrames,
-			controller.active.txAudioFrames,
-			time.Since(controller.active.lastAudioAt).Round(time.Millisecond),
-		)
 	}
 	controller.emit(monitorEvent{
 		Type: "call", AccountIndex: controller.index,
@@ -625,6 +709,7 @@ func (controller *callController) finishCall(reason string, restart bool) {
 		return
 	}
 	log.Printf("account %d: call ended (%s)", controller.index, reason)
+	controller.logAudioProgress("media summary")
 	controller.emitCall("ended", "")
 	controller.active = nil
 	if restart && controller.restartErr == nil {

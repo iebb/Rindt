@@ -3,11 +3,104 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/iebb/justcall/arcl"
 )
+
+type waitingMediaPeer struct {
+	writes   [][]byte
+	received bool
+	writeErr error
+	stats    arcl.MediaStats
+}
+
+func (s *waitingMediaPeer) WriteContentDirectPCM(_ *arcl.RTPPacketizer, pcm []byte) error {
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	s.writes = append(s.writes, append([]byte(nil), pcm...))
+	s.stats.TX.Add(pcm)
+	return nil
+}
+
+func (s *waitingMediaPeer) ReadContentDirectPCM(time.Duration) (arcl.ContentDirectFrame, error) {
+	// Models a gateway that sends nothing until its callee starts transmitting.
+	if len(s.writes) == 0 || s.received {
+		return arcl.ContentDirectFrame{}, os.ErrDeadlineExceeded
+	}
+	s.received = true
+	pcm := bytes.Repeat([]byte{0x20, 0x03}, 160)
+	s.stats.RX.Add(pcm)
+	return arcl.ContentDirectFrame{PCM: pcm}, nil
+}
+
+func (s *waitingMediaPeer) KeepAlive() error            { return nil }
+func (s *waitingMediaPeer) MediaStats() arcl.MediaStats { return s.stats }
+
+func TestIncomingMediaStartsBeforePeerSendsRTP(t *testing.T) {
+	for _, mode := range []string{"bridge", "voicemail"} {
+		t.Run(mode, func(t *testing.T) {
+			peer := &waitingMediaPeer{}
+			var events []monitorEvent
+			controller := &callController{
+				active: &activeCall{callID: 42, accepted: true, mode: mode, direction: "incoming", startedAt: time.Now(), mediaConnectedAt: time.Now(), media: callMedia{stream: peer}},
+				emit:   func(e monitorEvent) { events = append(events, e) },
+			}
+			controller.poll()
+			if len(peer.writes) != 1 || !bytes.Equal(peer.writes[0], make([]byte, 320)) || controller.active.audioFrames != 1 {
+				t.Fatal("callee still waits for peer RTP before transmitting")
+			}
+			if len(events) != 1 || events[0].Type != "call_audio" {
+				t.Fatal("peer audio did not reach Telegram after priming")
+			}
+			controller.poll()
+			if len(peer.writes) != 1 {
+				t.Fatal("priming audio was sent in a burst")
+			}
+		})
+	}
+}
+
+func TestMicrophoneSendsWithoutReceivedPrefix(t *testing.T) {
+	peer := &waitingMediaPeer{}
+	call := &activeCall{callID: 42, accepted: true, mode: "bridge", media: callMedia{stream: peer}}
+	controller := &callController{active: call}
+	pcm := bytes.Repeat([]byte{0x20, 0x03}, 160)
+	controller.processCommand(monitorCommand{Type: "call_audio", CallID: "42", Audio: base64.StdEncoding.EncodeToString(pcm)})
+	if len(peer.writes) != 1 || !bytes.Equal(peer.writes[0], pcm) || call.txAudioFrames != 1 || call.audioFrames != 0 || len(call.txPCM) != 0 {
+		t.Fatal("microphone audio requires a received prefix")
+	}
+}
+
+func TestMediaPrimingPreservesOutgoingEarlyAudio(t *testing.T) {
+	peer := &waitingMediaPeer{writes: [][]byte{{}}}
+	controller := &callController{active: &activeCall{callID: 42, direction: "outgoing", mode: "bridge", startedAt: time.Now(), mediaConnectedAt: time.Now(), media: callMedia{stream: peer}}, emit: func(monitorEvent) {}}
+	controller.poll()
+	if len(peer.writes) != 1 || controller.active.audioFrames != 1 || controller.active.txAudioFrames != 0 {
+		t.Fatal("early media was blocked or audio sent before acceptance")
+	}
+}
+
+func TestMicrophoneBufferKeepsOnlyRecentAudio(t *testing.T) {
+	call := &activeCall{}
+	call.queuePCM(bytes.Repeat([]byte{1, 0}, transmitBufferLimit))
+	call.queuePCM(bytes.Repeat([]byte{2, 0}, 160))
+	if len(call.txPCM) != transmitBufferLimit || call.txDroppedBytes != transmitBufferLimit+320 || !bytes.Equal(call.txPCM[len(call.txPCM)-320:], bytes.Repeat([]byte{2, 0}, 160)) {
+		t.Fatalf("incorrect queue limit: bytes=%d dropped=%d", len(call.txPCM), call.txDroppedBytes)
+	}
+}
+
+func TestPrimingWriteFailureClosesCall(t *testing.T) {
+	controller := &callController{active: &activeCall{accepted: true, media: callMedia{stream: &waitingMediaPeer{writeErr: errors.New("closed")}}}, emit: func(monitorEvent) {}}
+	controller.poll()
+	if controller.active != nil || controller.restartErr == nil {
+		t.Fatal("failed media write left a silent call active")
+	}
+}
 
 type fakeCallSession struct {
 	queued    []arcl.SwapRequest

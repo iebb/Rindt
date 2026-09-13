@@ -849,7 +849,15 @@ func waitForSwapResponse(index int, session *arcl.SwapSession, requestID uint32,
 	return nil, os.ErrDeadlineExceeded
 }
 
+type mediaAudioStream interface {
+	ReadContentDirectPCM(time.Duration) (arcl.ContentDirectFrame, error)
+	WriteContentDirectPCM(*arcl.RTPPacketizer, []byte) error
+	KeepAlive() error
+	MediaStats() arcl.MediaStats
+}
+
 type callMedia struct {
+	index           int
 	endpointStream  *arcl.VirtualStream
 	lastKeepAlive   time.Time
 	primary         *arcl.TLSConn
@@ -858,7 +866,7 @@ type callMedia struct {
 	secondaryClient uint32
 	primaryRouter   uint32
 	secondaryRouter uint32
-	stream          *arcl.VirtualStream
+	stream          mediaAudioStream
 }
 
 func (media *callMedia) connect(request arcl.SwapRequest) error {
@@ -876,13 +884,17 @@ func (media *callMedia) connectFields(fields map[string]string) error {
 	if media.stream != nil {
 		return nil
 	}
+	started := time.Now()
 	endpointValue := fields["endpoint"]
+	endpointKey, contentKey := "endpoint", "content"
 	if endpointValue == "" {
 		endpointValue = fields["calleeEp"]
+		endpointKey = "calleeEp"
 	}
 	content := fields["content"]
 	if content == "" {
 		content = fields["rtpGateway.cp"]
+		contentKey = "rtpGateway.cp"
 	}
 	if endpointValue == "" || content == "" {
 		return errors.New("call event is missing Endpoint media routing")
@@ -891,10 +903,12 @@ func (media *callMedia) connectFields(fields map[string]string) error {
 	if err != nil {
 		return err
 	}
+	log.Printf("account %d: media connect starting endpoint_key=%s content_key=%s endpoint_host=%d endpoint_peer=%d", media.index, endpointKey, contentKey, endpoint.Host, endpoint.Peer)
 	endpointStream, err := media.secondary.BeginMediaVirtualStream(media.primary, endpoint.Host, endpoint.Peer)
 	if err != nil {
 		return fmt.Errorf("begin Endpoint stream: %w", err)
 	}
+	media.traceStream(endpointStream, "Endpoint")
 	if _, err := connectEndpoint(media.primary, media.primaryClient, media.primaryRouter, uint32(endpoint.Host)); err != nil {
 		return fmt.Errorf("primary Endpoint clientConnect2: %w", err)
 	}
@@ -904,6 +918,7 @@ func (media *callMedia) connectFields(fields map[string]string) error {
 	if err := endpointStream.Establish(5 * time.Second); err != nil {
 		return fmt.Errorf("open Endpoint stream: %w", err)
 	}
+	log.Printf("account %d: Endpoint stream established elapsed=%s", media.index, time.Since(started).Round(time.Millisecond))
 	arcPort, err := arcl.NewArcPort()
 	if err != nil {
 		return err
@@ -921,10 +936,12 @@ func (media *callMedia) connectFields(fields map[string]string) error {
 		return err
 	}
 	direct := connected.DirectContent
+	log.Printf("account %d: Endpoint connected elapsed=%s response_bytes=%d arc_port=%d mpath_factor_present=%v direct_host=%d direct_peer=%d", media.index, time.Since(started).Round(time.Millisecond), len(body), arcPort, connected.MPathFactor != "", direct.Host, direct.Peer)
 	directStream, err := media.secondary.BeginMediaVirtualStream(media.primary, direct.Host, direct.Peer)
 	if err != nil {
 		return fmt.Errorf("begin ContentDirect stream: %w", err)
 	}
+	media.traceStream(directStream, "ContentDirect")
 	if _, err := connectEndpoint(media.primary, media.primaryClient, media.primaryRouter, uint32(direct.Host)); err != nil {
 		return fmt.Errorf("primary ContentDirect clientConnect2: %w", err)
 	}
@@ -946,13 +963,17 @@ func (media *callMedia) connectFields(fields map[string]string) error {
 		return err
 	}
 	media.endpointStream = endpointStream
-	if verboseEnabled() {
-		endpointStream.SetTrace(func(format string, args ...any) { log.Printf("Endpoint media: "+format, args...) })
-		directStream.SetTrace(func(format string, args ...any) { log.Printf("ContentDirect media: "+format, args...) })
-	}
 	media.stream = directStream
-	log.Printf("ContentDirect media connected")
+	log.Printf("account %d: ContentDirect media connected elapsed=%s response_bytes=%d", media.index, time.Since(started).Round(time.Millisecond), len(body))
 	return nil
+}
+
+func (media *callMedia) traceStream(stream *arcl.VirtualStream, name string) {
+	if verboseEnabled() {
+		stream.SetTrace(func(format string, args ...any) {
+			log.Printf("account %d: %s media: "+format, append([]any{media.index, name}, args...)...)
+		})
+	}
 }
 
 func verboseEnabled() bool {
