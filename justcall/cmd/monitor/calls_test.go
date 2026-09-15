@@ -13,16 +13,19 @@ import (
 
 type waitingMediaPeer struct {
 	writes   [][]byte
+	codecs   []arcl.AudioCodec
+	codec    arcl.AudioCodec
 	received bool
 	writeErr error
 	stats    arcl.MediaStats
 }
 
-func (s *waitingMediaPeer) WriteContentDirectPCM(_ *arcl.RTPPacketizer, pcm []byte) error {
+func (s *waitingMediaPeer) WriteContentDirectPCM(p *arcl.RTPPacketizer, pcm []byte) error {
 	if s.writeErr != nil {
 		return s.writeErr
 	}
 	s.writes = append(s.writes, append([]byte(nil), pcm...))
+	s.codecs = append(s.codecs, p.Codec)
 	s.stats.TX.Add(pcm)
 	return nil
 }
@@ -35,7 +38,7 @@ func (s *waitingMediaPeer) ReadContentDirectPCM(time.Duration) (arcl.ContentDire
 	s.received = true
 	pcm := bytes.Repeat([]byte{0x20, 0x03}, 160)
 	s.stats.RX.Add(pcm)
-	return arcl.ContentDirectFrame{PCM: pcm}, nil
+	return arcl.ContentDirectFrame{PCM: pcm, Codec: s.codec}, nil
 }
 
 func (s *waitingMediaPeer) KeepAlive() error            { return nil }
@@ -73,6 +76,46 @@ func TestMicrophoneSendsWithoutReceivedPrefix(t *testing.T) {
 	controller.processCommand(monitorCommand{Type: "call_audio", CallID: "42", Audio: base64.StdEncoding.EncodeToString(pcm)})
 	if len(peer.writes) != 1 || !bytes.Equal(peer.writes[0], pcm) || call.txAudioFrames != 1 || call.audioFrames != 0 || len(call.txPCM) != 0 {
 		t.Fatal("microphone audio requires a received prefix")
+	}
+}
+
+func TestIncomingG729ReachesTelegramAndSwitchesTransmitCodec(t *testing.T) {
+	peer := &waitingMediaPeer{codec: arcl.CodecG729}
+	var events []monitorEvent
+	controller := &callController{
+		active: &activeCall{callID: 42, accepted: true, mode: "bridge", direction: "incoming", startedAt: time.Now(), mediaConnectedAt: time.Now(), media: callMedia{stream: peer}},
+		emit:   func(e monitorEvent) { events = append(events, e) },
+	}
+	controller.poll()
+	if len(events) != 1 || events[0].Type != "call_audio" || events[0].SampleRate != 8000 {
+		t.Fatal("G729 PCM was not forwarded to Telegram")
+	}
+	pcm, _ := base64.StdEncoding.DecodeString(events[0].Audio)
+	if len(pcm) != 320 || arcl.Energy(pcm) == 0 {
+		t.Fatal("Telegram received silence instead of decoded PCM")
+	}
+	controller.processCommand(monitorCommand{Type: "call_audio", CallID: "42", Audio: events[0].Audio})
+	if len(peer.codecs) != 2 || peer.codecs[0].PayloadType() != 8 || peer.codecs[1] != arcl.CodecG729 {
+		t.Fatalf("microphone codec did not follow actual provider RTP: %v", peer.codecs)
+	}
+}
+
+func TestIncomingAnswerUsesG729Offer(t *testing.T) {
+	session := &fakeCallSession{}
+	call := &activeCall{callID: 42, direction: "incoming", invite: &arcl.CallInvite{Fields: map[string]string{"RseEx.SDP": "m=audio 9000 RTP/AVP 18\r\na=rtpmap:18 G729/8000\r\n"}}}
+	controller := &callController{active: call, session: session, emit: func(monitorEvent) {}}
+	controller.processCommand(monitorCommand{Type: "answer_call", CallID: "42", Mode: "bridge"})
+	if len(session.queued) != 1 || call.audioCodec != arcl.CodecG729 {
+		t.Fatal("G729-only incoming offer was answered as PCMA")
+	}
+	d := arcl.NewDecoder(session.queued[0].Arguments[len(arcl.RequestPreamble):])
+	_, _ = d.Uint64()
+	fields, _, err := d.StringMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codec, ok := arcl.PreferredAudioCodec(fields["RseEx.SDP"]); !ok || codec != arcl.CodecG729 {
+		t.Fatal("accept RPC did not contain the selected codec")
 	}
 }
 

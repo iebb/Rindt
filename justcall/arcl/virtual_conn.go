@@ -18,6 +18,7 @@ type VirtualStream struct {
 	hasReliableTx     bool
 	trace             func(string, ...any)
 	mediaStats        MediaStats
+	audioDecoder      audioDecoder
 	conn              *TLSConn
 	alternate         *TLSConn
 	connDead          bool

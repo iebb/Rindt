@@ -466,7 +466,7 @@ func CallExtrasOnPort(caller, callee string, port int) (map[string]string, []str
 	if err != nil {
 		return nil, nil, err
 	}
-	sdp := fmt.Sprintf("v=0\r\no=%s %d 0 IN IP4 0.0.0.0\r\ns=-\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\nm=audio %d RTP/AVP 8 101\r\na=rtpmap:101 telephone-event/8000\r\na=rtcp-mux\r\n", caller, sessionID, port)
+	sdp := audioSessionDescription(caller, sessionID, port, []int{8, 18, 101})
 	values := map[string]string{
 		"RseEx.SDP":     sdp,
 		"SDK.IsNew":     "1",
@@ -479,13 +479,7 @@ func CallExtrasOnPort(caller, callee string, port int) (map[string]string, []str
 }
 
 func AnswerExtrasOnPort(caller string, port int) (map[string]string, []string, error) {
-	values, _, err := CallExtrasOnPort(caller, "", port)
-	if err != nil {
-		return nil, nil, err
-	}
-	delete(values, "SDK.IsNew")
-	delete(values, "calleeDisplay")
-	return values, []string{"RseEx.SDP", "mediaType", "keepAlive"}, nil
+	return AnswerExtrasForOfferOnPort(caller, port, "")
 }
 
 func EncodeSwapCalls(accountSession, innerCmd string, innerArgs []byte) []byte {

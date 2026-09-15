@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/hunydev/g729"
 )
 
 const (
@@ -25,12 +27,15 @@ type RTPRecorder struct {
 type ContentDirectFrame struct {
 	Prefix [5]byte
 	PCM    []byte
+	Codec  AudioCodec
 }
 
 type RTPPacketizer struct {
-	Sequence  uint16
-	Timestamp uint32
-	SSRC      uint32
+	Sequence    uint16
+	Timestamp   uint32
+	SSRC        uint32
+	Codec       AudioCodec
+	g729Encoder *g729.Encoder
 	// ContentDirect has its own sender sequence, independent of the RTP and
 	// receive sequences. Path 2 is the ContentDirect relay in the native SDK.
 	MediaSequence uint16
@@ -54,7 +59,7 @@ func NewRTPPacketizer() (*RTPPacketizer, error) {
 	}, nil
 }
 
-// RecordContentDirect receives PCMA RTP tunneled through an established ARC
+// RecordContentDirect receives supported audio RTP tunneled through an established ARC
 // ContentDirect virtual stream.
 func (s *VirtualStream) RecordContentDirect(ctx context.Context, duration time.Duration) ([]byte, error) {
 	if duration <= 0 {
@@ -121,7 +126,7 @@ func (s *VirtualStream) ReadContentDirectPCM(timeout time.Duration) (ContentDire
 			continue
 		}
 		pt := data[6] & 0x7f
-		if pt != PCMAPayloadType {
+		if pt != PCMAPayloadType && pt != byte(CodecG729) {
 			s.mediaStats.Unsupported[pt]++
 			if s.mediaStats.Unsupported[pt] == 1 {
 				s.debug("media RX unsupported payload_type=%d bytes=%d channel=%d", pt, len(data), data[4])
@@ -136,14 +141,36 @@ func (s *VirtualStream) ReadContentDirectPCM(timeout time.Duration) (ContentDire
 		}
 		var prefix [5]byte
 		copy(prefix[:], data[:5])
-		pcm := DecodePCMA(payload)
+		codec := AudioCodec(pt)
 		s.mediaStats.observeRTP(data[5:])
+		var pcm []byte
+		if codec == CodecG729 {
+			var sid, stale bool
+			pcm, sid, stale, err = s.audioDecoder.decodeG729(payload, binary.BigEndian.Uint32(data[13:17]), binary.BigEndian.Uint16(data[7:9]))
+			if err != nil {
+				s.mediaStats.Malformed++
+				s.logMediaSkip("invalid_g729", data)
+				continue
+			}
+			if stale {
+				continue
+			}
+			if sid {
+				s.mediaStats.ComfortNoise++
+			}
+		} else {
+			pcm = DecodePCMA(payload)
+		}
+		if s.mediaStats.RX.Frames == 0 || s.mediaStats.RXCodec != codec {
+			s.debug("media RX codec=%s payload_type=%d payload_bytes=%d", codec, pt, len(payload))
+		}
+		s.mediaStats.RXCodec = codec
 		s.mediaStats.RX.Add(pcm)
 		if s.mediaStats.RX.Frames == 1 || s.mediaStats.RX.Frames%250 == 0 {
 			header := binary.BigEndian.Uint32(data[:4])
 			s.debug("media RX frames=%d path=%d media_seq=%d tick_ms=%d channel=%d rtp_seq=%d rtp_timestamp=%d pcm_bytes=%d peak=%d rms=%d", s.mediaStats.RX.Frames, (header>>28)&3, (header>>14)&0x3fff, (header&0x3fff)*4, data[4], binary.BigEndian.Uint16(data[7:9]), binary.BigEndian.Uint32(data[9:13]), len(pcm), s.mediaStats.RX.Peak, s.mediaStats.RX.RMS())
 		}
-		return ContentDirectFrame{Prefix: prefix, PCM: pcm}, nil
+		return ContentDirectFrame{Prefix: prefix, PCM: pcm, Codec: codec}, nil
 	}
 	return ContentDirectFrame{}, os.ErrDeadlineExceeded
 }
@@ -157,6 +184,10 @@ func (s *VirtualStream) WriteContentDirectPCM(packetizer *RTPPacketizer, pcm []b
 		s.mediaStats.SendErrors++
 		return err
 	}
+	if s.mediaStats.TX.Frames == 0 || s.mediaStats.TXCodec.PayloadType() != packetizer.Codec.PayloadType() {
+		s.debug("media TX codec=%s payload_type=%d payload_bytes=%d", packetizer.Codec, packetizer.Codec.PayloadType(), len(data)-17)
+	}
+	s.mediaStats.TXCodec = packetizer.Codec
 	s.mediaStats.TX.Add(pcm)
 	if s.mediaStats.TX.Frames == 1 || s.mediaStats.TX.Frames%250 == 0 {
 		header := binary.BigEndian.Uint32(data[:4])
@@ -175,7 +206,11 @@ func (packetizer *RTPPacketizer) contentDirectPCM(pcm []byte, now time.Time) ([]
 	if packetizer.startedAt.IsZero() {
 		packetizer.startedAt = now
 	}
-	data := make([]byte, 5+12+len(pcm)/2)
+	payload, err := packetizer.encodeAudio(pcm)
+	if err != nil {
+		return nil, err
+	}
+	data := make([]byte, 5+12+len(payload))
 	// Native Mpath::PacketInfo::encode (libmtc.so 8.8.4.0, 0x659d60):
 	// fragment:2 | path:2 | sequence:14 | (milliseconds >> 2):14, big endian,
 	// followed by the media channel byte. Never echo a peer's sequence/tick.
@@ -184,7 +219,7 @@ func (packetizer *RTPPacketizer) contentDirectPCM(pcm []byte, now time.Time) ([]
 	data[4] = packetizer.Channel
 	rtp := data[5:]
 	rtp[0] = 0x80
-	rtp[1] = PCMAPayloadType
+	rtp[1] = packetizer.Codec.PayloadType()
 	if packetizer.first {
 		rtp[1] |= 0x80
 		packetizer.first = false
@@ -192,10 +227,7 @@ func (packetizer *RTPPacketizer) contentDirectPCM(pcm []byte, now time.Time) ([]
 	binary.BigEndian.PutUint16(rtp[2:4], packetizer.Sequence)
 	binary.BigEndian.PutUint32(rtp[4:8], packetizer.Timestamp)
 	binary.BigEndian.PutUint32(rtp[8:12], packetizer.SSRC)
-	for index := 0; index < len(pcm); index += 2 {
-		sample := int16(binary.LittleEndian.Uint16(pcm[index:]))
-		rtp[12+index/2] = linearToALaw(sample)
-	}
+	copy(rtp[12:], payload)
 	packetizer.Sequence++
 	packetizer.Timestamp += uint32(len(pcm) / 2)
 	packetizer.MediaSequence = (packetizer.MediaSequence + 1) & 0x3fff
@@ -241,7 +273,7 @@ func (r *RTPRecorder) Record(ctx context.Context, duration time.Duration) ([]byt
 			return nil, err
 		}
 		payload, ok := rtpPayload(packet[:n])
-		if ok {
+		if ok && packet[1]&0x7f == PCMAPayloadType {
 			pcm.Write(DecodePCMA(payload))
 		}
 	}
@@ -255,7 +287,7 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func rtpPayload(packet []byte) ([]byte, bool) {
-	if len(packet) < 12 || packet[0]>>6 != 2 || int(packet[1]&0x7f) != PCMAPayloadType {
+	if len(packet) < 12 || packet[0]>>6 != 2 {
 		return nil, false
 	}
 	headerLen := 12 + int(packet[0]&0x0f)*4

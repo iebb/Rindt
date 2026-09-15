@@ -54,6 +54,7 @@ type activeCall struct {
 	mediaAcknowledged bool
 	packetizer        *arcl.RTPPacketizer
 	audioChannel      byte
+	audioCodec        arcl.AudioCodec
 	txPCM             []byte
 	startedAt         time.Time
 	lastAudioAt       time.Time
@@ -209,7 +210,8 @@ func (controller *callController) processCommand(command monitorCommand) {
 			controller.failCall("prepare_answer", err)
 			return
 		}
-		fields, order, err := arcl.AnswerExtrasOnPort(accountNumber(controller.account), int(port))
+		offer := firstMetadata(call.invite.Fields, "RseEx.SDP", "rtpGateway.SDP")
+		fields, order, err := arcl.AnswerExtrasForOfferOnPort(accountNumber(controller.account), int(port), offer)
 		if err != nil {
 			controller.failCall("prepare_answer", err)
 			return
@@ -224,6 +226,8 @@ func (controller *callController) processCommand(command monitorCommand) {
 			oid = "#CallServerEx"
 		}
 		call.mode = command.Mode
+		call.audioCodec, _ = arcl.PreferredAudioCodec(fields["RseEx.SDP"])
+		controller.logMediaSDP("answer", fields)
 		call.acceptRequestID = controller.session.Queue(arcl.CmdAcceptCall, arguments, map[string]string{"id": oid}, []string{"id"})
 		log.Printf("account %d: call answer queued (%s) sdp_audio_port=%d", controller.index, call.mode, port)
 		controller.emitCall("answering", "")
@@ -318,6 +322,7 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 			}
 			sort.Strings(keys)
 			log.Printf("account %d: incoming call invitation received (fields: %s)", controller.index, strings.Join(keys, ","))
+			controller.logMediaSDP("invitation", invite.Fields)
 			controller.emitCall("ringing", invite.Peer)
 		}
 		return true
@@ -341,6 +346,10 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 		return true
 	}
 	log.Printf("account %d: call event %s", controller.index, request.Command)
+	controller.logMediaSDP(request.Command, event.Fields)
+	if codec, ok := arcl.PreferredAudioCodec(firstMetadata(event.Fields, "RseEx.SDP", "rtpGateway.SDP")); ok {
+		controller.setAudioCodec(codec, "remote_sdp")
+	}
 	if oid := firstMetadata(event.Fields, "callServerEx.oid", "CallServerEx.Oid", "callServerOid"); oid != "" {
 		call.serverOID = oid
 	}
@@ -418,6 +427,7 @@ func (controller *callController) checkAcceptResponse() {
 	keys := append([]string(nil), answer.FieldOrder...)
 	sort.Strings(keys)
 	log.Printf("account %d: call answer result bytes=%d fields=%s", controller.index, len(response.Body), strings.Join(keys, ","))
+	controller.logMediaSDP("answer_result", answer.Fields)
 	// The callee gets its Endpoint/content route in this RPC result. The
 	// server sends onAccepted to the caller, so waiting for it here leaves
 	// incoming calls silent indefinitely.
@@ -547,6 +557,9 @@ func (controller *callController) poll() {
 			call.packetizer.Channel = frame.Prefix[4]
 		}
 		call.audioChannel = frame.Prefix[4]
+		// Some gateways keep sending their original codec despite the SDP
+		// answer. Decode the actual payload and use the same codec in return.
+		controller.setAudioCodec(frame.Codec, "received_rtp")
 		call.receivedAudio = true
 		call.audioFrames++
 		if call.lastAudioAt.IsZero() {
@@ -638,6 +651,7 @@ func (controller *callController) sendAudioFrame(pcm []byte) bool {
 		}
 		call.packetizer = packetizer
 		call.packetizer.Channel = call.audioChannel
+		call.packetizer.Codec = call.audioCodec
 	}
 	if err := call.media.stream.WriteContentDirectPCM(call.packetizer, pcm); err != nil {
 		controller.failCall("media_send", err)
@@ -670,6 +684,26 @@ func audioAge(at time.Time) string {
 		return "never"
 	}
 	return time.Since(at).Round(time.Millisecond).String()
+}
+
+func (controller *callController) setAudioCodec(codec arcl.AudioCodec, source string) {
+	call := controller.active
+	if call == nil || call.audioCodec.PayloadType() == codec.PayloadType() {
+		return
+	}
+	log.Printf("account %d: media transmit codec changed from=%s to=%s source=%s", controller.index, call.audioCodec, codec, source)
+	call.audioCodec = codec
+	if call.packetizer != nil {
+		call.packetizer.Codec = codec
+	}
+}
+
+func (controller *callController) logMediaSDP(stage string, fields map[string]string) {
+	for _, key := range []string{"RseEx.SDP", "rtpGateway.SDP"} {
+		if sdp := fields[key]; sdp != "" {
+			log.Printf("account %d: media SDP stage=%s key=%s %s", controller.index, stage, key, arcl.AudioSDPSummary(sdp))
+		}
+	}
 }
 
 func (controller *callController) logAudioProgress(kind string) {

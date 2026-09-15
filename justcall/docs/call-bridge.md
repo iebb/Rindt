@@ -13,7 +13,7 @@ the proprietary Router signaling session and ContentDirect RTP media.
 4. The Endpoint and ContentDirect virtual streams are established when media
    routing arrives. Early media is forwarded to Telegram immediately.
 5. After acceptance, Telegram microphone PCM is downsampled to 8 kHz, encoded
-   as PCMA RTP, and sent to ContentDirect. Received PCMA is decoded and
+   as the selected PCMA or G.729 RTP codec, and sent to ContentDirect. Received audio is decoded and
    upsampled for Telegram playback.
 6. Either Telegram hangup or provider hangup releases the other side. There is
    no independent duration limit for an established call.
@@ -27,7 +27,8 @@ the proprietary Router signaling session and ContentDirect RTP media.
    the incoming call. If unanswered-call recording is enabled, the same answer
    path starts voicemail after the configured delay.
 3. The monitor sends `accept.CallServerEx.CallEx` to the invitation's call
-   server. Its result contains a version byte, an acceptance boolean, an output
+   server, selecting supported audio formats from the invitation's SDP in the
+   offered order. Its result contains a version byte, an acceptance boolean, an output
    parameter map, and a trailing zero word. The `endpoint` and `content` values
    in that map identify the media route.
 4. A valid answer result marks the incoming call connected and starts Endpoint
@@ -66,6 +67,33 @@ peak/RMS 8). The provider released that call before acceptance or an incoming
 invitation. This does not verify audible incoming media; that remains a live
 listening check after deployment.
 
+The 2026-09-15 18:29 incoming call exposed the next failure: media setup and TX
+worked, but the gateway sent G.729 (RTP payload type 18). The PCMA-only reader
+discarded 974 voice packets, so Python never received provider PCM. Each voice
+datagram was 37 bytes: Mpath 5, RTP 12, and two G.729 speech frames of 10 bytes.
+The bridge now supports PCMA (8) and G.729 (18) in both directions, answers with
+supported offered codecs, and follows the actual received RTP codec for TX if
+the gateway does not follow the SDP answer. Unknown codecs remain visible in
+the unsupported counters instead of being decoded as another audio format.
+
+G.729 uses the pinned pure-Go `github.com/hunydev/g729` v0.2.2 dependency; both
+Linux builds remain standalone with `CGO_ENABLED=0`. Encoder and decoder state
+are owned by each call. G.729 is advertised with `annexb=no` and 20 ms packets.
+The reader also accepts 10 ms speech packets and multiple speech frames per
+packet. If a gateway still appends a 2-byte Annex B SID, the speech portion is
+decoded and the SID interval becomes silence; full Annex B comfort-noise
+synthesis is not implemented. Duplicate/late G.729 packets do not advance the
+predictive decoder, and an SSRC change resets its state.
+
+`TestG729ContentDirectAndFFmpeg` verifies 100 real packet encodes/decodes and,
+when FFmpeg is installed, checks the outgoing bitstream with its independent
+decoder. The local interoperability check on 2026-09-15 recovered 16,000 samples with
+decoder correlation 0.99874. This is codec interoperability evidence; final
+audibility still requires an answered live incoming call. The updated monitor
+was deployed at 18:44 JST. An owned-account test at 18:44:59 reached media
+setup but the provider released it before acceptance or an incoming invitation;
+it cannot establish live audibility.
+
 ## Reliable media control
 
 Endpoint and ContentDirect carry reliable encrypted control packets alongside
@@ -89,7 +117,10 @@ Every five seconds, and even for calls ending with zero audio, diagnostics show:
 
 - Provider datagrams, reliable controls, keepalives, RTCP, malformed packets,
   fragmented packets and unsupported RTP payload types. Fragment reassembly
-  and codecs other than PCMA are not implemented; their counters expose them.
+  and codecs other than PCMA/G.729 are not implemented; their counters expose them.
+- Safe SDP codec summaries at invitation/answer/events, actual `rx_codec` and
+  `tx_codec`, codec changes and Annex B SID counters. SDP identities, session
+  IDs, network addresses and arbitrary attributes are excluded.
 - RTP sequence gaps, late/duplicate packets, SSRC changes, send errors,
   independent media/RTP sequence metadata and time since the last RX/TX frame.
 - Microphone, provider and Telegram playback levels (`peak`, `rms`, `signal`),

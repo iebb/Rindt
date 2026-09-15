@@ -49,6 +49,8 @@ type MediaStats struct {
 	Unsupported                                [128]uint64
 	SequenceGaps, OutOfOrder, SSRCChanges      uint64
 	SendErrors                                 uint64
+	ComfortNoise                               uint64
+	RXCodec, TXCodec                           AudioCodec
 	RX, TX                                     PCMStats
 	lastSequence                               uint16
 	ssrc                                       uint32
@@ -83,11 +85,18 @@ func (s *VirtualStream) logMediaSkip(reason string, data []byte) {
 }
 
 func (s MediaStats) String() string {
+	rxCodec, txCodec := "none", "none"
+	if s.RX.Frames > 0 {
+		rxCodec = s.RXCodec.String()
+	}
+	if s.TX.Frames > 0 {
+		txCodec = s.TXCodec.String()
+	}
 	var unsupported []string
 	for pt, count := range s.Unsupported {
 		if count != 0 {
 			unsupported = append(unsupported, fmt.Sprintf("%d:%d", pt, count))
 		}
 	}
-	return fmt.Sprintf("datagrams=%d wire_bytes=%d reliable=%d keepalives=%d fragments=%d non_rtp=%d malformed=%d rtcp=%d unsupported=[%s] seq_gaps=%d out_of_order=%d ssrc_changes=%d send_errors=%d rx_signal=%d rx_peak=%d rx_rms=%d tx_signal=%d tx_peak=%d tx_rms=%d", s.Datagrams, s.WireBytes, s.Reliable, s.Keepalives, s.Fragments, s.NonRTP, s.Malformed, s.RTCP, strings.Join(unsupported, ","), s.SequenceGaps, s.OutOfOrder, s.SSRCChanges, s.SendErrors, s.RX.SignalFrames, s.RX.Peak, s.RX.RMS(), s.TX.SignalFrames, s.TX.Peak, s.TX.RMS())
+	return fmt.Sprintf("rx_codec=%s tx_codec=%s sid=%d datagrams=%d wire_bytes=%d reliable=%d keepalives=%d fragments=%d non_rtp=%d malformed=%d rtcp=%d unsupported=[%s] seq_gaps=%d out_of_order=%d ssrc_changes=%d send_errors=%d rx_signal=%d rx_peak=%d rx_rms=%d tx_signal=%d tx_peak=%d tx_rms=%d", rxCodec, txCodec, s.ComfortNoise, s.Datagrams, s.WireBytes, s.Reliable, s.Keepalives, s.Fragments, s.NonRTP, s.Malformed, s.RTCP, strings.Join(unsupported, ","), s.SequenceGaps, s.OutOfOrder, s.SSRCChanges, s.SendErrors, s.RX.SignalFrames, s.RX.Peak, s.RX.RMS(), s.TX.SignalFrames, s.TX.Peak, s.TX.RMS())
 }
