@@ -205,6 +205,10 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	if account.PhoneLoginToken == "" {
 		return errors.New("account missing Router token")
 	}
+	password, err := account.SIPCredential()
+	if err != nil {
+		return err
+	}
 	tlsConn, err := arcl.DialTLS(endpoint, caPath, 8*time.Second)
 	if err != nil {
 		return fmt.Errorf("TLS handshake: %w", err)
@@ -449,10 +453,6 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		trace := func(format string, args ...any) { log.Printf("account %d: "+format, append([]any{index}, args...)...) }
 		swap.SetTrace(trace)
 		accountStream.SetTrace(trace)
-	}
-	password := account.SIPPassword
-	if password == "" {
-		return errors.New("account missing SIP password")
 	}
 	update, err := (arcl.SipGatewayRegistration{
 		AccountURI:     account.URI(),

@@ -21,6 +21,7 @@ const (
 	mediaSilenceLimit   = 10 * time.Second
 	outgoingSetupLimit  = 60 * time.Second
 	releaseLimit        = 8 * time.Second
+	callKeepAlivePeriod = 25 * time.Second
 	activeCallInterval  = 20 * time.Millisecond
 	transmitBufferLimit = 8000 // At most 500 ms of 8 kHz signed 16-bit PCM.
 )
@@ -35,6 +36,11 @@ type monitorCommand struct {
 	Audio        string `json:"audio,omitempty"`
 }
 
+type callKeepAliveRequest struct {
+	id       uint32
+	queuedAt time.Time
+}
+
 type activeCall struct {
 	invite            *arcl.CallInvite
 	callID            uint64
@@ -47,6 +53,8 @@ type activeCall struct {
 	releaseRequestID  uint32
 	releaseReason     string
 	releaseQueuedAt   time.Time
+	keepAliveRequests []callKeepAliveRequest
+	lastKeepAliveAt   time.Time
 	accepted          bool
 	serverOID         string
 	media             callMedia
@@ -373,6 +381,11 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 		lower := strings.ToLower(request.Command)
 		for _, terminal := range []string{"terminated", "didterm", "released", "canceled", "rejected", "ended", "disconnected"} {
 			if strings.Contains(lower, terminal) {
+				reason := firstMetadata(event.Fields, "RseEx.Reason", "reason")
+				description := firstMetadata(event.Fields, "RseEx.Description", "description")
+				if reason != "" || description != "" {
+					log.Printf("account %d: remote call release reason=%s description=%q", controller.index, reason, description)
+				}
 				controller.finishCall("remote_hangup", false)
 				break
 			}
@@ -450,8 +463,57 @@ func (controller *callController) markAccepted() {
 	}
 	call.accepted = true
 	call.startedAt = time.Now()
+	call.lastKeepAliveAt = time.Now()
 	log.Printf("account %d: call accepted locally (%s)", controller.index, call.direction)
 	controller.emitCall("connected", "")
+}
+
+func (controller *callController) maintainCallKeepAlive() {
+	call := controller.active
+	if call == nil || !call.accepted || call.callID == 0 || call.releaseRequestID != 0 {
+		return
+	}
+	pending := call.keepAliveRequests[:0]
+	for _, request := range call.keepAliveRequests {
+		response, ok := controller.session.TakeResponse(request.id)
+		if ok {
+			elapsed := time.Since(request.queuedAt).Round(time.Millisecond)
+			if response.Status != 0 {
+				log.Printf("account %d: call keepalive rejected status=%d elapsed=%s", controller.index, response.Status, elapsed)
+				// Retry shortly instead of waiting for another full period.
+				call.lastKeepAliveAt = time.Now().Add(-callKeepAlivePeriod + 2*time.Second)
+			} else if verboseEnabled() {
+				log.Printf("account %d: call keepalive confirmed elapsed=%s", controller.index, elapsed)
+			}
+		} else {
+			pending = append(pending, request)
+		}
+	}
+	call.keepAliveRequests = pending
+	if time.Since(call.lastKeepAliveAt) < callKeepAlivePeriod {
+		return
+	}
+	arguments, err := arcl.EncodeAcceptCall(call.callID, map[string]string{
+		"keepAlive": "30000",
+	}, []string{"keepAlive"})
+	if err != nil {
+		controller.failCall("prepare_call_keepalive", err)
+		return
+	}
+	oid := call.serverOID
+	if oid == "" {
+		oid = "#CallServerEx"
+	}
+	queuedAt := time.Now()
+	call.lastKeepAliveAt = queuedAt
+	requestID := controller.session.Queue(
+		arcl.CmdInformCall,
+		arguments,
+		map[string]string{"id": oid},
+		[]string{"id"},
+	)
+	call.keepAliveRequests = append(call.keepAliveRequests, callKeepAliveRequest{id: requestID, queuedAt: queuedAt})
+	log.Printf("account %d: call keepalive queued", controller.index)
 }
 
 func (controller *callController) checkReleaseResponse() {
@@ -496,6 +558,10 @@ func (controller *callController) poll() {
 			log.Printf("account %d: call release response timed out", controller.index)
 			controller.finishCall(call.releaseReason, true)
 		}
+		return
+	}
+	controller.maintainCallKeepAlive()
+	if controller.active != call || controller.restartErr != nil {
 		return
 	}
 	controller.connectSavedMedia()
