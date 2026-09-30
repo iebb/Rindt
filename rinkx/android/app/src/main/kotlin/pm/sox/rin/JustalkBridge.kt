@@ -499,6 +499,7 @@ class JustalkBridge(
             return
         }
         try {
+            incomingCalls.stopRinging()
             startAudio()
             val code = MtcCall.Mtc_CallAnswer(callId, 0L, true, false)
             check(code == MtcConstants.ZOK) { "Mtc_CallAnswer failed ($code)" }
@@ -508,6 +509,9 @@ class JustalkBridge(
             result.success(null)
         } catch (error: Throwable) {
             stopAudio()
+            if (activeCallId == callId && callState == "incoming") {
+                incomingCalls.startRinging()
+            }
             result.error("answer_failed", error.message, null)
         }
     }
