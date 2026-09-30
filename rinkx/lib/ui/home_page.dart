@@ -6,6 +6,8 @@ import 'package:rinkx/l10n/app_localizations.dart';
 import '../app_state.dart';
 import '../models/account.dart';
 import '../voice/router_session.dart';
+import 'call_history_page.dart';
+import 'call_page.dart';
 import 'language_picker.dart';
 
 class HomePage extends StatefulWidget {
@@ -17,6 +19,33 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  final _tabs = CupertinoTabController();
+  int? _presentedCallId;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_showCallTab);
+  }
+
+  void _showCallTab() {
+    final voice = widget.state.voice;
+    if (!voice.inCall) {
+      _presentedCallId = null;
+    } else if (_presentedCallId != voice.callId) {
+      _presentedCallId = voice.callId;
+      FocusManager.instance.primaryFocus?.unfocus();
+      _tabs.index = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_showCallTab);
+    _tabs.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
@@ -24,6 +53,7 @@ class _HomePageState extends State<HomePage> {
     return Stack(
       children: [
         CupertinoTabScaffold(
+          controller: _tabs,
           tabBar: CupertinoTabBar(
             backgroundColor: const Color(0xFFFFFFFF),
             items: [
@@ -56,6 +86,46 @@ class _HomePageState extends State<HomePage> {
           builder: (context, _) => s.toast == null
               ? const SizedBox.shrink()
               : _IncomingToast(state: s),
+        ),
+        ListenableBuilder(
+          listenable: s,
+          builder: (context, _) => s.voice.inCall
+              ? Positioned.fill(
+                  child: CallPage(
+                    key: ValueKey(s.voice.callId),
+                    voice: s.voice,
+                    accountHeader: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _AccountAvatar(account: s.current, size: 28),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            s.current?.display ?? 'Rindt',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
+                    keypad: Column(
+                      children: [
+                        for (final row in const [
+                          [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
+                          [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
+                          [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
+                          [('*', ''), ('0', '+'), ('#', '')],
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: _DialRow(keys: row, onPressed: s.voice.sendDtmf),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
         ),
       ],
     );
@@ -448,7 +518,20 @@ class _VoiceTabState extends State<_VoiceTab> {
     );
   }
 
+  void _showHistory() {
+    FocusScope.of(context).unfocus();
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => CallHistoryPage(
+          state: widget.state,
+          onSelectNumber: _useHistory,
+        ),
+      ),
+    );
+  }
+
   String _callStatus(L10n l10n, String state) => switch (state) {
+    'incoming' => l10n.callIncoming,
     'dialing' => l10n.callDialing,
     'ringing' => l10n.callRinging,
     'connecting' => l10n.callConnecting,
@@ -472,6 +555,11 @@ class _VoiceTabState extends State<_VoiceTab> {
             transitionBetweenRoutes: false,
             leading: _AccountSwitcher(state: state),
             middle: Text(l10n.voice),
+            trailing: CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: _showHistory,
+              child: Icon(CupertinoIcons.clock, semanticLabel: l10n.callHistory),
+            ),
           ),
           child: voice.loggedIn
               ? SafeArea(
@@ -480,10 +568,21 @@ class _VoiceTabState extends State<_VoiceTab> {
                     padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
                     child: Column(
                       children: [
-                        CupertinoTextField(
+                        if (voice.inCall)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              voice.callNumber,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w500),
+                            ),
+                          )
+                        else
+                          CupertinoTextField(
                           controller: number,
                           placeholder: l10n.enterNumber,
-                          keyboardType: TextInputType.phone,
+                          readOnly: true,
+                          showCursor: true,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             fontSize: 30,
@@ -1187,8 +1286,9 @@ class _AccountAvatar extends StatelessWidget {
 }
 
 class _PhoneAvatar extends StatelessWidget {
-  const _PhoneAvatar({required this.label});
+  const _PhoneAvatar({required this.label, this.size = 48});
   final String label;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -1197,8 +1297,8 @@ class _PhoneAvatar extends StatelessWidget {
         ? text.substring(text.length - 2)
         : label.characters.take(2).toString();
     return Container(
-      width: 48,
-      height: 48,
+      width: size,
+      height: size,
       decoration: const BoxDecoration(
         color: Color(0xFF34C759),
         shape: BoxShape.circle,
@@ -1206,7 +1306,8 @@ class _PhoneAvatar extends StatelessWidget {
       alignment: Alignment.center,
       child: Text(
         initials,
-        style: const TextStyle(
+        style: TextStyle(
+          fontSize: size / 3,
           color: CupertinoColors.white,
           fontWeight: FontWeight.w600,
         ),

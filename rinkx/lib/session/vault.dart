@@ -174,6 +174,22 @@ class Vault {
     return calls;
   }
 
+  Future<List<Map<String, dynamic>>> saveCall(
+    String accountKey,
+    Map<String, dynamic> record,
+  ) async {
+    final calls = await loadCalls(accountKey);
+    final index = calls.indexWhere((call) => call['id'] == record['id']);
+    if (index < 0) {
+      calls.insert(0, record);
+    } else {
+      calls[index] = record;
+    }
+    final p = await _prefs;
+    await p.setString(_callsKey(accountKey), jsonEncode(calls));
+    return calls;
+  }
+
   int _messageTime(Map<String, dynamic> message) {
     final value = message['sentTime'] ?? message['time'] ?? 0;
     return value is int ? value : int.tryParse('$value') ?? 0;

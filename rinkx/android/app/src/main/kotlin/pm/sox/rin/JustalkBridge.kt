@@ -51,10 +51,13 @@ class JustalkBridge(
     private var routerReady = false
     private var pending: MethodChannel.Result? = null
     private var pendingDial: Pair<MethodCall, MethodChannel.Result>? = null
+    private var pendingAnswer: Pair<Int, MethodChannel.Result>? = null
     private var registration: Map<String, String> = emptyMap()
     private var registerGateway = true
     private var activeAccountKey = ""
     private var activeCallId: Int? = null
+    private var peerNumber = ""
+    private val incomingCalls = IncomingCallNotifier(appContext)
     private var callState = "idle"
     private var recordingPath: String? = null
     private var audioStarted = false
@@ -73,6 +76,7 @@ class JustalkBridge(
             "logout" -> main.post { logout(result) }
             "syncSmsAccounts" -> syncSmsAccounts(call, result)
             "dial" -> startDial(call, result)
+            "answer" -> startAnswer(result)
             "hangup" -> main.post { hangup(result) }
             "startRecording" -> main.post { startRecording(result) }
             "stopRecording" -> main.post { stopRecording(result) }
@@ -348,6 +352,9 @@ class JustalkBridge(
     }
 
     private fun cleanupNative() {
+        incomingCalls.dismiss()
+        pendingAnswer?.second?.error("call_ended", "The call has ended", null)
+        pendingAnswer = null
         emitAccountStatus("offline")
         stopRecordingInternal()
         stopAudio()
@@ -375,6 +382,7 @@ class JustalkBridge(
         registered = false
         routerReady = false
         activeCallId = null
+        peerNumber = ""
         activeAccountKey = ""
         callState = "idle"
         muted = false
@@ -434,7 +442,7 @@ class JustalkBridge(
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            if (pendingDial != null) {
+            if (pendingDial != null || pendingAnswer != null) {
                 result.error("permission_in_progress", "Microphone permission is pending", null)
                 return
             }
@@ -447,6 +455,15 @@ class JustalkBridge(
 
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
         if (requestCode != AUDIO_PERMISSION_REQUEST) return
+        pendingAnswer?.let { request ->
+            pendingAnswer = null
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                main.post { performAnswer(request.first, request.second) }
+            } else {
+                request.second.error("microphone_denied", "Microphone permission is required", null)
+            }
+            return
+        }
         val request = pendingDial ?: return
         pendingDial = null
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
@@ -454,6 +471,56 @@ class JustalkBridge(
         } else {
             request.second.error("microphone_denied", "Microphone permission is required", null)
         }
+    }
+
+    private fun startAnswer(result: MethodChannel.Result) {
+        val callId = activeCallId
+        if (callId == null || callState != "incoming") {
+            result.error("no_incoming_call", "The incoming call has ended", null)
+            return
+        }
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (pendingDial != null || pendingAnswer != null) {
+                result.error("permission_in_progress", "Microphone permission is pending", null)
+                return
+            }
+            pendingAnswer = callId to result
+            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
+            return
+        }
+        main.post { performAnswer(callId, result) }
+    }
+
+    private fun performAnswer(callId: Int, result: MethodChannel.Result) {
+        if (activeCallId != callId || callState != "incoming") {
+            result.error("no_incoming_call", "The incoming call has ended", null)
+            return
+        }
+        try {
+            startAudio()
+            val code = MtcCall.Mtc_CallAnswer(callId, 0L, true, false)
+            check(code == MtcConstants.ZOK) { "Mtc_CallAnswer failed ($code)" }
+            incomingCalls.dismiss()
+            callState = "connecting"
+            emitCallState()
+            result.success(null)
+        } catch (error: Throwable) {
+            stopAudio()
+            result.error("answer_failed", error.message, null)
+        }
+    }
+
+    fun answerFromNotification(callId: Int) {
+        if (activeCallId != callId || callState != "incoming") return
+        startAnswer(object : MethodChannel.Result {
+            override fun success(result: Any?) = Unit
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                emitCallState(description = errorMessage ?: errorCode)
+            }
+            override fun notImplemented() = Unit
+        })
     }
 
     private fun performDial(call: MethodCall, result: MethodChannel.Result) {
@@ -491,6 +558,7 @@ class JustalkBridge(
                 return
             }
             activeCallId = callId
+            peerNumber = number
             callState = "dialing"
             emitCallState(number = number)
             result.success(mapOf("callId" to callId, "state" to callState))
@@ -508,10 +576,12 @@ class JustalkBridge(
         }
         val code = MtcCall.Mtc_CallTerm(
             callId,
-            MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL,
+            if (callState == "incoming") MtcCallConstants.EN_MTC_CALL_TERM_STATUS_DECLINE
+            else MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL,
             "",
         )
         if (code == MtcConstants.ZOK) {
+            incomingCalls.dismiss()
             result.success(null)
         } else {
             result.error("hangup_failed", "The call could not be ended", code)
@@ -668,6 +738,7 @@ class JustalkBridge(
             throw IllegalStateException("Audio initialization failed ($code)")
         }
         audioStarted = true
+        InboxSyncService.setCallActive(appContext, true)
         setSpeaker(MethodCall("setSpeaker", mapOf("speaker" to false)), NoopResult)
     }
 
@@ -684,6 +755,7 @@ class JustalkBridge(
         audioManager.abandonAudioFocus(null)
         audioManager.mode = previousAudioMode
         audioStarted = false
+        InboxSyncService.setCallActive(appContext, false)
     }
 
     private fun emitCall(state: String, info: String?) {
@@ -693,8 +765,25 @@ class JustalkBridge(
             JSONObject()
         }
         val id = payload.optInt(MtcCallConstants.MtcCallIdKey, activeCallId ?: -1)
-        if (id >= 0) activeCallId = id
+        if (id < 0) return
+        if (activeCallId != null && activeCallId != id) {
+            if (state == "incoming") {
+                MtcCall.Mtc_CallTerm(id, MtcCallConstants.EN_MTC_CALL_TERM_STATUS_BUSY, "")
+            }
+            return
+        }
+        val newIncoming = state == "incoming" && callState != "incoming"
+        activeCallId = id
+        peerNumber = payload.optString(MtcCallConstants.MtcCallPeerNameKey)
+            .ifEmpty { MtcCall.Mtc_CallGetPeerName(id).orEmpty() }
+            .ifEmpty { peerNumber }
         callState = state
+        if (newIncoming) {
+            MtcCall.Mtc_CallAlert(id, 0L, MtcCallConstants.EN_MTC_CALL_ALERT_RING, false)
+            incomingCalls.show(id, peerNumber)
+        } else if (state != "incoming") {
+            incomingCalls.dismiss()
+        }
         emitCallState(description = payload.optString(MtcCallConstants.MtcCallDescriptionKey))
     }
 
@@ -704,6 +793,11 @@ class JustalkBridge(
         } catch (_: Throwable) {
             JSONObject()
         }
+        val id = payload.optInt(MtcCallConstants.MtcCallIdKey, activeCallId ?: -1)
+        if (activeCallId == null || id != activeCallId) return
+        incomingCalls.dismiss()
+        pendingAnswer?.second?.error("call_ended", "The call has ended", null)
+        pendingAnswer = null
         val path = recordingPath
         stopRecordingInternal()
         stopAudio()
@@ -730,25 +824,21 @@ class JustalkBridge(
         details: String = "",
     ) {
         val callId = activeCallId
-        val peer = number ?: callId?.let {
-            try {
-                MtcCall.Mtc_CallGetPeerName(it)
-            } catch (_: Throwable) {
-                ""
-            }
-        }.orEmpty()
+        // Snapshot before posting: a termination callback clears activeCallId,
+        // and another notification may change callState before delivery.
+        val event = mapOf(
+            "callId" to callId,
+            "state" to callState,
+            "number" to (number ?: peerNumber),
+            "description" to description.orEmpty(),
+            "details" to details,
+            "recordingPath" to recording,
+            "recording" to (recordingPath != null),
+            "muted" to muted,
+            "speaker" to speaker,
+        )
         main.post {
-            channel.invokeMethod("callState", mapOf(
-                "callId" to callId,
-                "state" to callState,
-                "number" to peer,
-                "description" to description.orEmpty(),
-                "details" to details,
-                "recordingPath" to recording,
-                "recording" to (recordingPath != null),
-                "muted" to muted,
-                "speaker" to speaker,
-            ))
+            channel.invokeMethod("callState", event)
         }
     }
 
@@ -777,6 +867,15 @@ class JustalkBridge(
         )
         @Volatile private var instance: JustalkBridge? = null
 
+        fun declineIncoming(callId: Int) {
+            val bridge = instance ?: return
+            bridge.main.post {
+                if (bridge.activeCallId == callId && bridge.callState == "incoming") {
+                    bridge.hangup(NoopResult)
+                }
+            }
+        }
+
         fun deliverSms(message: Map<String, Any>): Boolean {
             val bridge = instance ?: return false
             bridge.main.post { bridge.channel.invokeMethod("smsMessage", message) }
@@ -791,7 +890,8 @@ class JustalkBridge(
 
         @JvmStatic
         fun notified(name: String, cookie: Int, info: String?): Int {
-            instance?.handleNotify(name, info)
+            val bridge = instance ?: return 0
+            bridge.main.post { bridge.handleNotify(name, info) }
             return 0
         }
     }

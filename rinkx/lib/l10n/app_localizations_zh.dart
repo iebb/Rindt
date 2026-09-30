@@ -202,6 +202,15 @@ class L10nZh extends L10n {
   String get callEnded => '通话已结束';
 
   @override
+  String get callIncoming => '来电';
+
+  @override
+  String get answerCall => '接听';
+
+  @override
+  String get declineCall => '拒接';
+
+  @override
   String get mute => '静音';
 
   @override
@@ -212,6 +221,39 @@ class L10nZh extends L10n {
 
   @override
   String get speaker => '免提';
+
+  @override
+  String get earpiece => '听筒';
+
+  @override
+  String get audioOutput => '通话音频';
+
+  @override
+  String get keypad => '拨号键盘';
+
+  @override
+  String get hangUp => '挂断';
+
+  @override
+  String get callHistory => '通话记录';
+
+  @override
+  String get incomingCallType => '拨入';
+
+  @override
+  String get outgoingCallType => '拨出';
+
+  @override
+  String get callDuration => '时长';
+
+  @override
+  String get callNotConnected => '未接通';
+
+  @override
+  String get durationNotRecorded => '未记录';
+
+  @override
+  String get callHistoryHint => '点按记录可填入拨号栏';
 
   @override
   String get recentCalls => '最近通话';

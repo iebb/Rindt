@@ -1,6 +1,7 @@
 package pm.sox.rin
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
@@ -29,6 +30,21 @@ class MainActivity : FlutterActivity() {
             notificationPermissionRequested = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10008)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        val action = intent.action
+        if (action != IncomingCallNotifier.ACTION_SHOW && action != IncomingCallNotifier.ACTION_ANSWER) return
+        if (action == IncomingCallNotifier.ACTION_ANSWER && ::justalkBridge.isInitialized) {
+            justalkBridge.answerFromNotification(intent.getIntExtra(IncomingCallNotifier.EXTRA_CALL_ID, -1))
+        }
+        intent.action = Intent.ACTION_MAIN
     }
 
     override fun onPause() {

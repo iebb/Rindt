@@ -37,6 +37,9 @@ class AppState extends ChangeNotifier {
   AppState() {
     _messageSubscription = voice.messages.listen(_storeIncomingMessage);
     _voiceSubscription = voice.changes.listen((_) => _voiceChanged());
+    _callRecordSubscription = voice.callRecords
+        .asyncMap(_storeCallRecord)
+        .listen(null);
     bootstrap();
   }
 
@@ -45,6 +48,7 @@ class AppState extends ChangeNotifier {
   final voice = RouterSession();
   late final StreamSubscription<Map<String, dynamic>> _messageSubscription;
   late final StreamSubscription<void> _voiceSubscription;
+  late final StreamSubscription<void> _callRecordSubscription;
   static const _deviceVerification = MethodChannel('rinkx/device-verification');
   static const _history = MethodChannel('rinkx/inbox-history');
 
@@ -74,6 +78,15 @@ class AppState extends ChangeNotifier {
         _freeCallSession != null &&
         !_restoringFreeCall) {
       unawaited(_restoreAfterFreeCall());
+    }
+  }
+
+  Future<void> _storeCallRecord(Map<String, dynamic> record) async {
+    final owner = record['accountKey'] as String;
+    final saved = await vault.saveCall(owner, record);
+    if (current != null && _messageAccountKey(current!) == owner) {
+      callHistory = saved;
+      notifyListeners();
     }
   }
 
@@ -591,10 +604,6 @@ class AppState extends ChangeNotifier {
       return false;
     }
     if (!started) return false;
-    callHistory = await vault.saveOutgoingCall(
-      _messageAccountKey(account),
-      normalized,
-    );
     notifyListeners();
     return true;
   }
@@ -627,6 +636,7 @@ class AppState extends ChangeNotifier {
       csbToken: token,
       sipPwd: password,
       accountKey: 'free:$deviceId',
+      historyAccountKey: _messageAccountKey(account),
       registerGateway: false,
     );
     if (!connected) {
@@ -830,6 +840,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _messageSubscription.cancel();
     _voiceSubscription.cancel();
+    _callRecordSubscription.cancel();
     voice.dispose();
     super.dispose();
   }

@@ -9,7 +9,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
     <application
         android:label="Rindt"
         android:name="${applicationName}"
@@ -39,7 +41,7 @@
         <service
             android:name=".InboxSyncService"
             android:exported="false"
-            android:foregroundServiceType="remoteMessaging" />
+            android:foregroundServiceType="remoteMessaging|microphone" />
         <service
             android:name=".SmsRouter0Service"
             android:exported="false"
@@ -60,6 +62,9 @@
             android:exported="false"
             android:process=":sms3"
             android:foregroundServiceType="remoteMessaging" />
+        <receiver
+            android:name=".IncomingCallActionReceiver"
+            android:exported="false" />
         <receiver
             android:name=".SmsMessageReceiver"
             android:exported="false" />

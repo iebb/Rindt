@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 
 import '../protocol/justalk.dart';
 
@@ -32,15 +33,23 @@ class RouterSession {
   bool recording = false;
   bool muted = false;
   bool speaker = false;
+  final _callClock = Stopwatch();
   final Map<String, RouterAccountStatus> accountStatuses = {};
   String _activeAccountKey = '';
+  String _historyAccountKey = '';
+  Map<String, dynamic>? _activeCallRecord;
+  final _callRecords = StreamController<Map<String, dynamic>>.broadcast();
   final _messages = StreamController<Map<String, dynamic>>.broadcast();
   final _changes = StreamController<void>.broadcast();
 
   Stream<Map<String, dynamic>> get messages => _messages.stream;
   Stream<void> get changes => _changes.stream;
+  Stream<Map<String, dynamic>> get callRecords => _callRecords.stream;
   bool get inCall => callId != null && callState != 'ended';
   bool get connectedCall => inCall && callState == 'connected';
+  bool get incomingCall => inCall && callState == 'incoming';
+  Duration get callDuration => _callClock.elapsed;
+  bool answering = false;
 
   Future<dynamic> _onNativeMethod(MethodCall call) async {
     if (call.method == 'smsMessage' && call.arguments is Map) {
@@ -59,11 +68,13 @@ class RouterSession {
     } else if (call.method == 'callState' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       callState = '${event['state'] ?? callState}';
+      if (callState == 'incoming') lastError = null;
       callNumber = '${event['number'] ?? callNumber}'.trim().isEmpty
           ? callNumber
           : '${event['number']}'.trim();
       final rawId = event['callId'];
       callId = rawId is int ? rawId : int.tryParse('$rawId');
+      if (connectedCall) _callClock.start();
       recordingPath = '${event['recordingPath'] ?? ''}'.trim().isEmpty
           ? recordingPath
           : '${event['recordingPath']}';
@@ -77,8 +88,48 @@ class RouterSession {
       } else if (callState == 'ended' && details.isNotEmpty) {
         lastError = details;
       }
-      if (callState == 'ended') callId = null;
+      if (callState == 'ended') {
+        _callClock.stop();
+        callId = null;
+      }
+      _updateCallRecord();
       _changes.add(null);
+    }
+  }
+
+  void _updateCallRecord() {
+    final starting = _activeCallRecord == null;
+    if (starting) {
+      if (!inCall) return;
+      _callClock
+        ..stop()
+        ..reset();
+      if (connectedCall) _callClock.start();
+      _activeCallRecord = {
+        'id': const Uuid().v4(),
+        'accountKey': _historyAccountKey,
+        'number': callNumber,
+        'direction': incomingCall ? 'incoming' : 'outgoing',
+        'time': DateTime.now().millisecondsSinceEpoch,
+        'status': 'ongoing',
+      };
+    }
+    final record = _activeCallRecord!;
+    record['number'] = callNumber;
+    final justConnected = connectedCall && record['connectedTime'] == null;
+    if (justConnected) {
+      record['connectedTime'] = DateTime.now().millisecondsSinceEpoch;
+    }
+    if (!inCall) {
+      record['endTime'] = DateTime.now().millisecondsSinceEpoch;
+      record['duration'] = _callClock.elapsed.inSeconds;
+      record['status'] = record['connectedTime'] == null
+          ? 'notConnected'
+          : 'completed';
+      _callRecords.add(Map<String, dynamic>.from(record));
+      _activeCallRecord = null;
+    } else if (starting || justConnected) {
+      _callRecords.add(Map<String, dynamic>.from(record));
     }
   }
 
@@ -107,9 +158,11 @@ class RouterSession {
     required String csbToken,
     required String sipPwd,
     required String accountKey,
+    String? historyAccountKey,
     bool registerGateway = true,
   }) async {
     _activeAccountKey = accountKey;
+    _historyAccountKey = historyAccountKey ?? accountKey;
     status = 'connecting';
     lastError = null;
     updateAccountStatus(accountKey, 'connecting');
@@ -180,6 +233,7 @@ class RouterSession {
       callId = result?['callId'] as int?;
       callState = '${result?['state'] ?? 'dialing'}';
       callNumber = number;
+      _updateCallRecord();
       _changes.add(null);
       return callId != null;
     } on PlatformException catch (error) {
@@ -199,6 +253,21 @@ class RouterSession {
       await _native.invokeMethod<void>('hangup');
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;
+      _changes.add(null);
+    }
+  }
+
+  Future<void> answer() async {
+    if (!incomingCall || answering) return;
+    answering = true;
+    lastError = null;
+    _changes.add(null);
+    try {
+      await _native.invokeMethod<void>('answer');
+    } on PlatformException catch (error) {
+      lastError = error.message ?? error.code;
+    } finally {
+      answering = false;
       _changes.add(null);
     }
   }
@@ -272,10 +341,14 @@ class RouterSession {
     status = 'idle';
     callId = null;
     callState = 'idle';
+    _callClock.stop();
+    _updateCallRecord();
+    _callClock.reset();
     recording = false;
     muted = false;
     speaker = false;
     _activeAccountKey = '';
+    _historyAccountKey = '';
     if (accountKey.isNotEmpty) updateAccountStatus(accountKey, 'offline');
   }
 
@@ -295,6 +368,7 @@ class RouterSession {
   Future<void> dispose() async {
     _native.setMethodCallHandler(null);
     await _messages.close();
+    await _callRecords.close();
     await _changes.close();
   }
 }
