@@ -203,6 +203,10 @@ func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
 }
 
 func monitorAccount(index int, account arcl.Account, caPath, endpoint string, routerID uint32, heartbeatInterval, heartbeatTimeout time.Duration, commands chan monitorCommand, onReady func(), emit func(monitorEvent)) error {
+	return monitorAccountContext(context.Background(), true, index, account, caPath, endpoint, routerID, heartbeatInterval, heartbeatTimeout, commands, onReady, emit)
+}
+
+func monitorAccountContext(ctx context.Context, registerGateway bool, index int, account arcl.Account, caPath, endpoint string, routerID uint32, heartbeatInterval, heartbeatTimeout time.Duration, commands chan monitorCommand, onReady func(), emit func(monitorEvent)) error {
 	if account.PhoneLoginToken == "" {
 		return errors.New("account missing Router token")
 	}
@@ -215,6 +219,8 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		return fmt.Errorf("TLS handshake: %w", err)
 	}
 	defer tlsConn.Close()
+	stopClose := context.AfterFunc(ctx, func() { _ = tlsConn.Close() })
+	defer stopClose()
 	log.Printf("account %d: TLS connected", index)
 
 	clientID := "com.rinkx.rinkx" + account.DeviceId
@@ -281,6 +287,8 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 			return err
 		}
 		defer accountConn.Close()
+		stopSecondary := context.AfterFunc(ctx, func() { _ = accountConn.Close() })
+		defer stopSecondary()
 	}
 	secondaryConnectArgs := (arcl.Connect2Request{
 		ClientID:    0,
@@ -358,7 +366,7 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		return fmt.Errorf("decode loginSession: %w", err)
 	}
 	log.Printf("account %d: Router login complete", index)
-	aliveContext, cancelAlive := context.WithCancel(context.Background())
+	aliveContext, cancelAlive := context.WithCancel(ctx)
 	defer cancelAlive()
 	aliveClient := arcl.NewAccountAliveClient(caPath)
 	aliveErrors := make(chan error, 1)
@@ -496,16 +504,21 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	swap.Queue("setUserProps.User.User", loginInfo, map[string]string{"id": "#User"}, []string{"id"})
 	swap.Queue("setUserProps.User.User", strangerPolicy, map[string]string{"id": "#User"}, []string{"id"})
 	swap.Queue("loadRegionConfigs.JSME.JSM", arcl.RequestPreamble[:], map[string]string{"id": "#JSME"}, []string{"id"})
-	updateID := swap.Queue(arcl.CmdUpdateStatus, update, map[string]string{"id": "#SipGateway"}, []string{"id"})
+	var updateID uint32
+	if registerGateway {
+		updateID = swap.Queue(arcl.CmdUpdateStatus, update, map[string]string{"id": "#SipGateway"}, []string{"id"})
+	}
 	if _, err := waitForSwapResponse(index, swap, relationsID, emit, 15*time.Second); err != nil {
 		return fmt.Errorf("initialize account stream: %w", err)
 	}
-	updateResponse, err := waitForSwapResponse(index, swap, updateID, emit, 15*time.Second)
-	if err != nil {
-		return fmt.Errorf("register SIP gateway: %w", err)
-	}
-	if err := arcl.DecodeSuccessResponse(updateResponse); err != nil {
-		return fmt.Errorf("register SIP gateway: %w", err)
+	if registerGateway {
+		updateResponse, err := waitForSwapResponse(index, swap, updateID, emit, 15*time.Second)
+		if err != nil {
+			return fmt.Errorf("register SIP gateway: %w", err)
+		}
+		if err := arcl.DecodeSuccessResponse(updateResponse); err != nil {
+			return fmt.Errorf("register SIP gateway: %w", err)
+		}
 	}
 	result, err := swap.Exchange(250 * time.Millisecond)
 	if err != nil && !isTimeout(err) {
@@ -533,6 +546,8 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	log.Printf("account %d: keepalive enabled interval=%s timeout=%s", index, heartbeatInterval, heartbeatTimeout)
 	for {
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case err := <-aliveErrors:
 			return fmt.Errorf("AccountAlive session ended: %w", err)
 		default:
