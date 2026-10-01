@@ -1,5 +1,4 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -44,12 +43,9 @@ class _RindtAppState extends State<RindtApp> {
   @override
   void initState() {
     super.initState();
-    // Use the system font on iOS so a first launch also works offline and
-    // respects the platform's text metrics without downloading a font.
-    final baseStyle = defaultTargetPlatform == TargetPlatform.iOS
-        ? const TextStyle()
-        : GoogleFonts.googleSansTextTheme().bodyMedium ?? const TextStyle();
-    _textStyle = baseStyle.copyWith(color: CupertinoColors.label, fontSize: 16);
+    _textStyle =
+        (GoogleFonts.googleSansTextTheme().bodyMedium ?? const TextStyle())
+            .copyWith(color: CupertinoColors.label, fontSize: 16);
     _localeCode = state.localeCode;
     state.addListener(_onStateChange);
   }
