@@ -37,6 +37,7 @@ class RouterSession {
   final Map<String, RouterAccountStatus> accountStatuses = {};
   String _activeAccountKey = '';
   String _historyAccountKey = '';
+  String _callAccountKey = '';
   Map<String, dynamic>? _activeCallRecord;
   final _callRecords = StreamController<Map<String, dynamic>>.broadcast();
   final _messages = StreamController<Map<String, dynamic>>.broadcast();
@@ -50,6 +51,7 @@ class RouterSession {
   bool get incomingCall => inCall && callState == 'incoming';
   Duration get callDuration => _callClock.elapsed;
   bool answering = false;
+  int _callRevision = 0;
 
   Future<dynamic> _onNativeMethod(MethodCall call) async {
     if (call.method == 'smsMessage' && call.arguments is Map) {
@@ -67,6 +69,13 @@ class RouterSession {
       updateAccountStatus(accountKey, state, detail: detail);
     } else if (call.method == 'callState' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
+      _callRevision++;
+      if (_activeCallRecord == null) {
+        final owner = '${event['accountKey'] ?? ''}';
+        _callAccountKey = owner.isNotEmpty && owner != _activeAccountKey
+            ? owner
+            : _historyAccountKey;
+      }
       callState = '${event['state'] ?? callState}';
       if (callState == 'incoming') lastError = null;
       callNumber = '${event['number'] ?? callNumber}'.trim().isEmpty
@@ -107,7 +116,9 @@ class RouterSession {
       if (connectedCall) _callClock.start();
       _activeCallRecord = {
         'id': const Uuid().v4(),
-        'accountKey': _historyAccountKey,
+        'accountKey': _callAccountKey.isEmpty
+            ? _historyAccountKey
+            : _callAccountKey,
         'number': callNumber,
         'direction': incomingCall ? 'incoming' : 'outgoing',
         'time': DateTime.now().millisecondsSinceEpoch,
@@ -128,6 +139,7 @@ class RouterSession {
           : 'completed';
       _callRecords.add(Map<String, dynamic>.from(record));
       _activeCallRecord = null;
+      _callAccountKey = '';
     } else if (starting || justConnected) {
       _callRecords.add(Map<String, dynamic>.from(record));
     }
@@ -226,16 +238,22 @@ class RouterSession {
   Future<bool> dial(String number, {String displayName = ''}) async {
     lastError = null;
     try {
+      final revision = _callRevision;
       final result = await _native.invokeMapMethod<String, dynamic>('dial', {
         'number': number,
         'displayName': displayName,
       });
-      callId = result?['callId'] as int?;
-      callState = '${result?['state'] ?? 'dialing'}';
-      callNumber = number;
-      _updateCallRecord();
-      _changes.add(null);
-      return callId != null;
+      // CallKit can deliver connected/ended while the dial request is pending.
+      // A late method result must not rewind that event or revive an ended call.
+      if (_callRevision == revision) {
+        final rawId = result?['callId'];
+        callId = rawId is int ? rawId : int.tryParse('$rawId');
+        callState = '${result?['state'] ?? 'dialing'}';
+        callNumber = number;
+        _updateCallRecord();
+        _changes.add(null);
+      }
+      return inCall;
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;
       _changes.add(null);
