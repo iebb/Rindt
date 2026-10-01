@@ -183,7 +183,10 @@ class _LoginPageState extends State<LoginPage> {
                 margin: EdgeInsets.zero,
                 children: [
                   CupertinoFormRow(
-                    prefix: SizedBox(width: 72, child: Text(l10n.mobile)),
+                    prefix: SizedBox(
+                      width: supportsIosBackend ? 88 : 72,
+                      child: Text(l10n.mobile),
+                    ),
                     child: CupertinoTextField.borderless(
                       controller: mobile,
                       placeholder: '138 0000 0000',
@@ -196,7 +199,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   CupertinoFormRow(
                     prefix: SizedBox(
-                      width: 72,
+                      width: supportsIosBackend ? 88 : 72,
                       child: Text(
                         mode == _Mode.sms ? l10n.smsCode : l10n.password,
                       ),
