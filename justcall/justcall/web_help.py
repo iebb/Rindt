@@ -43,6 +43,17 @@ sudo systemctl restart jochen
 ./dist/jochen --config config.toml status</code></pre>
     <p>在目标服务器相同架构的 Linux 上构建：x86-64 对应 amd64，ARM64 对应 arm64。PyInstaller 不能在 macOS 直接生成 Linux 程序；Linux 构建也不打包 glibc，建议在目标 Ubuntu 版本构建。参见 <a href="https://pyinstaller.org/en/stable/usage.html" target="_blank" rel="noreferrer">PyInstaller 官方说明</a>。</p>
   </section>
+  <section class="card"><h2>iOS 编译与 TestFlight 归档</h2>
+    <p>在 Mac 安装 Flutter 3.44.2 或兼容版本、Go 1.26 或以上及 Xcode。先在 Xcode → Settings → Locations → Command Line Tools 选择完整的 Xcode，避免工具仍指向独立 Command Line Tools，导致原生依赖找不到 iOS SDK。</p>
+    <pre><code>cd /你的路径/Rindt/rinkx
+flutter pub get
+flutter build ios --release --no-codesign
+open ios/Runner.xcworkspace</code></pre>
+    <p>请打开 <code>rinkx/ios/Runner.xcworkspace</code>；其项目文件是同目录下的 <code>Runner.xcodeproj</code>。保留仓库的 <code>justcall</code> 目录，Xcode 会从中编译手机直连语音库。</p>
+    <p>选择 Runner scheme，在 Signing &amp; Capabilities 中选择自己的 Team 和 App ID；Bundle Identifier 必须与后端 APNs 配置一致。工程已包含 Push Notifications、音频和 VoIP 后台模式，最低支持 iOS 15。</p>
+    <p>选择 Any iOS Device，执行 Product → Archive，再在 Organizer 中 Validate App / Distribute App 上传到 App Store Connect。上传使用 App Store Connect 当前接受的 Xcode 版本，并在每次上传前递增 <code>pubspec.yaml</code> 的 build number。TestFlight 安装使用 production 推送环境，Debug 真机使用 sandbox。</p>
+    <p>未提供 Apple 签名账号、推送凭据和真实通话账号时，只能验证编译、模拟器和本地协议流程。正式使用前还需在签名真机检查锁屏来电、双向音频和真实 APNs 投递。</p>
+  </section>
   <section class="card"><h2>手机访问与通话检查</h2>
     <p>为服务器配置 HTTPS 域名，将请求反向代理到 <code>127.0.0.1:8080</code>。手机填写根地址，例如 <code>https://jochen.example.com</code>。保留 <code>Authorization</code> 请求头，并为 <code>/api/mobile/ws</code> 允许 WebSocket 升级和长连接。</p>
     <p>Nginx 的现有 HTTPS 站点可使用以下 location；TLS 证书与 server_name 沿用自己的域名配置：</p>
