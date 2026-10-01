@@ -211,7 +211,8 @@ def test_websocket_snapshot_history_and_command_roundtrip(tmp_path):
         headers = {"Authorization": "Bearer " + TOKEN}
         try:
             await backend.handle_event(ringing())
-            ws = await client.ws_connect("/api/mobile/ws?device_id=one", headers=headers)
+            ws = await client.ws_connect("/api/mobile/ws?device_id=one", headers=headers, compress=15)
+            assert ws.compress == 0  # Match the uncompressed URLSession transport.
             snapshot = await ws.receive_json()
             assert len(snapshot["calls"]) == 1
             assert snapshot["calls"][0]["call_uuid"]

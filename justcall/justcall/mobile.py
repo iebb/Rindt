@@ -198,7 +198,9 @@ class MobileBackend:
 
     async def websocket(self, request: web.Request) -> web.WebSocketResponse:
         device_id, device = self._device(request)
-        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024)
+        # URLSession's compressed client frames can fail RSV validation on
+        # current iOS. Keep the small signaling/PCM frames uncompressed.
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
         await ws.prepare(request)
         previous = self.connections.get(device_id)
         queue: asyncio.Queue = asyncio.Queue(maxsize=128)
