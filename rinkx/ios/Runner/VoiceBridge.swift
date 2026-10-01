@@ -1,0 +1,463 @@
+import AVFoundation
+import CallKit
+import Flutter
+import PushKit
+import UIKit
+import UserNotifications
+
+final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
+  static let shared = VoiceBridge()
+  let backend = JochenClient()
+  private let audio = VoiceAudio()
+  private var channel: FlutterMethodChannel?
+  private var dartReady = false
+  private var pendingEvents: [(String, [String: Any])] = []
+  private var provider: CXProvider?
+  private let calls = CXCallController()
+  private var registry: PKPushRegistry?
+  private var handles: [String: Int64] = [:]
+  private var credentials: [String: [String: Any]] = [:]
+  private var accountKeys: [String: String] = [:]
+  private var online: Set<String> = []
+  private var selected = ""
+  private var loginResults: [String: FlutterResult] = [:]
+  private var loginRequests: [String: UUID] = [:]
+  private var pollTimer: Timer?
+  var current: VoiceCall?
+  private var dialResult: FlutterResult?
+  private var answerAction: CXAnswerCallAction?
+  private var didActivate = false
+  private var seenMessages = Set<String>()
+  private var seenMessageOrder: [String] = []
+  private var callkitUnavailable = false
+  private var observers: [NSObjectProtocol] = []
+
+  override init() {
+    super.init()
+    backend.onEvent = { [weak self] in self?.event($0) }
+    backend.onStatus = { [weak self] in self?.emit("backendStatus", self?.backend.state() ?? [:]) }
+    audio.onPCM = { [weak self] pcm in DispatchQueue.main.async {
+      guard let self, self.current?.state == "connected" else { return }
+      self.command("call_audio", extra: ["audio": pcm.base64EncodedString()])
+    } }
+    audio.onError = { [weak self] error in DispatchQueue.main.async {
+      guard let self else { return }
+      self.command("hangup_call"); self.endCall(reason: error.localizedDescription)
+    } }
+    observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+      guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+      if type == AVAudioSession.InterruptionType.began.rawValue { self.audio.stop(deactivate: false) }
+      else if self.current?.state == "connected" { self.audio.start(activate: !self.didActivate) }
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      guard let self else { return }; self.backend.connect(); self.backend.refreshMessages()
+    })
+  }
+
+  func start() {
+    configureSystemCalling()
+    backend.connect()
+    if pollTimer == nil {
+      pollTimer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] _ in self?.poll() }
+    }
+  }
+  func attach(_ messenger: FlutterBinaryMessenger) {
+    let bridge = FlutterMethodChannel(name: "rinkx/voice", binaryMessenger: messenger)
+    channel = bridge
+    bridge.setMethodCallHandler { [weak self] call, result in self?.handle(call, result: result) }
+    // Flutter may attach before RouterSession installs its handler. initialize/
+    // getBackend replays queued events once Dart is listening.
+  }
+  private func replay() {
+    let events = pendingEvents; pendingEvents.removeAll()
+    for (method, arguments) in events { channel?.invokeMethod(method, arguments: arguments) }
+    if current != nil { emitCall() }
+  }
+  private func emit(_ method: String, _ value: [String: Any]) {
+    guard dartReady, let channel else {
+      if method != "backendStatus" { pendingEvents.append((method, value)); if pendingEvents.count > 500 { pendingEvents.removeFirst() } }
+      return
+    }
+    channel.invokeMethod(method, arguments: value)
+  }
+  func handle(_ method: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = method.arguments as? [String: Any] ?? [:]
+    switch method.method {
+    case "getBackend": start(); result(backend.state())
+    case "initialize": dartReady = true; start(); result(backend.state()); replay()
+    case "configureBackend":
+      guard current == nil else { fail(result, "call_in_progress", "通话中不能更改服务器"); return }
+      backend.configure(args) { [weak self] response in
+        guard let self else { return }
+        switch response {
+        case .failure(let error): self.fail(result, "backend_configuration", error.localizedDescription)
+        case .success:
+          self.stopDirect(); self.configureSystemCalling(); result(self.backend.state())
+        }
+      }
+    case "syncBackendAccounts": backend.updateAccounts(args["accounts"] as? [String] ?? []); result(backend.state())
+    case "requestPushPermissions":
+      UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in DispatchQueue.main.async {
+        UIApplication.shared.registerForRemoteNotifications()
+        if let error { self.fail(result, "notifications", error.localizedDescription) } else { result(granted) }
+      } }
+    case "deviceInfo": result(["model": UIDevice.current.model, "deviceName": UIDevice.current.model, "version": UIDevice.current.systemVersion, "msisdn": "", "imsi": ""])
+    case "login": login(args, result: result)
+    case "syncSmsAccounts":
+      let items = args["accounts"] as? [[String: Any]] ?? []
+      let desired = Set(items.compactMap { $0["e164"] as? String }).union(selected.isEmpty ? [] : [selected])
+      for account in Array(handles.keys) where !desired.contains(account) { if let handle = handles.removeValue(forKey: account) { RindtStop(handle) }; credentials.removeValue(forKey: account); online.remove(account) }
+      for item in items { prepareAccount(item) }
+      result(["capacity": items.count, "configured": items.count])
+    case "dial":
+      guard current == nil else { fail(result, "call_in_progress", "已有通话"); return }
+      guard !selected.isEmpty, online.contains(selected), (!usesBackend(selected) || backend.connected) else { fail(result, "not_connected", "语音账号尚未连接"); return }
+      let number = (args["number"] as? String ?? "").filter { $0.isNumber || $0 == "+" }
+      guard number.first == "+", (7...16).contains(number.count) else { fail(result, "invalid_number", "使用带国家区号的号码，例如 +85212345678"); return }
+      permission { [weak self] allowed in
+        guard let self else { return }
+        guard allowed else { self.fail(result, "microphone_denied", "请在系统设置中允许麦克风"); return }
+        guard self.current == nil else { self.fail(result, "call_in_progress", "已有通话"); return }
+        let call = VoiceCall(account: self.selected, number: number, incoming: false)
+        self.current = call; self.dialResult = result
+        if self.provider != nil {
+          let action = CXStartCallAction(call: call.uuid, handle: CXHandle(type: .phoneNumber, value: number))
+          self.calls.request(CXTransaction(action: action)) { error in DispatchQueue.main.async {
+            if let error, self.current?.uuid == call.uuid {
+              self.callkitUnavailable = true; call.systemReported = false
+              self.sendDial(call); self.emit("backendStatus", self.backend.state().merging(["callkitError": error.localizedDescription]) { _, new in new })
+            }
+          } }
+        } else { self.sendDial(call) }
+        self.callTimeout(call.uuid, seconds: 60)
+      }
+    case "answer":
+      guard let call = current, call.incoming, call.state == "incoming" else { fail(result, "no_incoming_call", "来电已经结束"); return }
+      permission { [weak self] allowed in
+        guard let self else { return }
+        guard allowed else { self.fail(result, "microphone_denied", "请在系统设置中允许麦克风"); return }
+        if call.systemReported {
+          self.calls.request(CXTransaction(action: CXAnswerCallAction(call: call.uuid))) { error in DispatchQueue.main.async {
+            if let error { self.fail(result, "answer_failed", error.localizedDescription) } else { result(nil) }
+          } }
+        } else { self.answer(); result(nil) }
+      }
+    case "hangup":
+      guard let call = current else { result(nil); return }
+      if call.systemReported {
+        calls.request(CXTransaction(action: CXEndCallAction(call: call.uuid))) { error in DispatchQueue.main.async {
+          if error != nil { self.command("hangup_call"); self.endCall() }; result(nil)
+        } }
+      } else { command("hangup_call"); endCall(); result(nil) }
+    case "setMuted":
+      let value = args["muted"] as? Bool ?? false
+      audio.setMuted(value); current?.muted = value
+      if let call = current, call.systemReported { calls.request(CXTransaction(action: CXSetMutedCallAction(call: call.uuid, muted: value))) { _ in } }
+      emitCall(); result(value)
+    case "setSpeaker":
+      do { let value = args["speaker"] as? Bool ?? false; try audio.setSpeaker(value); current?.speaker = value; emitCall(); result(value) }
+      catch { fail(result, "speaker_failed", error.localizedDescription) }
+    case "sendDtmf":
+      let digit = args["digit"] as? String ?? ""
+      guard current?.state == "connected", digit.count == 1, "0123456789*#ABCD".contains(digit) else { fail(result, "dtmf_failed", "DTMF 需要已接通的通话和单个按键"); return }
+      command("call_dtmf", extra: ["digit": digit]); result(nil)
+    case "startRecording":
+      guard current?.state == "connected" else { fail(result, "recording_failed", "通话接通后才能录音"); return }
+      audio.startRecording { response in DispatchQueue.main.async {
+        switch response { case .success(let path): self.current?.recordingPath = path; self.current?.recording = true; self.emitCall(); result(path)
+        case .failure(let error): self.fail(result, "recording_failed", error.localizedDescription) }
+      } }
+    case "stopRecording": audio.stopRecording { path in DispatchQueue.main.async { self.current?.recording = false; self.emitCall(); result(path) } }
+    case "logout":
+      if current != nil { command("hangup_call"); endCall() }
+      selected = ""; result(nil)
+    default: result(FlutterMethodNotImplemented)
+    }
+  }
+  private func login(_ args: [String: Any], result: @escaping FlutterResult) {
+    guard let account = args["e164"] as? String, !account.isEmpty else { fail(result, "invalid_account", "没有账号"); return }
+    selected = account
+    prepareAccount(args)
+    if online.contains(account) { emitStatus(account, state: "online"); result(["loggedIn": true, "status": "online"]); return }
+    if let previous = loginResults.removeValue(forKey: account) { previous(FlutterError(code: "login_replaced", message: "登录请求已更新", details: nil)) }
+    let request = UUID()
+    loginRequests[account] = request
+    loginResults[account] = result
+    if usesBackend(account) { backend.connect() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+      guard let self, self.loginRequests[account] == request, let callback = self.loginResults.removeValue(forKey: account) else { return }
+      self.loginRequests.removeValue(forKey: account)
+      self.fail(callback, "login_timeout", "语音连接超时，请检查账号和网络")
+    }
+  }
+  private func prepareAccount(_ args: [String: Any]) {
+    guard let account = args["e164"] as? String else { return }
+    accountKeys[account] = args["accountKey"] as? String ?? account
+    credentials[account] = args
+    if usesBackend(account) { if online.contains(account) { emitStatus(account, state: "online") }; return }
+    guard handles[account] == nil, let root = args["rootDer"] as? String,
+          let der = Data(base64Encoded: root), !der.isEmpty else { return }
+    do {
+      let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let ca = directory.appendingPathComponent("router-ca.pem")
+      let pem = "-----BEGIN CERTIFICATE-----\n\(root)\n-----END CERTIFICATE-----\n"
+      try pem.write(to: ca, atomically: true, encoding: .utf8)
+      let value: [String: Any] = ["ca_path": ca.path, "register_gateway": args["registerGateway"] as? Bool ?? true, "account": ["E164": account, "PhoneLoginToken": args["password"] ?? "", "SIPPassword": args["sipPwd"] ?? "", "DeviceId": backend.deviceID]]
+      let data = try JSONSerialization.data(withJSONObject: value)
+      if let json = String(data: data, encoding: .utf8) { let handle = json.withCString { RindtStart($0) }; if handle != 0 { handles[account] = handle } }
+    } catch { emitStatus(account, state: "failed", detail: error.localizedDescription) }
+  }
+  private func usesBackend(_ account: String) -> Bool { backend.configured && (credentials[account]?["registerGateway"] as? Bool ?? true) }
+  private func stopDirect() {
+    for handle in handles.values { RindtStop(handle) }; handles.removeAll(); online.removeAll()
+    for callback in loginResults.values { callback(FlutterError(code: "connection_changed", message: "语音连接已切换", details: nil)) }; loginResults.removeAll(); loginRequests.removeAll()
+  }
+  private func poll() {
+    for (account, handle) in handles {
+      for _ in 0..<128 {
+        guard let value = RindtPoll(handle) else { break }
+        let string = String(cString: value); RindtFree(value)
+        if let data = string.data(using: .utf8), var event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { event["account"] = account; self.event(event) }
+      }
+    }
+  }
+  private func emitStatus(_ account: String, state: String, detail: String = "") {
+    if state == "online" { online.insert(account); loginRequests.removeValue(forKey: account); loginResults.removeValue(forKey: account)?(["loggedIn": true, "status": "online"]) }
+    else { online.remove(account) }
+    emit("accountStatus", ["accountKey": accountKeys[account] ?? account, "state": state, "detail": detail])
+  }
+  func event(_ event: [String: Any]) {
+    let type = event["type"] as? String ?? ""
+    let account = event["account"] as? String ?? selected
+    switch type {
+    case "snapshot":
+      for status in event["accounts"] as? [[String: Any]] ?? [] {
+        let number = status["account"] as? String ?? ""
+        let state = status["state"] as? String ?? "offline"
+        emitStatus(number, state: ["ready", "online"].contains(state) ? "online" : state)
+      }
+      let active = event["calls"] as? [[String: Any]] ?? []
+      for call in active { var value = call; value["type"] = "call"; self.event(value) }
+      if let call = current, usesBackend(call.account), !call.id.isEmpty, !active.contains(where: { ($0["call_id"] as? String) == call.id && ($0["account"] as? String) == call.account }) { endCall(reason: "通话已经结束") }
+    case "ready": emitStatus(account, state: "online")
+    case "status": emitStatus(account, state: "offline", detail: event["error"] as? String ?? "连接断开")
+    case "sms":
+      guard let text = event["text"] as? String, let sender = event["sender"] as? String, !text.isEmpty else { return }
+      let id = event["event_id"] as? String ?? UUID().uuidString
+      guard seenMessages.insert(id).inserted else { return }
+      seenMessageOrder.append(id)
+      if seenMessageOrder.count > 1000 { seenMessages.remove(seenMessageOrder.removeFirst()) }
+      let now = Int64(Date().timeIntervalSince1970 * 1000)
+      let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+      let received = (event["received_at"] as? String).flatMap(formatter.date(from:))
+      let time = received.map { Int64($0.timeIntervalSince1970 * 1000) } ?? now
+      emit("smsMessage", ["accountKey": accountKeys[account] ?? account, "messageId": id, "userId": sender, "text": text, "time": time, "sentTime": time, "read": false, "source": event["source"] ?? "live"])
+    case "call_audio":
+      guard let call = current, call.account == account, call.id == event["call_id"] as? String,
+            let encoded = event["audio"] as? String, let data = Data(base64Encoded: encoded) else { return }
+      audio.receive(data)
+    case "call": callEvent(event, account: account)
+    case "error":
+      if let call = current, event["request_id"] as? String == call.requestID { endCall(reason: event["error"] as? String ?? "Jochen 通话请求失败") }
+    default: break
+    }
+  }
+  private func callEvent(_ event: [String: Any], account: String) {
+    let id = event["call_id"] as? String ?? ""
+    let state = event["state"] as? String ?? ""
+    let incoming = event["direction"] as? String != "outgoing"
+    if let active = current, state == "ringing", incoming,
+       active.account != account || (!active.id.isEmpty && !id.isEmpty && active.id != id) {
+      let rejection: [String: Any] = ["type": "hangup_call", "account": account, "call_id": id]
+      if usesBackend(account) { backend.send(rejection) }
+      else if let handle = handles[account], let data = try? JSONSerialization.data(withJSONObject: rejection), let json = String(data: data, encoding: .utf8) { _ = json.withCString { RindtCommand(handle, $0) } }
+      return
+    }
+    if current == nil && state == "ringing" && incoming {
+      let call = VoiceCall(account: account, number: event["peer"] as? String ?? "", incoming: true, uuid: (event["call_uuid"] as? String).flatMap(UUID.init(uuidString:)))
+      call.id = id; current = call; reportIncoming(call, completion: {})
+    }
+    guard let call = current, call.account == account else { return }
+    if !call.id.isEmpty, !id.isEmpty, call.id != id { return }
+    if !id.isEmpty { call.id = id }
+    if let number = event["peer"] as? String, !number.isEmpty { call.number = Self.peerNumber(number) }
+    switch state {
+    case "ringing": call.state = call.incoming ? "incoming" : "ringing"
+    case "dialing": call.state = "dialing"
+    case "answering": call.state = "connecting"
+    case "connected":
+      call.state = "connected"; answerAction?.fulfill(); answerAction = nil
+      if call.systemReported && !call.incoming { provider?.reportOutgoingCall(with: call.uuid, connectedAt: Date()) }
+      if !call.systemReported || didActivate { audio.start(activate: !call.systemReported) }
+    case "ended": endCall(reason: event["reason"] as? String); return
+    default:
+      if !state.isEmpty { endCall(reason: event["error"] as? String ?? state); return }
+    }
+    if !call.incoming, !call.id.isEmpty, let callback = dialResult { dialResult = nil; callback(["callId": call.localID, "state": call.state]) }
+    emitCall()
+  }
+  private func sendDial(_ call: VoiceCall) {
+    guard current?.uuid == call.uuid, !call.dialSent else { return }; call.dialSent = true
+    command("dial_call", extra: ["number": call.number, "display_name": credentials[call.account]?["registerGateway"] as? Bool == false ? call.account : ""])
+  }
+  private func command(_ type: String, extra: [String: Any] = [:]) {
+    guard let call = current else { return }
+    var event: [String: Any] = ["type": type, "account": call.account, "call_id": call.id, "request_id": call.requestID, "mode": "bridge"]
+    extra.forEach { event[$0.key] = $0.value }
+    if usesBackend(call.account) {
+      backend.send(event) { [weak self] error in
+        if let error, type != "call_audio", self?.current?.uuid == call.uuid { self?.endCall(reason: error.localizedDescription) }
+      }
+    } else if let handle = handles[call.account], let data = try? JSONSerialization.data(withJSONObject: event), let text = String(data: data, encoding: .utf8) {
+      let ok = text.withCString { RindtCommand(handle, $0) }
+      if ok == 0 && type != "call_audio" { endCall(reason: "语音连接不可用") }
+    }
+  }
+  private func answer() {
+    guard let call = current, call.state == "incoming" else { return }
+    call.state = "connecting"; command("answer_call"); emitCall()
+    callTimeout(call.uuid, seconds: 30)
+  }
+  private func emitCall(_ description: String = "") {
+    guard let call = current else { return }
+    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "description": description])
+  }
+  private func endCall(reason: String? = nil, report: Bool = true) {
+    guard let call = current else { return }
+    call.state = "ended"; emitCall(reason ?? "")
+    if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded) }
+    answerAction?.fail(); answerAction = nil
+    if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
+    audio.stop(deactivate: !call.systemReported); current = nil
+  }
+  private static func peerNumber(_ value: String) -> String {
+    var number = value
+    for prefix in ["[username:", "username:", "sip:", "tel:"] where number.hasPrefix(prefix) { number.removeFirst(prefix.count) }
+    return String(number.prefix { $0 != "@" && $0 != ";" && $0 != "]" })
+  }
+  private func callTimeout(_ uuid: UUID, seconds: Double) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+      guard let self, self.current?.uuid == uuid, self.current?.state != "connected" else { return }
+      self.command("hangup_call"); self.endCall(reason: "通话连接超时")
+    }
+  }
+  private func permission(_ completion: @escaping (Bool) -> Void) {
+    AVAudioSession.sharedInstance().requestRecordPermission { allowed in DispatchQueue.main.async { completion(allowed) } }
+  }
+  private func fail(_ result: FlutterResult, _ code: String, _ message: String) { result(FlutterError(code: code, message: message, details: nil)) }
+
+  private func configureSystemCalling() {
+    if backend.callkitEnabled && !callkitUnavailable {
+      if provider == nil {
+        let configuration = CXProviderConfiguration(localizedName: "Rindt")
+        configuration.supportsVideo = false; configuration.maximumCallsPerCallGroup = 1; configuration.maximumCallGroups = 1
+        configuration.supportedHandleTypes = [.phoneNumber, .generic]
+        let provider = CXProvider(configuration: configuration); provider.setDelegate(self, queue: .main); self.provider = provider
+      }
+      if backend.configured {
+        let push = registry ?? PKPushRegistry(queue: .main); registry = push; push.delegate = self; push.desiredPushTypes = [.voIP]
+      } else { registry?.desiredPushTypes = [] }
+    } else {
+      registry?.desiredPushTypes = []; provider?.invalidate(); provider = nil
+    }
+  }
+  private func reportIncoming(_ call: VoiceCall, completion: @escaping () -> Void) {
+    guard let provider else { emitCall(); completion(); return }
+    let update = CXCallUpdate(); update.remoteHandle = CXHandle(type: .phoneNumber, value: call.number.isEmpty ? "Rindt" : call.number)
+    update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false; update.hasVideo = false
+    provider.reportNewIncomingCall(with: call.uuid, update: update) { [weak self] error in DispatchQueue.main.async {
+      guard let self else { completion(); return }
+      if error == nil { call.systemReported = true }
+      if let error { self.emit("backendStatus", self.backend.state().merging(["callkitError": error.localizedDescription]) { _, new in new }) }
+      self.emitCall(); completion()
+    } }
+  }
+  func providerDidReset(_ provider: CXProvider) { command("hangup_call"); endCall(report: false); didActivate = false }
+  func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+    guard let call = current, call.uuid == action.callUUID else { action.fail(); return }
+    call.systemReported = true
+    do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) }
+    catch { action.fail(); endCall(reason: error.localizedDescription); return }
+    sendDial(call); provider.reportOutgoingCall(with: call.uuid, startedConnectingAt: Date()); action.fulfill()
+  }
+  func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+    guard let call = current, call.uuid == action.callUUID else { action.fail(); return }
+    permission { [weak self] granted in
+      guard let self, self.current?.uuid == action.callUUID else { action.fail(); return }
+      guard granted else { action.fail(); self.command("hangup_call"); self.endCall(reason: "麦克风权限未开启"); return }
+      do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) }
+      catch { action.fail(); self.endCall(reason: error.localizedDescription); return }
+      self.answerAction = action; self.answer()
+    }
+  }
+  func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+    if current?.uuid == action.callUUID { command("hangup_call"); endCall(report: false) }; action.fulfill()
+  }
+  func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+    guard current?.uuid == action.callUUID else { action.fail(); return }
+    current?.muted = action.isMuted; audio.setMuted(action.isMuted); emitCall(); action.fulfill()
+  }
+  func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) { action.fail(); command("hangup_call"); endCall(reason: "系统通话操作超时") }
+  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if current != nil { audio.start(activate: false) } }
+  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { didActivate = false; audio.stop(deactivate: false) }
+
+  func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
+    guard type == .voIP else { return }
+    backend.voipToken = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
+    UserDefaults.standard.set(backend.voipToken, forKey: "rinkx.voip"); backend.refreshRegistration()
+  }
+  func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+    backend.voipToken = ""; UserDefaults.standard.removeObject(forKey: "rinkx.voip"); backend.refreshRegistration()
+  }
+  func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
+    guard type == .voIP else { completion(); return }
+    if provider == nil {
+      let configuration = CXProviderConfiguration(localizedName: "Rindt")
+      configuration.supportsVideo = false; configuration.maximumCallsPerCallGroup = 1
+      let emergencyProvider = CXProvider(configuration: configuration); emergencyProvider.setDelegate(self, queue: .main); provider = emergencyProvider
+    }
+    let value = payload.dictionaryPayload
+    let id = value["call_id"] as? String ?? ""
+    let uuid = (value["call_uuid"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+    // Report synchronously before any network work; PushKit requires every
+    // delivered VoIP invitation to be reported to CallKit, including cold starts.
+    if let call = current, call.uuid == uuid {
+      reportIncoming(call) { completion() }; backend.connect(); return
+    }
+    let call = VoiceCall(account: value["account"] as? String ?? "", number: value["peer"] as? String ?? "", incoming: true, uuid: uuid)
+    call.id = id
+    if current != nil {
+      reportIncoming(call) { [weak self] in self?.provider?.reportCall(with: uuid, endedAt: Date(), reason: .unanswered); completion() }
+    } else {
+      current = call; reportIncoming(call) { completion() }; callTimeout(uuid, seconds: 60)
+    }
+    backend.connect()
+  }
+  func apnsRegistered(_ data: Data) {
+    backend.apnsToken = data.map { String(format: "%02x", $0) }.joined()
+    UserDefaults.standard.set(backend.apnsToken, forKey: "rinkx.apns"); backend.refreshRegistration()
+  }
+  func apnsFailed(_ error: Error) { emit("backendStatus", backend.state().merging(["pushError": error.localizedDescription]) { _, new in new }) }
+  func notificationReceived(_ value: [AnyHashable: Any]) { backend.connect(); backend.refreshMessages() }
+}
+
+final class VoiceCall {
+  let uuid: UUID
+  let localID = Int.random(in: 1...Int(Int32.max))
+  let requestID = UUID().uuidString
+  let account: String
+  let incoming: Bool
+  var id = ""
+  var number: String
+  var state: String
+  var systemReported = false
+  var dialSent = false
+  var muted = false
+  var speaker = false
+  var recording = false
+  var recordingPath: String?
+  init(account: String, number: String, incoming: Bool, uuid: UUID? = nil) {
+    self.account = account; self.number = number; self.incoming = incoming; self.uuid = uuid ?? UUID(); state = incoming ? "incoming" : "dialing"
+  }
+}
