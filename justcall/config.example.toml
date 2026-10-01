@@ -34,6 +34,23 @@ message_telegram_bot = true
 message_telegram_user = false
 message_bark = false
 call_telegram_user = true
+call_ios = false # Mutually exclusive with call_telegram_user.
 call_bark = false
 record_unanswered = true
 record_after_seconds = 20
+
+# Optional iOS backend. Use HTTPS via your reverse proxy.
+[mobile]
+enabled = false
+api_token = "" # A separate shared pairing token, at least 24 characters.
+devices = ".local/mobile-devices.json"
+
+# Server-only configuration; never ship the .p8 key with the iOS app.
+# Choose an Apple signing key authorized for this app's sandbox AND production.
+# Device registration selects the endpoint; TestFlight uses production.
+[apns]
+enabled = false
+team_id = ""
+key_id = ""
+bundle_id = "com.rinkx.rinkx"
+key_path = "certs/apns/AuthKey.p8"

@@ -6,3 +6,7 @@ __pycache__/
 *.egg-info/
 bin/
 config.toml
+
+certs/apns/*.p8
+/build/
+/dist/
