@@ -50,7 +50,15 @@ async def _exercise_mobile_setup(tmp_path) -> None:
     try:
         response = await client.get("/mobile", allow_redirects=False)
         assert response.status == 302
+        response = await client.get("/help", allow_redirects=False)
+        assert response.status == 302
         await client.post("/login", data={"password": "initial-password"})
+        response = await client.get("/help")
+        help_body = await response.text()
+        assert response.status == 200
+        assert "Ubuntu 源码运行" in help_body
+        assert "scripts/build-linux.sh" in help_body
+        assert ".p8" not in help_body
         response = await client.get("/mobile")
         body = await response.text()
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)

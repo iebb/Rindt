@@ -1,0 +1,62 @@
+"""User-facing setup instructions, served by the authenticated admin UI."""
+
+
+SETUP_GUIDE = """
+<section class="page-intro"><h1>部署与构建</h1><p>在 Ubuntu 构建 Jochen，并连接 iOS Rindt。</p></section>
+<div class="settings guide">
+  <section class="card"><h2>Ubuntu 源码运行</h2>
+    <p>以下命令在 Ubuntu 24.04 的终端执行。先进入仓库的 <code>justcall</code> 目录，使用 Python 3.11 或以上和 Go 1.26 或以上。</p>
+    <pre><code>cd /你的路径/Rindt/justcall
+sudo apt update
+sudo apt install -y python3 python3-venv python3-dev build-essential binutils pkg-config libffi-dev libssl-dev
+python3 --version
+go version</code></pre>
+    <p>如果没有 Go 或版本不足，按 <a href="https://go.dev/doc/install" target="_blank" rel="noreferrer">Go 官方安装说明</a>安装适合服务器 CPU 的版本，然后重新打开终端。</p>
+    <pre><code>python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install . pytest pyinstaller
+.venv/bin/python -m pytest -q
+go test ./...
+go vet ./...
+mkdir -p bin .local
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/jochen-monitor ./cmd/monitor
+test -f config.toml || cp config.example.toml config.toml
+.venv/bin/jochen --config config.toml run</code></pre>
+    <p>首次启动会为 <code>config.toml</code> 的 <code>[web]</code> 生成密码。打开 <code>http://127.0.0.1:8080</code>，使用该密码登录。配置尚未完成时，网页仍可访问。</p>
+    <p>远程管理可先在自己的电脑运行 <code>ssh -L 8080:127.0.0.1:8080 用户名@服务器</code>，再访问本机的 8080 端口。手机正式接入需使用后文的 HTTPS 地址。</p>
+    <p>在<a href="/accounts">账户</a>页导入手机导出的账户，在<a href="/">设置</a>选择通知与通话方式，在<a href="/mobile">iOS 接入</a>开启设备接入。只使用 iOS 时，可关闭 Telegram 通知并选择「iOS Rindt 通话」；使用 Telegram 通话时，填写 API 信息并完成网页中的 Telegram 用户登录。</p>
+    <p>前台运行检查完成后按 Ctrl+C 停止，再安装系统服务：</p>
+    <pre><code>sudo .venv/bin/jochen --config config.toml install
+.venv/bin/jochen --config config.toml status
+journalctl -u jochen -f</code></pre>
+  </section>
+  <section class="card"><h2>PyInstaller 可执行文件</h2>
+    <p>在上一步的同一虚拟环境和源码目录执行。构建脚本与 GitHub Release 使用相同参数，同时生成 Python 服务程序与 Go 监听程序。</p>
+    <pre><code>JOCHEN_PYTHON=.venv/bin/python bash scripts/build-linux.sh</code></pre>
+    <p>输出是 <code>dist/jochen</code> 和 <code>bin/jochen-monitor</code>。在此目录运行：</p>
+    <pre><code>./dist/jochen --config config.toml run</code></pre>
+    <p>部署时保留 <code>bin/</code>、<code>certs/</code>、<code>config.toml</code> 和运行数据 <code>.local/</code>。配置中的相对路径以 <code>config.toml</code> 所在目录为准。更新程序时保留现有配置与数据。</p>
+    <p>需要将现有服务切换到 PyInstaller 版本时，先停止服务，再用新程序重写服务启动路径并启动：</p>
+    <pre><code>sudo systemctl stop jochen
+sudo ./dist/jochen --config config.toml install
+sudo systemctl restart jochen
+./dist/jochen --config config.toml status</code></pre>
+    <p>在目标服务器相同架构的 Linux 上构建：x86-64 对应 amd64，ARM64 对应 arm64。PyInstaller 不能在 macOS 直接生成 Linux 程序；Linux 构建也不打包 glibc，建议在目标 Ubuntu 版本构建。参见 <a href="https://pyinstaller.org/en/stable/usage.html" target="_blank" rel="noreferrer">PyInstaller 官方说明</a>。</p>
+  </section>
+  <section class="card"><h2>手机访问与通话检查</h2>
+    <p>为服务器配置 HTTPS 域名，将请求反向代理到 <code>127.0.0.1:8080</code>。手机填写根地址，例如 <code>https://jochen.example.com</code>。保留 <code>Authorization</code> 请求头，并为 <code>/api/mobile/ws</code> 允许 WebSocket 升级和长连接。</p>
+    <p>Nginx 的现有 HTTPS 站点可使用以下 location；TLS 证书与 server_name 沿用自己的域名配置：</p>
+    <pre><code>location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}</code></pre>
+    <p>按<a href="/mobile">iOS 接入</a>页连接手机。先验证网页显示设备在线和对应号码，再检查短信、拨出、接听、挂断、扬声器和 DTMF。后台/锁屏来电需有效的 APNs 配置、CallKit 和已签名的 iPhone。</p>
+    <p>普通通知注册与 VoIP 来电注册是两个状态；用户关闭系统通话界面时，应用保留前台通话和普通通知。Apple 要求 VoIP 来电推送报告给 CallKit，详见 <a href="https://developer.apple.com/documentation/pushkit/responding-to-voip-notifications-from-pushkit" target="_blank" rel="noreferrer">Apple PushKit 说明</a>。</p>
+  </section>
+</div>
+"""

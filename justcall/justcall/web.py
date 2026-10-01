@@ -38,6 +38,7 @@ from .config import (
     validate_runtime,
 )
 from .notifications import send_bark
+from .web_help import SETUP_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
 
 
@@ -168,6 +169,7 @@ class WebAdmin:
                 web.post("/accounts/update", self.update_account),
                 web.get("/messages", self.messages_page),
                 web.get("/mobile", self.mobile_page),
+                web.get("/help", self.help_page),
                 web.post("/mobile/save", self.save_mobile),
                 web.post("/mobile/token", self.show_mobile_token),
                 web.get("/login", self.login_page),
@@ -415,6 +417,12 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         return self._page("iOS 接入", self._mobile_view(session[1]))
+
+    async def help_page(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        return self._page("部署与构建", self._navigation("help", session[1]) + SETUP_GUIDE)
 
     async def save_mobile(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -883,6 +891,7 @@ class WebAdmin:
             ("accounts", "/accounts", "账户"),
             ("messages", "/messages", "短信"),
             ("mobile", "/mobile", "iOS 接入"),
+            ("help", "/help", "部署帮助"),
         ):
             current = ' class="active"' if key == active else ""
             links.append(f'<a href="{href}"{current}>{label}</a>')
@@ -1192,5 +1201,5 @@ button,.button{border:0;border-radius:10px;background:var(--accent);color:#fff;p
 .error,.notice{border-radius:10px;padding:10px 12px}.error{background:#fff0f0;color:var(--danger);border:1px solid #f1cccc}.notice{background:var(--soft);color:var(--accent);border:1px solid #cce6d5}.check{grid-column:1/-1;display:flex;align-items:center;padding:13px;border:1px solid var(--line);border-radius:10px}.check input,.inline-check input,.rule-options input{width:18px;height:18px;margin:0 10px 0 0}.check span{display:grid}.check-stack{display:grid;gap:8px}.check-stack .check{grid-column:auto}.check small{color:var(--muted)}
 .rule-list{display:grid;gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}.rule-row,.record-rule{display:grid;grid-template-columns:190px 1fr;gap:18px;align-items:center;padding:16px}.rule-row+.rule-row,.record-rule{border-top:1px solid var(--line)}.rule-options{display:flex;flex-wrap:wrap;gap:10px 20px}.rule-options label,.inline-check{display:flex;align-items:center}.record-rule{grid-template-columns:1fr auto}.seconds{display:flex;align-items:center;gap:8px}.seconds input{width:84px}.provider-head{display:flex;justify-content:space-between;gap:20px;align-items:start;margin-bottom:18px}.provider-head h2,.provider-head p{margin-top:0}.provider-head h2{margin-bottom:6px}.provider-head p{margin-bottom:0}.provider-status{margin-top:0}
 .centered{text-align:center;max-width:560px;margin:15vh auto}.centered .button{margin-top:12px}.success{color:var(--accent);letter-spacing:.12em;font-size:12px}.account-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:15px;display:grid;gap:13px}.account-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.account-identity{display:flex;align-items:center;gap:11px;min-width:0}.account-avatar{width:42px;height:42px;border-radius:50%;object-fit:cover;flex:0 0 auto;background:var(--soft);border:1px solid var(--line)}.account-avatar-fallback{display:grid;place-items:center;color:var(--accent);font-size:12px}.account-number{font-size:17px;line-height:1.2;margin:0 0 5px;white-space:nowrap}.index{color:var(--muted);font-size:12px}.tags{display:flex;flex-wrap:wrap;gap:5px}.tag{background:var(--soft);color:var(--accent);border-radius:999px;padding:2px 7px;font-size:11px}.tag.warning{background:#fff2df;color:#8c5818}.account-edit{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:7px}.account-edit input{min-width:0;padding:8px 10px}.account-edit button,.account-edit .button{padding:8px 11px}.confirm-card{max-width:520px;margin:10vh auto}.confirm-account{font-size:20px;margin:20px 0 4px}.confirm-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:24px}.confirm-actions form{margin:0}.filters{display:grid;grid-template-columns:220px 1fr auto;align-items:end;gap:14px;margin-bottom:18px}.message-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px 20px}.message-meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--muted);font-size:13px}.message-card p{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.empty{border:1px dashed #bdccc3;border-radius:14px;padding:30px;text-align:center;color:var(--muted)}
-@media(max-width:720px){main{margin-top:20px}header{gap:10px;align-items:center}nav{gap:0}nav a{padding:7px 9px}.grid,.filters,.rule-row,.record-rule,.account-list{grid-template-columns:1fr}.wide{grid-column:auto}.actions{align-items:stretch;flex-direction:column}.actions button{width:100%}.card{padding:20px}.account-edit{grid-template-columns:minmax(0,1fr) auto auto}.provider-head{align-items:center}}
+@media(max-width:720px){main{margin-top:20px}header{gap:10px;align-items:center;flex-wrap:wrap}nav{gap:0;flex-wrap:wrap}nav a{padding:7px 9px}.grid,.filters,.rule-row,.record-rule,.account-list{grid-template-columns:1fr}.wide{grid-column:auto}.actions{align-items:stretch;flex-direction:column}.actions button{width:100%}.card{padding:20px}.account-edit{grid-template-columns:minmax(0,1fr) auto auto}.provider-head{align-items:center}}
 """
