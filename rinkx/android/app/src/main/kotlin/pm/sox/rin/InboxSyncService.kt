@@ -18,6 +18,7 @@ class InboxSyncService : Service() {
         super.onCreate()
         createChannels(this)
         showForeground(false)
+        running = true
     }
 
     private fun showForeground(callActive: Boolean) {
@@ -41,13 +42,20 @@ class InboxSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A system restart must restore the account, not only its notification.
+        RindtEngine.get(this)
         if (intent?.hasExtra(EXTRA_CALL_ACTIVE) == true) {
             showForeground(intent.getBooleanExtra(EXTRA_CALL_ACTIVE, false))
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        running = false
+        super.onDestroy()
+    }
 
     companion object {
         private const val SYNC_CHANNEL = "rinkx_inbox_sync"
@@ -55,8 +63,19 @@ class InboxSyncService : Service() {
         private const val SYNC_NOTIFICATION_ID = 12001
         private const val EXTRA_CALL_ACTIVE = "callActive"
         private val nextMessageId = AtomicInteger(12100)
+        private var running = false
 
         @Volatile var appVisible = false
+
+        fun ensureStarted(context: Context) {
+            if (running) return
+            val intent = Intent(context, InboxSyncService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
 
         fun setCallActive(context: Context, active: Boolean) {
             context.startService(Intent(context, InboxSyncService::class.java).putExtra(EXTRA_CALL_ACTIVE, active))

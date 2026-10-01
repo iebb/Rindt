@@ -44,6 +44,8 @@ class CloudClient {
   String? token;
   http.Client _http;
 
+  void close() => _http.close();
+
   Future<http.Client> _client() async {
     if (_http is _WrappedClient) return _http;
     final inner = await TrustedClient.build();

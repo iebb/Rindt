@@ -426,31 +426,38 @@ class _ThreadPage extends StatelessWidget {
         itemCount: rows.length,
         itemBuilder: (context, i) {
           final row = rows[i];
+          final text = '${row['text'] ?? ''}';
           return Align(
             alignment: Alignment.centerLeft,
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.78,
-              ),
-              decoration: BoxDecoration(
-                color: CupertinoColors.systemGrey5,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('${row['text'] ?? ''}'),
-                  const SizedBox(height: 4),
-                  Text(
-                    _shortTime(context, _messageTime(row)),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: CupertinoColors.secondaryLabel,
+            child: GestureDetector(
+              onLongPress: () async {
+                await Clipboard.setData(ClipboardData(text: text));
+                await HapticFeedback.selectionClick();
+              },
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.of(context).size.width * 0.78,
+                ),
+                decoration: BoxDecoration(
+                  color: CupertinoColors.systemGrey5,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(text),
+                    const SizedBox(height: 4),
+                    Text(
+                      _shortTime(context, _messageTime(row)),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: CupertinoColors.secondaryLabel,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );

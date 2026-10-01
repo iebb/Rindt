@@ -68,17 +68,50 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic>? toast;
   Map<String, String>? _freeCallSession;
   bool _restoringFreeCall = false;
+  Timer? _voiceReconnectTimer;
+  Future<bool>? _voiceConnectTask;
+  int _voiceGeneration = 0;
 
   bool get requiresManualRoaming =>
       !kIsWeb && !usesAutomaticDeviceVerification(defaultTargetPlatform);
 
   void _voiceChanged() {
     notifyListeners();
+    _scheduleVoiceReconnect();
     if (voice.callState == 'ended' &&
         _freeCallSession != null &&
         !_restoringFreeCall) {
       unawaited(_restoreAfterFreeCall());
     }
+  }
+
+  void _scheduleVoiceReconnect() {
+    final account = current;
+    if (account == null ||
+        account.loginExpired ||
+        account.sipPasswordEnc.isEmpty ||
+        voice.loggedIn ||
+        voice.status != 'failed' ||
+        voice.inCall ||
+        _freeCallSession != null ||
+        _restoringFreeCall) {
+      _voiceReconnectTimer?.cancel();
+      _voiceReconnectTimer = null;
+      return;
+    }
+    if (_voiceConnectTask != null || _voiceReconnectTimer != null) return;
+    _voiceReconnectTimer = Timer(const Duration(seconds: 30), () {
+      _voiceReconnectTimer = null;
+      unawaited(_connectVoiceSession());
+    });
+  }
+
+  Future<void> _disconnectVoice() async {
+    _voiceGeneration++;
+    _voiceReconnectTimer?.cancel();
+    _voiceReconnectTimer = null;
+    _voiceConnectTask = null;
+    await voice.logout();
   }
 
   Future<void> _storeCallRecord(Map<String, dynamic> record) async {
@@ -99,10 +132,11 @@ class AppState extends ChangeNotifier {
       api.token = current!.httpToken;
       records = await vault.loadMessages(_messageAccountKey(current!));
       callHistory = await vault.loadCalls(_messageAccountKey(current!));
-      await _importHistory();
       await _connectCachedVoice();
+      await _importHistory();
       await refreshStatus();
     } else {
+      await _disconnectVoice();
       await _syncSmsAccounts();
     }
     notifyListeners();
@@ -294,7 +328,7 @@ class AppState extends ChangeNotifier {
     );
     await vault.upsert(account);
     accounts = await vault.loadAll();
-    await voice.logout();
+    await _disconnectVoice();
     current = account;
     addingAccount = false;
     loginMobile = null;
@@ -330,7 +364,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> switchAccount(SavedAccount account) async {
-    await voice.logout();
+    await _disconnectVoice();
     await vault.setActive(account.mobile);
     current = account;
     api.token = account.httpToken;
@@ -354,7 +388,7 @@ class AppState extends ChangeNotifier {
     voipStatus = {};
     records = [];
     callHistory = [];
-    await voice.logout();
+    await _disconnectVoice();
     if (current != null) {
       records = await vault.loadMessages(_messageAccountKey(current!));
       callHistory = await vault.loadCalls(_messageAccountKey(current!));
@@ -630,7 +664,7 @@ class AppState extends ChangeNotifier {
     }
 
     _freeCallSession = {'username': username, 'deviceId': deviceId};
-    await voice.logout();
+    await _disconnectVoice();
     final connected = await voice.login(
       e164: username,
       csbToken: token,
@@ -662,7 +696,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       // Recovery is best-effort; restoring the saved account is more important.
     }
-    await voice.logout();
+    await _disconnectVoice();
     try {
       await _connectVoiceSession();
     } finally {
@@ -670,37 +704,85 @@ class AppState extends ChangeNotifier {
         voice.lastError = callError;
       }
       _restoringFreeCall = false;
+      _scheduleVoiceReconnect();
       notifyListeners();
     }
   }
 
-  Future<bool> _connectVoiceSession({bool force = false}) async {
+  Future<bool> _connectVoiceSession({bool force = false}) {
+    final running = _voiceConnectTask;
+    if (running != null) return running;
+    _voiceReconnectTimer?.cancel();
+    _voiceReconnectTimer = null;
+    late final Future<bool> task;
+    task = _performVoiceConnection(force, _voiceGeneration).whenComplete(() {
+      if (_voiceConnectTask == task) {
+        _voiceConnectTask = null;
+        _scheduleVoiceReconnect();
+      }
+    });
+    _voiceConnectTask = task;
+    return task;
+  }
+
+  Future<bool> _performVoiceConnection(bool force, int generation) async {
     final account = current;
-    if (account == null) return false;
-    if (force && voice.loggedIn) await voice.logout();
-    if (voice.loggedIn) return true;
+    if (account == null || account.loginExpired) return false;
+    if (voice.loggedIn && !force) return true;
     final e164 = account.e164;
-    var token = account.phoneLoginToken;
-    if (token.isEmpty) {
-      final result = await api.csbToken(e164);
-      token = '${result['token'] ?? ''}';
-      current = account.copyWith(phoneLoginToken: token);
+    final client = CloudClient(token: account.httpToken);
+    try {
+      await voice.startBackgroundSession();
+      if (generation != _voiceGeneration) return false;
+      // Each new Router login needs a current credential; a nonempty cached
+      // value can already have expired after a long background session.
+      final result = await client
+          .csbToken(e164)
+          .timeout(const Duration(seconds: 15));
+      if (generation != _voiceGeneration || current?.mobile != account.mobile) {
+        return false;
+      }
+      final token = '${result['token'] ?? ''}';
+      if (token.isEmpty) {
+        throw ApiException('empty_token', 'No Router credential returned.');
+      }
+      current = current!.copyWith(phoneLoginToken: token);
       await _saveCurrent();
+      if (generation != _voiceGeneration || current?.mobile != account.mobile) {
+        return false;
+      }
+      final password = decryptSipPassword(current!.sipPasswordEnc);
+      return await voice.login(
+        e164: e164,
+        csbToken: token,
+        sipPwd: password,
+        accountKey: _messageAccountKey(current!),
+      );
+    } catch (error) {
+      if (generation != _voiceGeneration || current?.mobile != account.mobile) {
+        return false;
+      }
+      if (error is ApiException && error.isAuthenticationFailure) {
+        await _setLoginExpired(account.mobile, true);
+      }
+      if (generation != _voiceGeneration) return false;
+      voice.loggedIn = false;
+      voice.status = 'failed';
+      voice.lastError = '$error';
+      voice.updateAccountStatus(
+        _messageAccountKey(account),
+        'failed',
+        detail: '$error',
+      );
+      return false;
+    } finally {
+      client.close();
     }
-    final password = decryptSipPassword(current!.sipPasswordEnc);
-    return voice.login(
-      e164: e164,
-      csbToken: token,
-      sipPwd: password,
-      accountKey: _messageAccountKey(current!),
-    );
   }
 
   Future<void> _connectCachedVoice() async {
     final account = current;
-    if (account == null ||
-        account.phoneLoginToken.isEmpty ||
-        account.sipPasswordEnc.isEmpty) {
+    if (account == null || account.sipPasswordEnc.isEmpty) {
       return;
     }
     await _connectVoiceSession();
@@ -838,6 +920,9 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _voiceGeneration++;
+    _voiceReconnectTimer?.cancel();
+    _voiceConnectTask = null;
     _messageSubscription.cancel();
     _voiceSubscription.cancel();
     _callRecordSubscription.cancel();

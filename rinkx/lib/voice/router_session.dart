@@ -37,6 +37,7 @@ class RouterSession {
   final Map<String, RouterAccountStatus> accountStatuses = {};
   String _activeAccountKey = '';
   String _historyAccountKey = '';
+  int _loginGeneration = 0;
   Map<String, dynamic>? _activeCallRecord;
   final _callRecords = StreamController<Map<String, dynamic>>.broadcast();
   final _messages = StreamController<Map<String, dynamic>>.broadcast();
@@ -161,20 +162,24 @@ class RouterSession {
     String? historyAccountKey,
     bool registerGateway = true,
   }) async {
+    final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
     _historyAccountKey = historyAccountKey ?? accountKey;
     status = 'connecting';
     lastError = null;
     updateAccountStatus(accountKey, 'connecting');
     try {
+      final rootDer = await _rootDer();
+      if (generation != _loginGeneration) return false;
       final result = await _native.invokeMapMethod<String, dynamic>('login', {
         'e164': e164,
         'password': csbToken,
         'sipPwd': sipPwd,
-        'rootDer': await _rootDer(),
+        'rootDer': rootDer,
         'accountKey': accountKey,
         'registerGateway': registerGateway,
       });
+      if (generation != _loginGeneration) return false;
       loggedIn = result?['loggedIn'] == true;
       status = '${result?['status'] ?? (loggedIn ? 'registered' : 'failed')}';
       updateAccountStatus(
@@ -184,12 +189,14 @@ class RouterSession {
       );
       return loggedIn;
     } on PlatformException catch (error) {
+      if (generation != _loginGeneration) return false;
       loggedIn = false;
       status = 'failed';
       lastError = error.message ?? error.code;
       updateAccountStatus(accountKey, 'failed', detail: lastError ?? '');
       return false;
     } catch (error) {
+      if (generation != _loginGeneration) return false;
       loggedIn = false;
       status = 'failed';
       lastError = '$error';
@@ -197,6 +204,9 @@ class RouterSession {
       return false;
     }
   }
+
+  Future<void> startBackgroundSession() =>
+      _native.invokeMethod<void>('startBackgroundSession');
 
   Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
     try {
@@ -331,6 +341,7 @@ class RouterSession {
   }
 
   Future<void> logout() async {
+    _loginGeneration++;
     final accountKey = _activeAccountKey;
     try {
       await _native.invokeMethod<void>('logout');
@@ -366,6 +377,7 @@ class RouterSession {
   }
 
   Future<void> dispose() async {
+    _loginGeneration++;
     _native.setMethodCallHandler(null);
     await _messages.close();
     await _callRecords.close();
