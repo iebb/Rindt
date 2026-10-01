@@ -65,8 +65,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     let bridge = FlutterMethodChannel(name: "rinkx/voice", binaryMessenger: messenger)
     channel = bridge
     bridge.setMethodCallHandler { [weak self] call, result in self?.handle(call, result: result) }
-    // Flutter may attach before RouterSession installs its handler. initialize/
-    // getBackend replays queued events once Dart is listening.
+    // Flutter may attach before RouterSession installs its handler. initialize
+    // replays queued events once Dart has loaded its local accounts.
   }
   private func replay() {
     let events = pendingEvents; pendingEvents.removeAll()
@@ -275,7 +275,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       return
     }
     if current == nil && state == "ringing" && incoming {
-      let call = VoiceCall(account: account, number: event["peer"] as? String ?? "", incoming: true, uuid: (event["call_uuid"] as? String).flatMap(UUID.init(uuidString:)))
+      let call = VoiceCall(account: account, number: Self.peerNumber(event["peer"] as? String ?? ""), incoming: true, uuid: (event["call_uuid"] as? String).flatMap(UUID.init(uuidString:)))
       call.id = id; current = call; reportIncoming(call, completion: {})
     }
     guard let call = current, call.account == account else { return }
@@ -425,7 +425,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     if let call = current, call.uuid == uuid {
       reportIncoming(call) { completion() }; backend.connect(); return
     }
-    let call = VoiceCall(account: value["account"] as? String ?? "", number: value["peer"] as? String ?? "", incoming: true, uuid: uuid)
+    let call = VoiceCall(account: value["account"] as? String ?? "", number: Self.peerNumber(value["peer"] as? String ?? ""), incoming: true, uuid: uuid)
     call.id = id
     if current != nil {
       reportIncoming(call) { [weak self] in self?.provider?.reportCall(with: uuid, endedAt: Date(), reason: .unanswered); completion() }
