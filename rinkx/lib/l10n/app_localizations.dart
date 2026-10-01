@@ -475,6 +475,15 @@ abstract class L10n {
   /// **'Call ended'**
   String get callEnded;
 
+  /// Incoming call.
+  String get callIncoming;
+
+  /// Answer an incoming call.
+  String get answerCall;
+
+  /// Decline an incoming call.
+  String get declineCall;
+
   /// No description provided for @mute.
   ///
   /// In en, this message translates to:
@@ -498,6 +507,39 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Speaker'**
   String get speaker;
+
+  /// Earpiece.
+  String get earpiece;
+
+  /// Audio output.
+  String get audioOutput;
+
+  /// Keypad.
+  String get keypad;
+
+  /// End call.
+  String get hangUp;
+
+  /// Call history.
+  String get callHistory;
+
+  /// Incoming.
+  String get incomingCallType;
+
+  /// Outgoing.
+  String get outgoingCallType;
+
+  /// Duration.
+  String get callDuration;
+
+  /// Not connected.
+  String get callNotConnected;
+
+  /// Not recorded.
+  String get durationNotRecorded;
+
+  /// Tap a record to fill the dial pad.
+  String get callHistoryHint;
 
   /// No description provided for @recentCalls.
   ///

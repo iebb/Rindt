@@ -208,6 +208,15 @@ class L10nEn extends L10n {
   String get callEnded => 'Call ended';
 
   @override
+  String get callIncoming => 'Incoming call';
+
+  @override
+  String get answerCall => 'Answer';
+
+  @override
+  String get declineCall => 'Decline';
+
+  @override
   String get mute => 'Mute';
 
   @override
@@ -218,6 +227,39 @@ class L10nEn extends L10n {
 
   @override
   String get speaker => 'Speaker';
+
+  @override
+  String get earpiece => 'Earpiece';
+
+  @override
+  String get audioOutput => 'Audio output';
+
+  @override
+  String get keypad => 'Keypad';
+
+  @override
+  String get hangUp => 'End call';
+
+  @override
+  String get callHistory => 'Call history';
+
+  @override
+  String get incomingCallType => 'Incoming';
+
+  @override
+  String get outgoingCallType => 'Outgoing';
+
+  @override
+  String get callDuration => 'Duration';
+
+  @override
+  String get callNotConnected => 'Not connected';
+
+  @override
+  String get durationNotRecorded => 'Not recorded';
+
+  @override
+  String get callHistoryHint => 'Tap a record to fill the dial pad';
 
   @override
   String get recentCalls => 'Recent';

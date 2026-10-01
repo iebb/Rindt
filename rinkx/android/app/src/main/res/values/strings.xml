@@ -1,0 +1,7 @@
+<resources>
+    <string name="incoming_calls">Incoming calls</string>
+    <string name="incoming_call">Incoming call</string>
+    <string name="answer_call">Answer</string>
+    <string name="decline_call">Decline</string>
+    <string name="call_in_progress">Call in progress</string>
+</resources>
