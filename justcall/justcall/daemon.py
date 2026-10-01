@@ -9,7 +9,8 @@ import pathlib
 import sqlite3
 from typing import Any
 
-from .config import Config, load_config, validate_runtime
+from .config import Config, load_config, telegram_enabled, validate_runtime
+from .mobile import MobileBackend
 from .notifications import NotificationManager
 from .telegram import TelegramSink
 from .web import WebAdmin
@@ -24,7 +25,8 @@ async def serve(config_path: pathlib.Path) -> None:
     while True:
         config = load_config(config_path)
         reload_requested = asyncio.Event()
-        admin = WebAdmin(config, reload_requested.set) if config.web.enabled else None
+        mobile = MobileBackend(config) if getattr(getattr(config, "mobile", None), "enabled", False) else None
+        admin = WebAdmin(config, reload_requested.set, mobile) if config.web.enabled else None
         bridge: asyncio.Task[None] | None = None
         reloader: asyncio.Task[bool] | None = None
         try:
@@ -39,7 +41,7 @@ async def serve(config_path: pathlib.Path) -> None:
                 await reload_requested.wait()
                 log.info("configuration saved; retrying call bridge")
                 continue
-            bridge = asyncio.create_task(run(config), name="call-bridge")
+            bridge = asyncio.create_task(run(config, mobile) if mobile else run(config), name="call-bridge")
             if admin is None:
                 await bridge
                 return
@@ -66,6 +68,8 @@ async def serve(config_path: pathlib.Path) -> None:
                 bridge.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await bridge
+            if mobile is not None:
+                await mobile.close()
             if admin is not None:
                 await admin.close()
 
@@ -146,16 +150,36 @@ class DeliveryStore:
         self.connection.close()
 
 
-async def run(config: Config) -> None:
+class _NoTelegramSink:
+    """Keep the same dispatch path when Jochen is used only by iOS."""
+
+    def attach_monitor(self, _writer) -> None:
+        pass
+
+    async def start(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+    async def sms(self, _event) -> None:
+        pass
+
+    incoming_call = call_audio = status = balance = sms
+
+
+async def run(config: Config, mobile: MobileBackend | None = None) -> None:
     validate_runtime(config)
     deliveries = DeliveryStore(config.session.parent / "events.sqlite3")
-    sink = TelegramSink(config, deliveries)
+    sink = TelegramSink(config, deliveries) if telegram_enabled(config) else _NoTelegramSink()
     notifications = NotificationManager(config.bark, config.notifications)
     process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[None] | None = None
     try:
         await sink.start()
         await notifications.start()
+        if mobile is not None:
+            await mobile.start()
         await _replay_pending(
             config.session.parent / "monitor-events.jsonl",
             sink,
@@ -188,17 +212,24 @@ async def run(config: Config) -> None:
         )
         assert process.stdin is not None
         sink.attach_monitor(process.stdin)
+        if mobile is not None:
+            mobile.attach_monitor(process.stdin)
+            # A complete JSON line from either producer must stay contiguous.
+            if isinstance(sink, TelegramSink):
+                sink._monitor_lock = mobile.writer_lock
         stderr_task = asyncio.create_task(_log_stderr(process), name="monitor-stderr")
         assert process.stdout is not None
         async for line in process.stdout:
             try:
                 event = json.loads(line)
-                await _dispatch(event, sink, deliveries, notifications)
+                await _dispatch(event, sink, deliveries, notifications, mobile)
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
         raise RuntimeError(f"Jochen monitor exited with status {return_code}")
     finally:
+        if mobile is not None:
+            mobile.writer = None
         if process is not None and process.returncode is None:
             process.terminate()
             try:
@@ -226,6 +257,7 @@ async def _dispatch(
     sink: TelegramSink,
     deliveries: DeliveryStore,
     notifications: NotificationManager | None = None,
+    mobile: MobileBackend | None = None,
 ) -> None:
     event_type = event.get("type")
     if event_type == "sms":
@@ -234,19 +266,30 @@ async def _dispatch(
             return
         if notifications is not None:
             notifications.enqueue(event)
-        await sink.sms(event)
         if event_id:
             deliveries.add_message(event)
+        if mobile is not None:
+            await mobile.handle_event(event)
+        await sink.sms(event)
+        if event_id:
             deliveries.add(event_id)
     elif event_type == "call":
         if notifications is not None:
             notifications.enqueue(event)
-        await sink.incoming_call(event)
+        handled = await mobile.handle_event(event) if mobile is not None else False
+        if not handled:
+            await sink.incoming_call(event)
     elif event_type == "call_audio":
-        await sink.call_audio(event)
+        handled = await mobile.handle_event(event) if mobile is not None else False
+        if not handled:
+            await sink.call_audio(event)
     elif event_type in {"ready", "status"}:
+        if mobile is not None:
+            await mobile.handle_event(event)
         await sink.status(event)
     elif event_type == "balance":
+        if mobile is not None:
+            await mobile.handle_event(event)
         await sink.balance(event)
 
 
@@ -262,7 +305,9 @@ async def _replay_pending(
         for line in source:
             try:
                 event = json.loads(line)
-                if event.get("type") in {"sms", "call"}:
+                # Calls belong to the monitor session that emitted them; replaying
+                # a stale invitation would ring a phone with nothing to answer.
+                if event.get("type") == "sms":
                     await _dispatch(event, sink, deliveries, notifications)
             except Exception:
                 log.exception("failed to replay buffered monitor event")

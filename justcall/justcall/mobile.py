@@ -1,0 +1,457 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import hmac
+import json
+import logging
+import os
+import pathlib
+import re
+import sqlite3
+import tempfile
+import time
+import uuid
+from typing import Any
+
+from aiohttp import WSMsgType, web
+
+from .apns import APNsError, APNsProvider
+from .config import Config
+
+log = logging.getLogger(__name__)
+TERMINAL_STATES = {"ended", "dial_rejected", "prepare_dial", "prepare_answer", "media_connect", "media_closed"}
+
+
+def _account_number(account: dict[str, Any]) -> str:
+    explicit = str(account.get("e164") or account.get("user_id") or "").strip()
+    if explicit:
+        return "+" + explicit.lstrip("+")
+    return "+" + str(account.get("country_code", "")).strip().lstrip("+") + str(account.get("mobile", "")).strip()
+
+
+def _atomic_json(path: pathlib.Path, value: object) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = ""
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as target:
+            name = target.name
+            os.chmod(name, 0o600)
+            json.dump(value, target, ensure_ascii=False)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(name, path)
+    finally:
+        if name:
+            pathlib.Path(name).unlink(missing_ok=True)
+
+
+class MobileBackend:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.provider = APNsProvider(config.apns)
+        self.devices: dict[str, dict[str, Any]] = {}
+        try:
+            self.devices = json.loads(config.mobile.devices.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            log.warning("Could not load iOS device registrations")
+        if not isinstance(self.devices, dict):
+            self.devices = {}
+        self.accounts: dict[str, dict[str, Any]] = {}
+        try:
+            document = json.loads(config.accounts.read_text(encoding="utf-8"))
+            accounts = document if isinstance(document, list) else document.get("accounts", [])
+            # Mirror the monitor's loader, which skips entries without mobile.
+            for index, account in enumerate(account for account in accounts if isinstance(account, dict) and str(account.get("mobile") or "").strip()):
+                number = _account_number(account)
+                self.accounts[number] = {"account": number, "account_index": index, "state": "offline"}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # The web UI remains available while an installation is configured.
+        self.calls: dict[tuple[int, str], dict[str, Any]] = {}
+        self.owners: dict[tuple[int, str], str] = {}
+        self.outgoing: dict[tuple[int, str], str] = {}
+        self.mobile_calls: set[tuple[int, str]] = set()
+        self.connections: dict[str, tuple[web.WebSocketResponse, asyncio.Queue]] = {}
+        self.disconnects: dict[str, asyncio.Task] = {}
+        self.push_tasks: set[asyncio.Task] = set()
+        self.writer: asyncio.StreamWriter | None = None
+        self.writer_lock = asyncio.Lock()
+
+    def add_routes(self, app: web.Application) -> None:
+        if self.config.mobile.enabled:
+            app.middlewares.append(self._api_errors)
+            app.add_routes([
+                web.post("/api/mobile/register", self.register),
+                web.delete("/api/mobile/register", self.unregister),
+                web.get("/api/mobile/accounts", self.account_list),
+                web.get("/api/mobile/messages", self.messages),
+                web.get("/api/mobile/ws", self.websocket),
+            ])
+
+    @web.middleware
+    async def _api_errors(self, request: web.Request, handler):
+        try:
+            return await handler(request)
+        except web.HTTPException as error:
+            if request.path.startswith("/api/mobile/"):
+                return web.json_response({"error": error.text}, status=error.status)
+            raise
+
+    async def start(self) -> None:
+        self.provider.start()
+
+    def attach_monitor(self, writer: asyncio.StreamWriter) -> None:
+        self.writer = writer
+
+    def _authorize(self, request: web.Request) -> None:
+        supplied = request.headers.get("Authorization", "")
+        expected = "Bearer " + self.config.mobile.api_token
+        if not self.config.mobile.enabled or not self.config.mobile.api_token or not hmac.compare_digest(supplied.encode(), expected.encode()):
+            raise web.HTTPUnauthorized(text="A valid mobile pairing token is required")
+
+    def _device(self, request: web.Request) -> tuple[str, dict[str, Any]]:
+        self._authorize(request)
+        device_id = request.query.get("device_id", "")
+        device = self.devices.get(device_id)
+        if not device:
+            raise web.HTTPForbidden(text="Register this device first")
+        return device_id, device
+
+    def _visible_accounts(self, device: dict[str, Any]) -> list[dict[str, Any]]:
+        return [dict(value) for key, value in self.accounts.items() if key in device["accounts"]]
+
+    async def register(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        try:
+            value = await request.json()
+            device_id = str(value.get("device_id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id):
+                raise ValueError("device_id is invalid")
+            environment = value.get("environment", "")
+            if environment not in {"sandbox", "production"}:
+                raise ValueError("environment must be sandbox or production")
+            accounts = value.get("accounts", [])
+            if not isinstance(accounts, list) or any(not isinstance(account, str) or account not in self.accounts for account in accounts):
+                raise ValueError("accounts must name imported Jochen accounts in E.164 format")
+            tokens = {}
+            for field in ("apns_token", "voip_token"):
+                token = str(value.get(field) or "").lower()
+                if token and not re.fullmatch(r"[0-9a-f]{32,256}", token):
+                    raise ValueError(f"{field} is invalid")
+                tokens[field] = token
+            previous = self.devices.get(device_id)
+            if previous and set(previous["accounts"]) != set(accounts) and any(owner == device_id for owner in self.owners.values()):
+                raise ValueError("Finish the current call before changing accounts")
+            self.devices[device_id] = {
+                "accounts": list(dict.fromkeys(accounts)), "environment": environment,
+                "name": str(value.get("name") or "iPhone")[:80], "last_seen": int(time.time()), **tokens,
+            }
+            self._save_devices()
+        except (ValueError, TypeError, AttributeError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        return web.json_response({"ok": True, "accounts": self._visible_accounts(self.devices[device_id])})
+
+    async def unregister(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        try:
+            value = await request.json()
+            device_id = str(value.get("device_id") or "")
+        except (ValueError, AttributeError) as error:
+            raise web.HTTPBadRequest(text="Invalid registration") from error
+        await self._release_device_calls(device_id)
+        self.devices.pop(device_id, None)
+        self._save_devices()
+        connection = self.connections.get(device_id)
+        if connection:
+            await connection[0].close(code=1000, message=b"unregistered")
+        return web.json_response({"ok": True})
+
+    async def account_list(self, request: web.Request) -> web.Response:
+        _, device = self._device(request)
+        return web.json_response({"accounts": self._visible_accounts(device)})
+
+    async def messages(self, request: web.Request) -> web.Response:
+        _, device = self._device(request)
+        account = request.query.get("account", "")
+        if account not in device["accounts"]:
+            raise web.HTTPForbidden(text="Account is not registered for this device")
+        try:
+            limit = max(1, min(200, int(request.query.get("limit", "100"))))
+        except ValueError as error:
+            raise web.HTTPBadRequest(text="limit must be a number") from error
+        path = self.config.session.parent / "events.sqlite3"
+        rows: list[dict] = []
+        if path.is_file():
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
+                connection.row_factory = sqlite3.Row
+                try:
+                    rows = [dict(row) for row in connection.execute(
+                        "SELECT event_id, account_index, account, sender, text, received_at FROM messages WHERE account = ? ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                        (account, limit),
+                    )]
+                except sqlite3.OperationalError:
+                    pass
+        return web.json_response({"messages": rows})
+
+    async def websocket(self, request: web.Request) -> web.WebSocketResponse:
+        device_id, device = self._device(request)
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024)
+        await ws.prepare(request)
+        previous = self.connections.get(device_id)
+        queue: asyncio.Queue = asyncio.Queue(maxsize=128)
+        self.connections[device_id] = (ws, queue)
+        if previous:
+            await previous[0].close(code=1000, message=b"replaced")
+        timeout = self.disconnects.pop(device_id, None)
+        if timeout:
+            timeout.cancel()
+        device["last_seen"] = int(time.time())
+        self._save_devices()
+        await ws.send_json({
+            "type": "snapshot", "accounts": self._visible_accounts(device),
+            "calls": [self._for_device(event, device_id) for key, event in self.calls.items() if key in self.mobile_calls and self.config.notifications.call_ios and event.get("account") in device["accounts"]],
+        })
+        sender = asyncio.create_task(self._send_events(ws, queue))
+        try:
+            async for message in ws:
+                if message.type != WSMsgType.TEXT:
+                    continue
+                command = None
+                try:
+                    command = json.loads(message.data)
+                    await self.command(device_id, command)
+                    if command.get("type") != "call_audio":
+                        await ws.send_json({"type": "command_result", "command": command.get("type"), "request_id": command.get("request_id", ""), "ok": True})
+                except (ValueError, TypeError, AttributeError, RuntimeError) as error:
+                    await ws.send_json({"type": "error", "request_id": command.get("request_id", "") if isinstance(command, dict) else "", "error": str(error)})
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+            if self.connections.get(device_id, (None,))[0] is ws:
+                self.connections.pop(device_id, None)
+                self.disconnects[device_id] = asyncio.create_task(self._disconnect_timeout(device_id))
+        return ws
+
+    async def _send_events(self, ws: web.WebSocketResponse, queue: asyncio.Queue) -> None:
+        try:
+            while True:
+                await ws.send_json(await queue.get())
+        except (ConnectionError, RuntimeError):
+            await ws.close()
+
+    async def _disconnect_timeout(self, device_id: str) -> None:
+        await asyncio.sleep(15)
+        await self._release_device_calls(device_id)
+        self.disconnects.pop(device_id, None)
+
+    async def _release_device_calls(self, device_id: str) -> None:
+        for (index, call_id), owner in list(self.owners.items()):
+            if owner == device_id:
+                with contextlib.suppress(RuntimeError, ConnectionError):
+                    await self._write({"type": "hangup_call", "account_index": index, "call_id": call_id})
+        for (index, request_id), owner in list(self.outgoing.items()):
+            if owner == device_id:
+                with contextlib.suppress(RuntimeError, ConnectionError):
+                    await self._write({"type": "hangup_call", "account_index": index, "request_id": request_id})
+
+    async def command(self, device_id: str, value: dict) -> None:
+        if not self.config.notifications.call_ios:
+            raise ValueError("Select iOS Rindt as the call destination in Jochen first")
+        device = self.devices.get(device_id)
+        if not device:
+            raise ValueError("Device is no longer registered")
+        account = value.get("account")
+        if not isinstance(account, str) or account not in device["accounts"] or account not in self.accounts:
+            raise ValueError("Account is not registered for this device")
+        index = self.accounts[account]["account_index"]
+        kind = value.get("type")
+        if kind not in {"dial_call", "answer_call", "hangup_call", "call_audio", "call_dtmf"}:
+            raise ValueError("Unsupported mobile command")
+        request_id = str(value.get("request_id") or "")[:128]
+        command: dict[str, Any] = {"type": kind, "account_index": index, "request_id": request_id}
+        if kind == "dial_call":
+            number = str(value.get("number") or "")
+            if not re.fullmatch(r"\+[1-9][0-9]{5,14}", number) or not request_id:
+                raise ValueError("An E.164 phone number and request_id are required")
+            if any(key[0] == index for key in self.calls) or any(key[0] == index for key in self.outgoing):
+                raise ValueError("This account already has a call")
+            command.update(number=number, mode="bridge")
+            self.outgoing[(index, request_id)] = device_id
+            try:
+                await self._write(command)
+            except Exception:
+                self.outgoing.pop((index, request_id), None)
+                raise
+            return
+        call_id = str(value.get("call_id") or "")
+        key = (index, call_id)
+        call = self.calls.get(key)
+        if call is None:
+            # An outgoing call can be cancelled before the provider assigns its ID.
+            if kind == "hangup_call" and self.outgoing.get((index, request_id)) == device_id:
+                await self._write(command)
+                return
+            raise ValueError("Call is no longer available")
+        command["call_id"] = call_id
+        owner = self.owners.get(key)
+        if owner is not None and owner != device_id:
+            raise ValueError("Call is controlled by another device")
+        if kind == "answer_call":
+            if key not in self.mobile_calls or call.get("state") != "ringing":
+                raise ValueError("Call is no longer ringing")
+            command["mode"] = "bridge"
+            # Claim before awaiting a write so simultaneous devices cannot both answer.
+            self.owners[key] = device_id
+            try:
+                await self._write(command)
+            except Exception:
+                self.owners.pop(key, None)
+                raise
+            return
+        if kind == "hangup_call" and owner is None and key not in self.mobile_calls:
+            raise ValueError("Call is controlled by another service")
+        if kind in {"call_audio", "call_dtmf"} and owner != device_id:
+            raise ValueError("Answer this call before sending audio")
+        if kind == "call_audio":
+            audio = str(value.get("audio") or "")
+            try:
+                pcm = base64.b64decode(audio, validate=True)
+            except ValueError as error:
+                raise ValueError("Invalid PCM frame") from error
+            if not pcm or len(pcm) > 8000 or len(pcm) % 2:
+                raise ValueError("PCM must be 8 kHz mono signed 16-bit little-endian, at most 500 ms")
+            command["audio"] = audio
+        if kind == "call_dtmf":
+            digit = str(value.get("digit") or "").upper()
+            if len(digit) != 1 or digit not in "0123456789*#ABCD":
+                raise ValueError("Invalid DTMF digit")
+            command["digit"] = digit
+        await self._write(command)
+
+    async def _write(self, command: dict) -> None:
+        if self.writer is None or self.writer.is_closing():
+            raise RuntimeError("The Jochen call bridge is offline")
+        async with self.writer_lock:
+            self.writer.write(json.dumps(command, separators=(",", ":")).encode() + b"\n")
+            await self.writer.drain()
+
+    def _for_device(self, event: dict, device_id: str) -> dict:
+        key = (int(event.get("account_index", -1)), str(event.get("call_id") or ""))
+        owner = self.owners.get(key)
+        if owner and owner != device_id and event.get("type") == "call" and event.get("state") in {"answering", "connected"}:
+            return {**event, "state": "ended", "reason": "answered_elsewhere"}
+        return event
+
+    def _enqueue(self, device_id: str, event: dict) -> None:
+        connection = self.connections.get(device_id)
+        if not connection:
+            return
+        ws, queue = connection
+        if queue.full():
+            if event.get("type") == "call_audio":
+                return
+            # Disconnect a stalled client so it reconnects and gets a fresh snapshot.
+            asyncio.create_task(ws.close(code=1013, message=b"client too slow"))
+            return
+        queue.put_nowait(self._for_device(event, device_id))
+
+    async def handle_event(self, source: dict) -> bool:
+        """Publish monitor events, returning whether the call belongs to mobile."""
+        event = dict(source)
+        kind = event.get("type")
+        account = str(event.get("account") or "")
+        index = int(event.get("account_index", -1))
+        key = (index, str(event.get("call_id") or ""))
+        if kind in {"ready", "status", "balance"} and account in self.accounts:
+            self.accounts[account].update({k: v for k, v in event.items() if k in {"remaining_minutes", "total_minutes", "error"}})
+            if kind in {"ready", "status"}:
+                self.accounts[account]["state"] = "offline" if event.get("error") else "online"
+        subscribers = [(device_id, device) for device_id, device in self.devices.items() if account in device.get("accounts", [])]
+        fresh_call = False
+        if kind == "call":
+            event["call_uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"jochen:{account}:{key[1]}"))
+            previous = self.calls.get(key)
+            if previous and not event.get("peer"):
+                event["peer"] = previous.get("peer", "")
+            fresh_call = previous is None and event.get("state") == "ringing" and event.get("direction") != "outgoing"
+            if fresh_call and self.config.notifications.call_ios:
+                self.mobile_calls.add(key)
+            outgoing_key = (index, str(event.get("request_id") or ""))
+            if outgoing_key in self.outgoing:
+                self.owners[key] = self.outgoing[outgoing_key]
+                self.mobile_calls.add(key)
+                # The monitor first emits preparing with call_id=0, then assigns
+                # the provider ID. Do not retain the provisional call forever.
+                if key[1] not in {"", "0"}:
+                    for old_key, old_event in list(self.calls.items()):
+                        if old_key[0] == index and old_key != key and old_event.get("request_id") == event.get("request_id"):
+                            self.calls.pop(old_key, None)
+                            self.owners.pop(old_key, None)
+                            self.mobile_calls.discard(old_key)
+            self.calls[key] = event
+        mobile_call = key in self.mobile_calls
+        for device_id, device in subscribers:
+            if kind == "call_audio" and self.owners.get(key) != device_id:
+                continue
+            if kind in {"call", "call_audio"} and not mobile_call:
+                continue
+            self._enqueue(device_id, event)
+            if kind == "sms" and device.get("apns_token"):
+                payload = {"aps": {"alert": {"title": str(event.get("sender") or "新短信"), "body": str(event.get("text") or "")[:350]}, "sound": "default"}, "type": "sms", "event_id": str(event.get("event_id") or ""), "account": account, "sender": str(event.get("sender") or ""), "text": str(event.get("text") or "")[:350]}
+                self._push(device_id, device, payload, voip=False)
+            elif fresh_call and mobile_call and device.get("voip_token"):
+                payload = {key: event[key] for key in ("call_uuid", "call_id", "account", "account_index", "peer") if key in event}
+                payload.update(aps={}, type="call", state="ringing")
+                self._push(device_id, device, payload, voip=True)
+        if kind == "call" and event.get("state") in TERMINAL_STATES:
+            self.calls.pop(key, None)
+            self.owners.pop(key, None)
+            self.mobile_calls.discard(key)
+            self.outgoing.pop((index, str(event.get("request_id") or "")), None)
+        return mobile_call or (self.config.notifications.call_ios and kind in {"call", "call_audio"})
+
+    def _push(self, device_id: str, device: dict, payload: dict, *, voip: bool) -> None:
+        if not self.config.apns.enabled:
+            return
+        task = asyncio.create_task(self._send_push(device_id, dict(device), payload, voip=voip))
+        self.push_tasks.add(task)
+        task.add_done_callback(self.push_tasks.discard)
+
+    async def _send_push(self, device_id: str, device: dict, payload: dict, *, voip: bool) -> None:
+        field = "voip_token" if voip else "apns_token"
+        try:
+            await self.provider.send(device[field], device["environment"], payload, voip=voip)
+        except APNsError as error:
+            log.warning("%s", error)
+            if error.reason in {"Unregistered", "BadDeviceToken"}:
+                current = self.devices.get(device_id)
+                if current and current.get(field) == device[field] and current.get("environment") == device["environment"]:
+                    current[field] = ""
+                    self._save_devices()
+        except Exception as error:
+            log.warning("APNs delivery failed: %s", type(error).__name__)
+
+    def _save_devices(self) -> None:
+        _atomic_json(self.config.mobile.devices, self.devices)
+
+    def status(self) -> dict:
+        return {"enabled": self.config.mobile.enabled, "connected_devices": len(self.connections), "devices": [
+            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": device.get("accounts", []), "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token"))}
+            for device_id, device in self.devices.items()
+        ]}
+
+    async def close(self) -> None:
+        self.writer = None
+        for ws, _ in list(self.connections.values()):
+            await ws.close(code=1001, message=b"server restarting")
+        self.connections.clear()
+        tasks = [*self.disconnects.values(), *self.push_tasks]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.disconnects.clear()
+        await self.provider.close()
