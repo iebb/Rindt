@@ -36,12 +36,12 @@ from .config import (
     validate_runtime,
 )
 from .notifications import send_bark
+from .web_sessions import AdminSessions, SESSION_SECONDS
 
 
 log = logging.getLogger(__name__)
 
 COOKIE_NAME = "justcall_admin"
-SESSION_SECONDS = 12 * 60 * 60
 MAX_ACCOUNT_IMPORT_BYTES = 512 * 1024
 
 
@@ -138,7 +138,7 @@ class WebAdmin:
     ) -> None:
         self.config = config
         self.on_saved = on_saved
-        self.sessions: dict[str, tuple[float, str]] = {}
+        self.sessions = AdminSessions(config.path.parent / ".local" / "web-sessions.sqlite3")
         self.telegram_logins: dict[str, TelegramLogin] = {}
         self.runner: web.AppRunner | None = None
 
@@ -193,9 +193,23 @@ class WebAdmin:
             response = await handler(request)
         except web.HTTPException as error:
             _set_security_headers(error)
+            self._refresh_cookie(request, error)
             raise
         _set_security_headers(response)
+        self._refresh_cookie(request, response)
         return response
+
+    def _refresh_cookie(self, request: web.Request, response: web.StreamResponse) -> None:
+        token = request.get("admin_session_token")
+        if token and COOKIE_NAME not in response.cookies:
+            self._set_session_cookie(request, response, token)
+
+    @staticmethod
+    def _set_session_cookie(request: web.Request, response: web.StreamResponse, token: str) -> None:
+        response.set_cookie(
+            COOKIE_NAME, token, max_age=SESSION_SECONDS, httponly=True,
+            samesite="Strict", secure=request.secure,
+        )
 
     async def health(self, _request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
@@ -215,19 +229,9 @@ class WebAdmin:
             return self._page(
                 "登录", self._login_form("密码不正确。"), status=401
             )
-        token = secrets.token_urlsafe(32)
-        csrf = secrets.token_urlsafe(24)
-        self._prune_sessions()
-        self.sessions[token] = (time.monotonic() + SESSION_SECONDS, csrf)
+        token, _ = self.sessions.create(self.config.web.password)
         response = web.Response(status=303, headers={"Location": "/"})
-        response.set_cookie(
-            COOKIE_NAME,
-            token,
-            max_age=SESSION_SECONDS,
-            httponly=True,
-            samesite="Strict",
-            secure=request.secure,
-        )
+        self._set_session_cookie(request, response, token)
         return response
 
     async def index(self, request: web.Request) -> web.Response:
@@ -537,6 +541,10 @@ class WebAdmin:
                 self._configuration_form(session[1], _localized_error(error)),
                 status=400,
             )
+        if candidate.web.password != self.config.web.password:
+            self.sessions.change_password(
+                request.cookies.get(COOKIE_NAME, ""), session[1], candidate.web.password
+            )
         self.config = candidate
         self._schedule_reload()
         return self._saved_page("设置已保存", "通话桥接正在重新载入。", "/")
@@ -569,7 +577,7 @@ class WebAdmin:
             form = await request.post()
             self._check_csrf(form, session[1])
             token = request.cookies.get(COOKIE_NAME, "")
-            self.sessions.pop(token, None)
+            self.sessions.forget(token)
         response = web.Response(status=303, headers={"Location": "/login"})
         response.del_cookie(COOKIE_NAME)
         return response
@@ -598,21 +606,10 @@ class WebAdmin:
 
     def _session(self, request: web.Request) -> tuple[float, str] | None:
         token = request.cookies.get(COOKIE_NAME, "")
-        session = self.sessions.get(token)
-        if session is None:
-            return None
-        if session[0] <= time.monotonic():
-            self.sessions.pop(token, None)
-            return None
-        refreshed = (time.monotonic() + SESSION_SECONDS, session[1])
-        self.sessions[token] = refreshed
-        return refreshed
-
-    def _prune_sessions(self) -> None:
-        now = time.monotonic()
-        self.sessions = {
-            token: session for token, session in self.sessions.items() if session[0] > now
-        }
+        session = self.sessions.get(token, self.config.web.password)
+        if session is not None:
+            request["admin_session_token"] = token
+        return session
 
     def _messages(self, account: str, query: str) -> list[dict]:
         database = self.config.session.parent / "events.sqlite3"
