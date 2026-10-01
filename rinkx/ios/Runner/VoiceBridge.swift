@@ -329,7 +329,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded) }
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
-    audio.stop(deactivate: !call.systemReported); current = nil
+    audio.stop(deactivate: !call.systemReported); audio.setMuted(false); current = nil
   }
   private static func peerNumber(_ value: String) -> String {
     var number = value
