@@ -535,6 +535,9 @@ abstract class L10n {
   /// Not connected.
   String get callNotConnected;
 
+  /// An incoming call that was not answered.
+  String get missedCallType;
+
   /// Not recorded.
   String get durationNotRecorded;
 

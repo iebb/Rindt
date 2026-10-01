@@ -17,6 +17,7 @@ import com.justalk.cloud.avatar.ZpandTimer
 import com.justalk.cloud.lemon.MtcCall
 import com.justalk.cloud.lemon.MtcCallConstants
 import com.justalk.cloud.lemon.MtcCallDbJNI
+import com.justalk.cloud.lemon.MtcCallExt
 import com.justalk.cloud.lemon.MtcCliCfgJNI
 import com.justalk.cloud.lemon.MtcCliDbJNI
 import com.justalk.cloud.lemon.MtcCliJNI
@@ -57,6 +58,7 @@ class JustalkBridge(
     private var registerGateway = true
     private var activeAccountKey = ""
     private var activeCallId: Int? = null
+    private var serverCallId = ""
     private var peerNumber = ""
     private val incomingCalls = IncomingCallNotifier(appContext)
     private var callState = "idle"
@@ -98,10 +100,15 @@ class JustalkBridge(
             "startBackgroundSession" -> {
                 try {
                     InboxSyncService.ensureStarted(appContext)
+                    InboxSyncService.updateConnectionState("connecting")
                     result.success(null)
                 } catch (error: RuntimeException) {
                     result.error("background_start", error.message, null)
                 }
+            }
+            "backgroundStatus" -> {
+                InboxSyncService.updateConnectionState(call.argument<String>("state").orEmpty())
+                result.success(null)
             }
             "login" -> startLogin(call, result)
             "logout" -> main.post { logout(result) }
@@ -289,11 +296,13 @@ class JustalkBridge(
                 Log.i(TAG, "Incoming call and SMS registration renewed")
                 emitAccountStatus("online")
                 finishSuccess(true)
+                queryMissedCalls()
             }
             "MtcSmgwUpdateStatusFailNotification" -> {
                 registrationFailed("sip_register", info ?: "SipGateway registration failed")
             }
             "MtcSmgwMessageRecvNotification" -> emitSms(info)
+            MtcCallConstants.MtcCallMissedNotification -> emitMissedCall(info)
             MtcCallConstants.MtcCallIncomingNotification -> {
                 emitCall("incoming", info)
             }
@@ -304,6 +313,39 @@ class JustalkBridge(
             MtcCallConstants.MtcCallDidTermNotification,
             MtcCallConstants.MtcCallTermedNotification -> finishCall(info)
         }
+    }
+
+    fun queryMissedCalls() {
+        if (!initialized || !routerReady || !registerGateway) return
+        val code = MtcCallExt.Mtc_CallQueryMissed()
+        if (code != 0) Log.w(TAG, "Missed call query failed to start: $code")
+    }
+
+    private fun emitMissedCall(info: String?) {
+        val payload = JSONObject(info ?: return)
+        val id = payload.optString(MtcCallConstants.MtcCallServerIdKey)
+        if (id.isNotEmpty() && id == serverCallId && activeCallId != null) return
+        val uri = payload.optString(MtcCallConstants.MtcCallPeerUriKey)
+        val number = payload.optString(MtcCallConstants.MtcCallPeerNameKey)
+            .ifEmpty { MtcUser.Mtc_UserGetId(uri).orEmpty().ifEmpty { uri } }
+        // The SDK returns Unix seconds, including for calls received offline.
+        val time = payload.optLong(MtcCallConstants.MtcCallStartTimeKey) * 1000L
+        if (number.isEmpty() || time <= 0L) {
+            Log.w(TAG, "Missed call notification has no number or timestamp")
+            return
+        }
+        val record = mapOf(
+            "id" to if (id.isEmpty()) "missed:$number:$time" else "server:$id",
+            "serverCallId" to id,
+            "accountKey" to activeAccountKey,
+            "number" to number,
+            "direction" to "incoming",
+            "time" to time,
+            "duration" to 0,
+            "status" to "missed",
+        )
+        channel.invokeMethod("missedCall", record)
+        Log.i(TAG, "Missed call received from server")
     }
 
     private fun registerIncoming() {
@@ -373,6 +415,7 @@ class JustalkBridge(
         accountKey: String = activeAccountKey,
     ) {
         if (accountKey.isEmpty()) return
+        InboxSyncService.updateConnectionState(state)
         main.post {
             channel.invokeMethod("accountStatus", mapOf(
                 "accountKey" to accountKey,
@@ -444,6 +487,7 @@ class JustalkBridge(
         registered = false
         routerReady = false
         activeCallId = null
+        serverCallId = ""
         peerNumber = ""
         activeAccountKey = ""
         callState = "idle"
@@ -593,7 +637,7 @@ class JustalkBridge(
         startAnswer(object : MethodChannel.Result {
             override fun success(result: Any?) = Unit
             override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-                emitCallState(description = errorMessage ?: errorCode)
+                emitCallState(error = errorMessage ?: errorCode)
             }
             override fun notImplemented() = Unit
         })
@@ -850,6 +894,8 @@ class JustalkBridge(
         }
         val newIncoming = state == "incoming" && callState != "incoming"
         activeCallId = id
+        serverCallId = payload.optString(MtcCallConstants.MtcCallServerIdKey)
+            .ifEmpty { serverCallId }
         peerNumber = payload.optString(MtcCallConstants.MtcCallPeerNameKey)
             .ifEmpty { MtcCall.Mtc_CallGetPeerName(id).orEmpty() }
             .ifEmpty { peerNumber }
@@ -860,7 +906,7 @@ class JustalkBridge(
         } else if (state != "incoming") {
             incomingCalls.dismiss()
         }
-        emitCallState(description = payload.optString(MtcCallConstants.MtcCallDescriptionKey))
+        emitCallState()
     }
 
     private fun finishCall(info: String?) {
@@ -883,31 +929,40 @@ class JustalkBridge(
             emitAccountStatus("failed", "Router session expired")
         }
         callState = "ended"
+        val statusCode = payload.optInt(
+            MtcCallConstants.MtcCallStatusCodeKey,
+            MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL,
+        )
+        val failed = statusCode >= MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_OTHER &&
+            statusCode != MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_REQUEST_TERMED
+        Log.i(TAG, "Call ended: status=$statusCode")
         emitCallState(
-            description = payload.optString(MtcCallConstants.MtcCallDescriptionKey),
+            error = if (failed) appContext.getString(R.string.call_failed_with_code, statusCode) else null,
             recording = path,
-            details = payload.toString(),
         )
         activeCallId = null
+        serverCallId = ""
         muted = false
         speaker = false
     }
 
     private fun emitCallState(
         number: String? = null,
-        description: String? = null,
+        error: String? = null,
         recording: String? = recordingPath,
-        details: String = "",
     ) {
         val callId = activeCallId
+        if (serverCallId.isEmpty() && callId != null && callState != "ended") {
+            serverCallId = MtcCallExt.Mtc_CallGetServerCallId(callId).orEmpty()
+        }
         // Snapshot before posting: a termination callback clears activeCallId,
         // and another notification may change callState before delivery.
         val event = mapOf(
             "callId" to callId,
+            "serverCallId" to serverCallId,
             "state" to callState,
             "number" to (number ?: peerNumber),
-            "description" to description.orEmpty(),
-            "details" to details,
+            "error" to error.orEmpty(),
             "recordingPath" to recording,
             "recording" to (recordingPath != null),
             "muted" to muted,

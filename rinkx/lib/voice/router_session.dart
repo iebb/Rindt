@@ -55,6 +55,8 @@ class RouterSession {
   Future<dynamic> _onNativeMethod(MethodCall call) async {
     if (call.method == 'smsMessage' && call.arguments is Map) {
       _messages.add(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'missedCall' && call.arguments is Map) {
+      _callRecords.add(Map<String, dynamic>.from(call.arguments as Map));
     } else if (call.method == 'accountStatus' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       final accountKey = '${event['accountKey'] ?? ''}';
@@ -82,23 +84,20 @@ class RouterSession {
       recording = event['recording'] == true;
       muted = event['muted'] == true;
       speaker = event['speaker'] == true;
-      final description = '${event['description'] ?? ''}'.trim();
-      final details = '${event['details'] ?? ''}'.trim();
-      if (description.isNotEmpty) {
-        lastError = description;
-      } else if (callState == 'ended' && details.isNotEmpty) {
-        lastError = details;
+      final error = '${event['error'] ?? ''}'.trim();
+      if (error.isNotEmpty || callState == 'ended') {
+        lastError = error.isEmpty ? null : error;
       }
       if (callState == 'ended') {
         _callClock.stop();
         callId = null;
       }
-      _updateCallRecord();
+      _updateCallRecord(serverCallId: '${event['serverCallId'] ?? ''}');
       _changes.add(null);
     }
   }
 
-  void _updateCallRecord() {
+  void _updateCallRecord({String serverCallId = ''}) {
     final starting = _activeCallRecord == null;
     if (starting) {
       if (!inCall) return;
@@ -116,6 +115,9 @@ class RouterSession {
       };
     }
     final record = _activeCallRecord!;
+    final receivedServerId =
+        serverCallId.isNotEmpty && record['serverCallId'] != serverCallId;
+    if (receivedServerId) record['serverCallId'] = serverCallId;
     record['number'] = callNumber;
     final justConnected = connectedCall && record['connectedTime'] == null;
     if (justConnected) {
@@ -125,11 +127,11 @@ class RouterSession {
       record['endTime'] = DateTime.now().millisecondsSinceEpoch;
       record['duration'] = _callClock.elapsed.inSeconds;
       record['status'] = record['connectedTime'] == null
-          ? 'notConnected'
+          ? (record['direction'] == 'incoming' ? 'missed' : 'notConnected')
           : 'completed';
       _callRecords.add(Map<String, dynamic>.from(record));
       _activeCallRecord = null;
-    } else if (starting || justConnected) {
+    } else if (starting || justConnected || receivedServerId) {
       _callRecords.add(Map<String, dynamic>.from(record));
     }
   }
@@ -207,6 +209,9 @@ class RouterSession {
 
   Future<void> startBackgroundSession() =>
       _native.invokeMethod<void>('startBackgroundSession');
+
+  Future<void> setBackgroundStatus(String state) =>
+      _native.invokeMethod<void>('backgroundStatus', {'state': state});
 
   Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
     try {

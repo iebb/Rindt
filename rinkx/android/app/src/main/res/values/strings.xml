@@ -4,4 +4,9 @@
     <string name="answer_call">Answer</string>
     <string name="decline_call">Decline</string>
     <string name="call_in_progress">Call in progress</string>
+    <string name="sync_connected">Connected · Ready for calls and SMS</string>
+    <string name="sync_connecting">Connecting to the server…</string>
+    <string name="sync_disconnected">Disconnected · Reconnecting automatically</string>
+    <string name="sync_login_expired">Sign in again to receive calls and SMS</string>
+    <string name="call_failed_with_code">Call failed (%1$d)</string>
 </resources>

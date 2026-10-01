@@ -75,7 +75,9 @@ class CallHistoryPage extends StatelessWidget {
                 final incoming = call['direction'] == 'incoming';
                 final time = DateTime.fromMillisecondsSinceEpoch(call['time'] as int);
                 final duration = _duration(call, l10n);
-                final notConnected = call['status'] == 'notConnected';
+                final missed = call['status'] == 'missed' ||
+                    (incoming && call['status'] == 'notConnected');
+                final notConnected = missed || call['status'] == 'notConnected';
                 return CupertinoButton(
                   padding: EdgeInsets.zero,
                   onPressed: () {
@@ -113,16 +115,18 @@ class CallHistoryPage extends StatelessWidget {
                             children: [
                               Text(
                                 number,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
-                                  color: CupertinoColors.label,
+                                  color: missed
+                                      ? CupertinoColors.destructiveRed
+                                      : CupertinoColors.label,
                                 ),
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                '${incoming ? l10n.incomingCallType : l10n.outgoingCallType}'
-                                '${notConnected ? ' · ${l10n.callNotConnected}' : ''}'
+                                '${missed ? l10n.missedCallType : incoming ? l10n.incomingCallType : l10n.outgoingCallType}'
+                                '${notConnected && !missed ? ' · ${l10n.callNotConnected}' : ''}'
                                 ' · ${l10n.callDuration} $duration',
                                 style: const TextStyle(
                                   fontSize: 13,

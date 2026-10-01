@@ -727,7 +727,11 @@ class AppState extends ChangeNotifier {
 
   Future<bool> _performVoiceConnection(bool force, int generation) async {
     final account = current;
-    if (account == null || account.loginExpired) return false;
+    if (account == null) return false;
+    if (account.loginExpired) {
+      await voice.setBackgroundStatus('loginExpired');
+      return false;
+    }
     if (voice.loggedIn && !force) return true;
     final e164 = account.e164;
     final client = CloudClient(token: account.httpToken);
@@ -773,6 +777,9 @@ class AppState extends ChangeNotifier {
         _messageAccountKey(account),
         'failed',
         detail: '$error',
+      );
+      await voice.setBackgroundStatus(
+        current!.loginExpired ? 'loginExpired' : 'failed',
       );
       return false;
     } finally {

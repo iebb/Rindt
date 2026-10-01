@@ -179,12 +179,22 @@ class Vault {
     Map<String, dynamic> record,
   ) async {
     final calls = await loadCalls(accountKey);
-    final index = calls.indexWhere((call) => call['id'] == record['id']);
+    final serverCallId = '${record['serverCallId'] ?? ''}';
+    final index = calls.indexWhere(
+      (call) => call['id'] == record['id'] ||
+          (serverCallId.isNotEmpty && call['serverCallId'] == serverCallId),
+    );
     if (index < 0) {
       calls.insert(0, record);
     } else {
-      calls[index] = record;
+      final existing = calls[index];
+      // A replayed missed-call event must not replace an answered call.
+      if (record['status'] == 'missed' && existing['connectedTime'] != null) {
+        return calls;
+      }
+      calls[index] = {...existing, ...record, 'id': existing['id']};
     }
+    calls.sort((a, b) => (b['time'] as int).compareTo(a['time'] as int));
     final p = await _prefs;
     await p.setString(_callsKey(accountKey), jsonEncode(calls));
     return calls;

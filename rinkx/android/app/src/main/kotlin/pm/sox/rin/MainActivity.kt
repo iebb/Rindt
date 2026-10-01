@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         InboxSyncService.appVisible = true
+        justalkBridge.queryMissedCalls()
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !notificationPermissionRequested &&

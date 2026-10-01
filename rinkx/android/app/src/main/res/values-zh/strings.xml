@@ -4,4 +4,9 @@
     <string name="answer_call">接听</string>
     <string name="decline_call">拒接</string>
     <string name="call_in_progress">通话中</string>
+    <string name="sync_connected">已连接 · 可接收来电和短信</string>
+    <string name="sync_connecting">正在连接服务器…</string>
+    <string name="sync_disconnected">连接已断开 · 正在自动重连</string>
+    <string name="sync_login_expired">请重新登录以接收来电和短信</string>
+    <string name="call_failed_with_code">通话失败（%1$d）</string>
 </resources>
