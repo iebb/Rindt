@@ -36,7 +36,9 @@ Future<({String token, String detail})> requestDeviceVerificationToken(
 
 class AppState extends ChangeNotifier {
   AppState() {
-    _messageSubscription = voice.messages.listen(_storeIncomingMessage);
+    _messageSubscription = voice.messages
+        .asyncMap(_storeIncomingMessage)
+        .listen(null);
     _voiceSubscription = voice.changes.listen((_) => _voiceChanged());
     _callRecordSubscription = voice.callRecords
         .asyncMap(_storeCallRecord)
@@ -48,7 +50,7 @@ class AppState extends ChangeNotifier {
   final api = CloudClient();
   final voice = RouterSession();
   final iosBackend = IosBackend();
-  late final StreamSubscription<Map<String, dynamic>> _messageSubscription;
+  late final StreamSubscription<void> _messageSubscription;
   late final StreamSubscription<void> _voiceSubscription;
   late final StreamSubscription<void> _callRecordSubscription;
   static const _deviceVerification = MethodChannel('rinkx/device-verification');
@@ -206,12 +208,20 @@ class AppState extends ChangeNotifier {
     final accountKey = incomingKey.isEmpty
         ? _messageAccountKey(selected)
         : _resolveEventAccountKey(incomingKey);
+    final id = '${message['messageId'] ?? ''}';
+    if (id.isEmpty) return;
+    final previous = await vault.loadMessages(accountKey);
+    final duplicate = previous.any((row) => '${row['messageId']}' == id);
     final saved = await vault.saveMessage(accountKey, {
       ...message,
-      'source': 'live',
+      'source': message['source'] ?? 'live',
     });
     if (_messageAccountKey(selected) == accountKey) records = saved;
-    toast = {...saved.first, 'accountKey': accountKey};
+    if (duplicate || message['source'] == 'history') {
+      notifyListeners();
+      return;
+    }
+    toast = {...message, 'accountKey': accountKey};
     final shownToast = toast;
     notifyListeners();
     Future<void>.delayed(const Duration(seconds: 4), () {
