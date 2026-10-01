@@ -933,8 +933,14 @@ class JustalkBridge(
             MtcCallConstants.MtcCallStatusCodeKey,
             MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL,
         )
+        // The SIP gateway wraps a caller's cancellation in error 1400, even
+        // though the SDK description identifies a normal user termination.
+        val peerEnded = statusCode == MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_CALL_SERVER &&
+            payload.optString(MtcCallConstants.MtcCallDescriptionKey)
+                .equals("User Terminate", ignoreCase = true)
         val failed = statusCode >= MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_OTHER &&
-            statusCode != MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_REQUEST_TERMED
+            statusCode != MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_REQUEST_TERMED &&
+            !peerEnded
         Log.i(TAG, "Call ended: status=$statusCode")
         emitCallState(
             error = if (failed) appContext.getString(R.string.call_failed_with_code, statusCode) else null,
