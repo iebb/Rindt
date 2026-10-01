@@ -36,6 +36,7 @@ type monitorCommand struct {
 	Mode         string `json:"mode,omitempty"`
 	Audio        string `json:"audio,omitempty"`
 	Digit        string `json:"digit,omitempty"`
+	DisplayName  string `json:"display_name,omitempty"`
 }
 
 type activeCall struct {
@@ -271,7 +272,11 @@ func (controller *callController) dial(command monitorCommand) {
 		controller.emitDialFailure(command.RequestID, "prepare_dial", err)
 		return
 	}
-	extras, order, err := arcl.CallExtrasOnPort(accountNumber(controller.account), command.Number, int(port))
+	caller := accountNumber(controller.account)
+	if command.DisplayName != "" {
+		caller = command.DisplayName
+	}
+	extras, order, err := arcl.CallExtrasOnPort(caller, command.Number, int(port))
 	if err != nil {
 		controller.emitDialFailure(command.RequestID, "prepare_dial", err)
 		return
