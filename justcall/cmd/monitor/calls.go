@@ -3,11 +3,13 @@ package main
 import (
 	"bufio"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +35,7 @@ type monitorCommand struct {
 	Number       string `json:"number,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	Audio        string `json:"audio,omitempty"`
+	Digit        string `json:"digit,omitempty"`
 }
 
 type activeCall struct {
@@ -56,6 +59,7 @@ type activeCall struct {
 	audioChannel      byte
 	audioCodec        arcl.AudioCodec
 	txPCM             []byte
+	dtmfPCM           []byte
 	startedAt         time.Time
 	lastAudioAt       time.Time
 	receivedAudio     bool
@@ -245,6 +249,10 @@ func (controller *callController) processCommand(command monitorCommand) {
 		call.lastMicrophoneAt = time.Now()
 		call.queuePCM(pcm)
 		controller.flushOutgoingAudio()
+	case "call_dtmf":
+		if call.accepted && len(call.dtmfPCM) == 0 {
+			call.dtmfPCM = dtmfPCM(command.Digit)
+		}
 	case "hangup_call":
 		controller.releaseCall("telegram_hangup")
 	}
@@ -663,6 +671,12 @@ func (controller *callController) sendAudioFrame(pcm []byte) bool {
 		call.packetizer.Channel = call.audioChannel
 		call.packetizer.Codec = call.audioCodec
 	}
+	if len(call.dtmfPCM) > 0 {
+		// Replace microphone frames at the normal 20 ms cadence, never burst a tone.
+		pcm = append([]byte(nil), pcm...)
+		n := copy(pcm, call.dtmfPCM)
+		call.dtmfPCM = call.dtmfPCM[n:]
+	}
 	if err := call.media.stream.WriteContentDirectPCM(call.packetizer, pcm); err != nil {
 		controller.failCall("media_send", err)
 		return false
@@ -792,4 +806,25 @@ func isE164(number string) bool {
 		}
 	}
 	return true
+}
+
+// In-band DTMF uses the negotiated speech codec and works with the existing
+// media path; keep each key to 160 ms plus 40 ms silence.
+func dtmfPCM(digit string) []byte {
+	if len(digit) != 1 {
+		return nil
+	}
+	rows := [4]float64{697, 770, 852, 941}
+	cols := [4]float64{1209, 1336, 1477, 1633}
+	keys := "123A456B789C*0#D"
+	position := strings.IndexByte(keys, digit[0])
+	if position < 0 {
+		return nil
+	}
+	pcm := make([]byte, 3200)
+	for i := 0; i < 1280; i++ {
+		sample := int16(5000 * (math.Sin(2*math.Pi*rows[position/4]*float64(i)/8000) + math.Sin(2*math.Pi*cols[position%4]*float64(i)/8000)))
+		binary.LittleEndian.PutUint16(pcm[2*i:], uint16(sample))
+	}
+	return pcm
 }
