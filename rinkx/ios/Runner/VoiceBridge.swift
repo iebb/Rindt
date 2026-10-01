@@ -362,18 +362,28 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       registry?.desiredPushTypes = []; provider?.invalidate(); provider = nil
     }
   }
-  private func reportIncoming(_ call: VoiceCall, completion: @escaping () -> Void) {
+  func reportIncoming(_ call: VoiceCall, completion: @escaping () -> Void) {
     guard let provider else { emitCall(); completion(); return }
     let update = CXCallUpdate(); update.remoteHandle = CXHandle(type: .phoneNumber, value: call.number.isEmpty ? "Rindt" : call.number)
     update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false; update.hasVideo = false
     provider.reportNewIncomingCall(with: call.uuid, update: update) { [weak self] error in DispatchQueue.main.async {
       guard let self else { completion(); return }
-      if error == nil { call.systemReported = true }
+      if error == nil {
+        call.systemReported = true
+        // A remote hangup or local decline can arrive before CallKit finishes
+        // reporting. Close that late system call instead of leaving it ringing.
+        if self.current?.uuid != call.uuid || call.state == "ended" {
+          provider.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded)
+        }
+      }
       if let error { self.emit("backendStatus", self.backend.state().merging(["callkitError": error.localizedDescription]) { _, new in new }) }
       self.emitCall(); completion()
     } }
   }
-  func providerDidReset(_ provider: CXProvider) { command("hangup_call"); endCall(report: false); didActivate = false }
+  func providerDidReset(_ provider: CXProvider) {
+    guard self.provider === provider else { return }
+    command("hangup_call"); endCall(report: false); didActivate = false
+  }
   func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
     guard let call = current, call.uuid == action.callUUID else { action.fail(); return }
     call.systemReported = true
@@ -398,7 +408,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     guard current?.uuid == action.callUUID else { action.fail(); return }
     current?.muted = action.isMuted; audio.setMuted(action.isMuted); emitCall(); action.fulfill()
   }
-  func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) { action.fail(); command("hangup_call"); endCall(reason: "系统通话操作超时") }
+  func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+    action.fail()
+    guard let callAction = action as? CXCallAction, current?.uuid == callAction.callUUID else { return }
+    command("hangup_call"); endCall(reason: "系统通话操作超时")
+  }
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if current != nil { audio.start(activate: false) } }
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { didActivate = false; audio.stop(deactivate: false) }
 

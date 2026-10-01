@@ -13,7 +13,9 @@ import 'package:rinkx/voice/router_session.dart';
 // Start: ../justcall/.venv/bin/python ../justcall/tests/mobile_fixture.py
 // Run: flutter test integration_test/ios_backend_test.dart -d <simulator-id>
 //      --dart-define=RINDT_FIXTURE_URL=http://127.0.0.1:18081
+// Add --dart-define=RINDT_CALLKIT=true to exercise the system call actions.
 const fixtureUrl = String.fromEnvironment('RINDT_FIXTURE_URL');
+const useCallKit = bool.fromEnvironment('RINDT_CALLKIT');
 const fixtureToken = 'rindt-simulator-only-pairing-token';
 const fixtureAccount = '+8613800000001';
 
@@ -75,7 +77,7 @@ void main() {
           token: fixtureToken,
           deviceId: backend.deviceId,
           accounts: [fixtureAccount],
-          callkitEnabled: false,
+          callkitEnabled: useCallKit,
         );
         await backend.initialize();
         final online = await voice

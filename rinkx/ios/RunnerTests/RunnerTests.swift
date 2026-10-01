@@ -1,4 +1,5 @@
 import Flutter
+import CallKit
 import XCTest
 @testable import Runner
 
@@ -58,6 +59,25 @@ final class RunnerTests: XCTestCase {
     bridge.current = call
     bridge.event(["type": "snapshot", "accounts": [], "calls": []])
     XCTAssertTrue(bridge.current === call)
+  }
+
+  func testRemoteHangupWhileCallKitIsReportingDoesNotLeaveSystemCall() throws {
+    let bridge = VoiceBridge.shared
+    bridge.start()
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "test-late-report"
+    bridge.current = call
+    let reported = expectation(description: "CallKit report completed")
+    bridge.reportIncoming(call) { reported.fulfill() }
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
+    wait(for: [reported], timeout: 5)
+    XCTAssertNil(bridge.current)
+    if !call.systemReported { throw XCTSkip("CallKit is unavailable on this simulator") }
+    let observer = CXCallObserver()
+    let gone = expectation(for: NSPredicate { _, _ in
+      !observer.calls.contains { $0.uuid == call.uuid && !$0.hasEnded }
+    }, evaluatedWith: nil)
+    wait(for: [gone], timeout: 5)
   }
 
   func testRecordingHasReadableStereoWAVHeader() throws {
