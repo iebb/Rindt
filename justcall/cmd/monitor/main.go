@@ -47,7 +47,12 @@ func main() {
 	routerID := flag.Uint("router-id", arcl.DefaultRouterID, "Router ID")
 	accountIndex := flag.Int("account-index", -1, "monitor only this account index")
 	probeAfter := flag.Duration("probe-after", 0, "send a read-only session probe after monitoring starts (diagnostic)")
+	heartbeatInterval := flag.Duration("keepalive-interval", 30*time.Second, "account session heartbeat interval")
+	heartbeatTimeout := flag.Duration("keepalive-timeout", 15*time.Second, "heartbeat and AccountAlive outage timeout before reconnecting")
 	flag.Parse()
+	if *heartbeatInterval < time.Second || *heartbeatTimeout < time.Second {
+		fatal(errors.New("keepalive interval and timeout must be at least one second"))
+	}
 
 	accounts, err := arcl.LoadAccounts(*accountsPath)
 	if err != nil {
@@ -70,19 +75,6 @@ func main() {
 		}
 		go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil)
 
-		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
-		token, refreshErr := arcl.RefreshPhoneLoginToken(ctx, accounts[index])
-		cancel()
-		if refreshErr != nil {
-			log.Printf("account %d: Router token refresh failed: %v", index, publicError(refreshErr))
-			if accounts[index].PhoneLoginToken == "" {
-				continue
-			}
-			log.Printf("account %d: using cached Router token", index)
-		} else {
-			accounts[index].PhoneLoginToken = token
-			log.Printf("account %d: Router token refreshed", index)
-		}
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	var output sync.Mutex
@@ -114,9 +106,18 @@ func main() {
 		go func() {
 			backoff := time.Second
 			everReady := false
+			credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
 			for {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				refreshed, err := credentials.refresh(ctx, &account, time.Now())
+				cancel()
+				if err != nil {
+					log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
+				} else if refreshed {
+					log.Printf("account %d: Router token refreshed for connection", index)
+				}
 				ready := false
-				if err := monitorAccount(index, account, *caPath, *endpoint, uint32(*routerID), commands[index], func() {
+				if err := monitorAccount(index, account, *caPath, *endpoint, uint32(*routerID), *heartbeatInterval, *heartbeatTimeout, commands[index], func() {
 					ready = true
 					everReady = true
 					if *probeAfter > 0 {
@@ -201,7 +202,7 @@ func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
 	}
 }
 
-func monitorAccount(index int, account arcl.Account, caPath, endpoint string, routerID uint32, commands chan monitorCommand, onReady func(), emit func(monitorEvent)) error {
+func monitorAccount(index int, account arcl.Account, caPath, endpoint string, routerID uint32, heartbeatInterval, heartbeatTimeout time.Duration, commands chan monitorCommand, onReady func(), emit func(monitorEvent)) error {
 	if account.PhoneLoginToken == "" {
 		return errors.New("account missing Router token")
 	}
@@ -360,15 +361,27 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	aliveContext, cancelAlive := context.WithCancel(context.Background())
 	defer cancelAlive()
 	aliveClient := arcl.NewAccountAliveClient(caPath)
+	aliveErrors := make(chan error, 1)
 	aliveClient.OnNotification = func(command string) {
 		log.Printf("account %d: AccountAlive acknowledged %s", index, command)
+	}
+	aliveClient.OnStateChange = func(endpoint string, err error) {
+		if err != nil {
+			log.Printf("account %d: AccountAlive connection failed: %s", index, publicError(err))
+		} else if endpoint != "" && verboseEnabled() {
+			log.Printf("account %d: AccountAlive connected", index)
+		}
 	}
 	go func() {
 		if err := aliveClient.Run(aliveContext, login.AccountSession, login.Token, login.Account["mainAccount"]); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("account %d: AccountAlive stopped: %v", index, publicError(err))
+			aliveErrors <- err
 		}
 	}()
-	if err := waitForAccountAlive(aliveContext, aliveClient, 8*time.Second); err != nil {
+	// Allow an entire endpoint cycle; an eight-second total wait cancels the
+	// first timed-out dial before the client can reach a healthy fallback.
+	registrationTimeout := time.Duration(len(aliveClient.Endpoints)) * (aliveClient.DialTimeout + aliveClient.RPCTimeout)
+	if err := waitForAccountAlive(aliveContext, aliveClient, aliveErrors, registrationTimeout); err != nil {
 		return err
 	}
 	log.Printf("account %d: AccountAlive registered", index)
@@ -516,7 +529,22 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		secondaryRouter: accountRouterID,
 	}, commands, emit)
 	defer calls.close("connection_lost")
+	heartbeat := accountHeartbeat{index: index, interval: heartbeatInterval, timeout: heartbeatTimeout, next: time.Now().Add(heartbeatInterval)}
+	log.Printf("account %d: keepalive enabled interval=%s timeout=%s", index, heartbeatInterval, heartbeatTimeout)
 	for {
+		select {
+		case err := <-aliveErrors:
+			return fmt.Errorf("AccountAlive session ended: %w", err)
+		default:
+		}
+		if healthy, err := heartbeat.poll(swap, time.Now(), aliveClient.Endpoint() != ""); err != nil {
+			return err
+		} else if healthy {
+			emit(monitorEvent{Type: "ready", AccountIndex: index})
+		}
+		if err := swap.Maintain(); err != nil {
+			return fmt.Errorf("maintain Router polling route: %w", err)
+		}
 		if err := calls.maintainSecondary(); err != nil {
 			return err
 		}
@@ -528,9 +556,6 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		if err != nil {
 			if isTimeout(err) {
 				calls.markMediaAcknowledged()
-				if err := swap.Maintain(); err != nil {
-					return fmt.Errorf("maintain Router polling route: %w", err)
-				}
 				calls.checkAcceptResponse()
 				calls.checkCreateResponse()
 				calls.checkReleaseResponse()
@@ -559,7 +584,7 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	}
 }
 
-func waitForAccountAlive(ctx context.Context, client *arcl.AccountAliveClient, timeout time.Duration) error {
+func waitForAccountAlive(ctx context.Context, client *arcl.AccountAliveClient, failures <-chan error, timeout time.Duration) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -568,6 +593,8 @@ func waitForAccountAlive(ctx context.Context, client *arcl.AccountAliveClient, t
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-failures:
+			return fmt.Errorf("AccountAlive registration: %w", err)
 		case <-timer.C:
 			if err := client.LastError(); err != nil {
 				return fmt.Errorf("AccountAlive registration: %w", err)

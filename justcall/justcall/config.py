@@ -54,6 +54,8 @@ class Config:
     web: WebConfig
     bark: BarkConfig
     notifications: NotificationRules
+    keepalive_interval_seconds: int = 30
+    keepalive_timeout_seconds: int = 15
 
 
 def _resolved(base: pathlib.Path, value: str) -> pathlib.Path:
@@ -95,6 +97,8 @@ def load_config(path: str | pathlib.Path) -> Config:
         monitor=_resolved(base, str(service.get("monitor", "bin/jochen-monitor"))),
         ca=_resolved(base, str(service.get("ca", "certs/juphoon-ca.pem"))),
         verbose=bool(service.get("verbose", False)),
+        keepalive_interval_seconds=int(service.get("keepalive_interval_seconds", 30)),
+        keepalive_timeout_seconds=int(service.get("keepalive_timeout_seconds", 15)),
         web=WebConfig(
             enabled=bool(web.get("enabled", True)),
             host=str(web.get("host", "127.0.0.1")).strip(),
@@ -144,6 +148,8 @@ def load_config(path: str | pathlib.Path) -> Config:
 
 def validate_runtime(config: Config) -> None:
     validate_telegram(config)
+    if config.keepalive_interval_seconds < 1 or config.keepalive_timeout_seconds < 1:
+        raise ValueError("jochen keepalive interval and timeout must be positive")
     if config.target_user_id <= 0:
         raise ValueError("telegram target_user_id must be a positive user ID")
     if not config.allowed_user_ids or any(user_id <= 0 for user_id in config.allowed_user_ids):
@@ -204,6 +210,8 @@ accounts = {_toml_string(_config_path(base, config.accounts))}
 monitor = {_toml_string(_config_path(base, config.monitor))}
 ca = {_toml_string(_config_path(base, config.ca))}
 verbose = {str(config.verbose).lower()}
+keepalive_interval_seconds = {config.keepalive_interval_seconds}
+keepalive_timeout_seconds = {config.keepalive_timeout_seconds}
 
 [web]
 enabled = {str(config.web.enabled).lower()}

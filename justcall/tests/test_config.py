@@ -1,7 +1,7 @@
 import pathlib
 import stat
 
-from justcall.config import load_config
+from justcall.config import load_config, save_config
 
 
 def test_load_config_resolves_relative_paths(tmp_path: pathlib.Path) -> None:
@@ -25,6 +25,8 @@ ca = "ca.pem"
     assert config.allowed_user_ids == (456,)
     assert config.accounts == tmp_path / "accounts.json"
     assert config.notifications.record_after_seconds == 20
+    assert config.keepalive_interval_seconds == 30
+    assert config.keepalive_timeout_seconds == 15
     assert config.web.enabled is True
     assert config.web.host == "127.0.0.1"
     assert config.web.port == 8080
@@ -42,3 +44,13 @@ ca = "ca.pem"
     assert reloaded.web.password == config.web.password
     assert f'password = "{config.web.password}"' in config_path.read_text(encoding="utf-8")
     assert "[jochen]" in config_path.read_text(encoding="utf-8")
+
+
+def test_keepalive_settings_survive_config_save(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[jochen]\nkeepalive_interval_seconds = 45\nkeepalive_timeout_seconds = 20\n[web]\npassword = "synthetic-password"\n')
+    config = load_config(path)
+    save_config(config)
+    reloaded = load_config(path)
+    assert reloaded.keepalive_interval_seconds == 45
+    assert reloaded.keepalive_timeout_seconds == 20

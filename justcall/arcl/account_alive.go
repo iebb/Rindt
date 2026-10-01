@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var ErrAccountAliveDisconnected = errors.New("AccountAlive server invalidated the account session")
+
 type AccountAliveClient struct {
 	Endpoints        []string
 	CAPath           string
@@ -16,6 +18,7 @@ type AccountAliveClient struct {
 	KeepAliveTimeout time.Duration
 	RetryDelay       time.Duration
 	OnNotification   func(string)
+	OnStateChange    func(string, error)
 
 	mu       sync.RWMutex
 	endpoint string
@@ -58,6 +61,10 @@ func (c *AccountAliveClient) Run(ctx context.Context, accountSession, token, mai
 			err := c.runEndpoint(ctx, endpoint, accountSession, token, mainAccount)
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			c.setState("", err)
+			if errors.Is(err, ErrAccountAliveDisconnected) {
+				return err // The owner must log in again with fresh credentials.
 			}
 			cycleErrors = append(cycleErrors, fmt.Errorf("%s: %w", endpoint, err))
 		}
@@ -105,6 +112,9 @@ func (c *AccountAliveClient) runEndpoint(ctx context.Context, endpoint, accountS
 		if c.OnNotification != nil && (command == CmdNotifyCalls || command == CmdNotifyDisconnect) {
 			c.OnNotification(command)
 		}
+		if command == CmdNotifyDisconnect {
+			return ErrAccountAliveDisconnected
+		}
 	}
 }
 
@@ -113,4 +123,7 @@ func (c *AccountAliveClient) setState(endpoint string, err error) {
 	c.endpoint = endpoint
 	c.lastErr = err
 	c.mu.Unlock()
+	if c.OnStateChange != nil {
+		c.OnStateChange(endpoint, err)
+	}
 }

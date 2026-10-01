@@ -118,6 +118,12 @@ func (c *STCPConn) ReadRPC(callID uint32, timeout time.Duration) ([]byte, error)
 			return nil, err
 		}
 		switch dataType {
+		case stcpDataPing:
+			if err := c.writePayload(stcpDataPong, nil); err != nil {
+				return nil, fmt.Errorf("reply to STCP ping: %w", err)
+			}
+		case stcpDataPong:
+			// Transport keepalive acknowledgements have no RPC body.
 		case 0:
 			serverCall, err := parseSTCPServerCall(payload)
 			if err != nil {
@@ -159,6 +165,12 @@ func (c *STCPConn) ServeAccountAlive(timeout time.Duration) (string, error) {
 		return "", err
 	}
 	switch dataType {
+	case stcpDataPing:
+		// Native StreamConnectionI dispatches type 2 to an empty type 0x0e
+		// reply (libmtc ARM64 0xdda57c -> 0xdda7e4). Keep the cipher stream.
+		return "", c.writePayload(stcpDataPong, nil)
+	case stcpDataPong:
+		return "", nil
 	case 0:
 		serverCall, err := parseSTCPServerCall(payload)
 		if err != nil {
@@ -243,7 +255,7 @@ func (c *STCPConn) writePayload(dataType byte, payload []byte) error {
 		if err != nil {
 			return err
 		}
-		if err := writeFull(c.conn, record); err != nil {
+		if err := writeWithDeadline(c.conn, record, 8*time.Second); err != nil {
 			return err
 		}
 	}
@@ -274,7 +286,7 @@ func (r *stcpStreamReader) ReadPayload() (byte, []byte, error) {
 			return 0, nil, errors.New("compressed STCP payloads are not supported")
 		}
 		dataType &= 0x0f
-		if dataType != 0 && dataType != 1 {
+		if dataType != 0 && dataType != 1 && dataType != stcpDataPing && dataType != stcpDataPong {
 			return 0, nil, fmt.Errorf("unsupported STCP data type %d", dataType)
 		}
 		return dataType, payload, nil

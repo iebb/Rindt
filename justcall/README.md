@@ -25,6 +25,8 @@ accounts = ".local/accounts.json"
 monitor = "bin/jochen-monitor"
 ca = "certs/juphoon-ca.pem"
 verbose = false
+keepalive_interval_seconds = 30
+keepalive_timeout_seconds = 15
 
 [web]
 enabled = true
@@ -75,6 +77,8 @@ ssh -L 8080:127.0.0.1:8080 your-server
 
 See [Configuration web UI](docs/configuration-ui.md) for first-time setup,
 password behavior, and remote access.
+See [Account keepalive and recovery](docs/account-keepalive.md) for heartbeat
+timing, automatic reconnects, and account health verification.
 
 ## Install
 

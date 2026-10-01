@@ -16,6 +16,7 @@ from .web import WebAdmin
 
 
 log = logging.getLogger(__name__)
+BRIDGE_RESTART_DELAY = 5.0
 
 
 async def serve(config_path: pathlib.Path) -> None:
@@ -50,9 +51,9 @@ async def serve(config_path: pathlib.Path) -> None:
                 try:
                     await bridge
                 except Exception as error:
-                    log.error("call bridge is stopped: %s", error)
-                    await reload_requested.wait()
-                    log.info("configuration saved; retrying call bridge")
+                    log.error("call bridge failed: %s; restarting in %.0fs", error, BRIDGE_RESTART_DELAY)
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(reload_requested.wait(), BRIDGE_RESTART_DELAY)
                     continue
                 return
             log.info("configuration saved; reloading call bridge")
@@ -175,6 +176,10 @@ async def run(config: Config) -> None:
             str(config.accounts),
             "-ca",
             str(config.ca),
+            "-keepalive-interval",
+            f"{config.keepalive_interval_seconds}s",
+            "-keepalive-timeout",
+            f"{config.keepalive_timeout_seconds}s",
             *diagnostic_args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -196,8 +201,11 @@ async def run(config: Config) -> None:
     finally:
         if process is not None and process.returncode is None:
             process.terminate()
-            with contextlib.suppress(asyncio.TimeoutError):
+            try:
                 await asyncio.wait_for(process.wait(), 5)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
         if stderr_task is not None:
             stderr_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

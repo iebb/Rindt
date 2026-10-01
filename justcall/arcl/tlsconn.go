@@ -210,8 +210,17 @@ func (c *TLSConn) ServerHello() Hello { return c.server }
 func (c *TLSConn) PeerHello() Hello { return c.hello }
 
 func (c *TLSConn) writeFrame(body []byte) error {
-	_, err := c.conn.Write(PrefixLength(body))
-	return err
+	return writeWithDeadline(c.conn, PrefixLength(body), 8*time.Second)
+}
+
+// Bound writes as well as reads: a blackholed socket must not prevent the
+// account loop from reaching its heartbeat deadline and reconnecting.
+func writeWithDeadline(conn net.Conn, data []byte, timeout time.Duration) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+	defer conn.SetWriteDeadline(time.Time{})
+	return writeFull(conn, data)
 }
 
 func (c *TLSConn) readFrame() ([]byte, error) { return c.readFrameFrom(c.conn) }

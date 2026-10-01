@@ -5,7 +5,11 @@ import (
 	"errors"
 )
 
-const stcpDataKeyExchange byte = 5
+const (
+	stcpDataPing        byte = 2
+	stcpDataKeyExchange byte = 5
+	stcpDataPong        byte = 0x0e
+)
 
 const (
 	stcpDataContinuation = 3
