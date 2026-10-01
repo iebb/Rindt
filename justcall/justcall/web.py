@@ -32,7 +32,9 @@ from .config import (
     Config,
     NotificationRules,
     save_config,
+    validate_apns,
     validate_bark,
+    validate_mobile,
     validate_runtime,
 )
 from .notifications import send_bark
@@ -134,10 +136,11 @@ def save_account_document(path: pathlib.Path, document: dict) -> None:
 
 class WebAdmin:
     def __init__(
-        self, config: Config, on_saved: Callable[[], Awaitable[None] | None]
+        self, config: Config, on_saved: Callable[[], Awaitable[None] | None], mobile=None
     ) -> None:
         self.config = config
         self.on_saved = on_saved
+        self.mobile = mobile
         self.sessions = AdminSessions(config.path.parent / ".local" / "web-sessions.sqlite3")
         self.telegram_logins: dict[str, TelegramLogin] = {}
         self.runner: web.AppRunner | None = None
@@ -164,6 +167,9 @@ class WebAdmin:
                 web.post("/accounts/import", self.import_accounts),
                 web.post("/accounts/update", self.update_account),
                 web.get("/messages", self.messages_page),
+                web.get("/mobile", self.mobile_page),
+                web.post("/mobile/save", self.save_mobile),
+                web.post("/mobile/token", self.show_mobile_token),
                 web.get("/login", self.login_page),
                 web.post("/login", self.login),
                 web.post("/save", self.save),
@@ -177,6 +183,8 @@ class WebAdmin:
                 web.get("/healthz", self.health),
             ]
         )
+        if self.mobile is not None:
+            self.mobile.add_routes(app)
         return app
 
     async def close(self) -> None:
@@ -401,6 +409,109 @@ class WebAdmin:
             "Telegram 用户登录",
             self._telegram_user_view(session[1], login, ""),
         )
+
+    async def mobile_page(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        return self._page("iOS 接入", self._mobile_view(session[1]))
+
+    async def save_mobile(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        form = await request.post()
+        self._check_csrf(form, session[1])
+        try:
+            enabled = "mobile_enabled" in form
+            token = str(form.get("mobile_api_token", "")).strip() or self.config.mobile.api_token
+            if enabled and not token:
+                token = secrets.token_urlsafe(32)
+            candidate = dataclasses.replace(
+                self.config,
+                mobile=dataclasses.replace(self.config.mobile, enabled=enabled, api_token=token),
+            )
+            validate_mobile(candidate)
+            save_config(candidate)
+        except (TypeError, ValueError, OSError) as error:
+            return self._page(
+                "iOS 接入", self._mobile_view(session[1], _localized_error(error)), status=400
+            )
+        self.config = candidate
+        self._schedule_reload()
+        return self._saved_page("iOS 接入设置已保存", "返回后可查看设备接入令牌并连接 Rindt。", "/mobile")
+
+    async def show_mobile_token(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        form = await request.post()
+        self._check_csrf(form, session[1])
+        return self._page("iOS 接入", self._mobile_view(session[1], reveal_token=True))
+
+    def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False) -> str:
+        config = self.config
+        enabled = " checked" if config.mobile.enabled else ""
+        apns_status = "未启用"
+        if config.apns.enabled:
+            try:
+                validate_apns(config.apns)
+                apns_status = "已启用，配置项目齐全"
+            except (ValueError, OSError):
+                apns_status = "配置未就绪，请联系服务器管理员"
+        status = self.mobile.status() if self.mobile is not None else {"devices": []}
+        rows = []
+        for device in status.get("devices", []):
+            accounts = "、".join(str(account) for account in device.get("accounts", [])) or "尚未选择号码"
+            environment = "生产 / TestFlight" if device.get("environment") == "production" else "开发测试"
+            connected = "在线" if device.get("connected") else "离线"
+            apns = "已注册" if device.get("apns_registered") else "未注册"
+            voip = "已注册" if device.get("voip_registered") else "未注册 / CallKit 已关闭"
+            rows.append(f"""<tr><td>{_h(str(device.get('device_id', ''))[:12])}<br><span class="muted">{_h(environment)}</span></td>
+                <td>{_h(accounts)}</td><td>{connected}</td><td>通知：{apns}<br>来电：{voip}</td></tr>""")
+        devices = (
+            '<div class="table-scroll"><table><thead><tr><th>设备</th><th>关联号码</th><th>连接</th><th>推送令牌</th></tr></thead><tbody>'
+            + "".join(rows) + "</tbody></table></div>"
+            if rows else '<p class="muted">还没有设备接入。完成下方步骤后刷新本页。</p>'
+        )
+        token = (
+            f'<label>设备接入令牌<input readonly value="{_h(config.mobile.api_token)}" aria-label="设备接入令牌"></label>'
+            if reveal_token and config.mobile.api_token else ""
+        )
+        return f"""{self._navigation("mobile", csrf)}{_error(error)}
+        <section class="page-intro"><h1>iOS 接入</h1><p>连接 Rindt 后，由 Jochen 接收账户事件并通知手机。</p></section>
+        <div class="settings">
+          <section class="card"><h2>设备接入</h2>
+            <form method="post" action="/mobile/save" class="import-form">
+              <input type="hidden" name="csrf" value="{_h(csrf)}">
+              <label class="inline-check"><input name="mobile_enabled" type="checkbox"{enabled}>允许 iOS Rindt 连接</label>
+              {_field("新的设备接入令牌", "mobile_api_token", "", "password", placeholder="留空保留；首次启用时自动生成")}
+              <p class="muted">更换令牌后，所有已连接手机需要重新填写。已有通话请先结束。</p>
+              <button type="submit">保存接入设置</button>
+            </form>
+            <form method="post" action="/mobile/token" class="top-gap">
+              <input type="hidden" name="csrf" value="{_h(csrf)}">
+              <button class="secondary" type="submit">显示设备接入令牌</button>
+            </form><div class="top-gap">{token}</div>
+          </section>
+          <section class="card"><h2>连接状态</h2>
+            <p>接入服务：{"已启用" if config.mobile.enabled else "未启用"} · APNs：{apns_status}</p>
+            {devices}<p class="muted">令牌已注册表示手机已上报推送地址；实际送达需在已签名的 iPhone 上测试。</p>
+          </section>
+          <section class="card guide"><h2>在手机上连接</h2>
+            <ol>
+              <li>在<a href="/accounts">账户</a>页导入 Rindt 导出的账户，确保手机与服务器使用相同号码。</li>
+              <li>启用上方设备接入并保存，再显示并复制设备接入令牌。</li>
+              <li>为 Jochen 配置 HTTPS 域名，反向代理到本服务，并允许 <code>/api/mobile/ws</code> 的 WebSocket 升级。手机填写根地址，例如 <code>https://jochen.example.com</code>。</li>
+              <li>在 iOS Rindt 的设置中打开「Jochen 服务器」，填写服务器地址和设备接入令牌，确认关联号码，然后点「保存并连接」。手机会自动关联所有已登录号码；可以先添加服务器再登录，但服务器必须导入对应账户。</li>
+              <li>如需通过 Rindt 接听，在<a href="/">设置</a>中将通话方式选择为「iOS Rindt 通话」。Telegram 通话与 iOS Rindt 通话只能选择一个，短信通知和 Bark 来电提醒可独立使用。</li>
+              <li>在手机开启通知权限。如需系统来电界面与后台来电唤醒，开启「系统通话界面（CallKit）」。刷新本页确认通知和来电令牌状态。</li>
+            </ol>
+            <p>不添加服务器时，Rindt 保持手机直连。移除服务器后恢复直连。直连依赖应用运行；后台接听需要服务器、有效推送配置和 CallKit。</p>
+            <p>CallKit 在部分地区不可用；关闭时使用应用内通话界面和普通通知，不能依靠 VoIP 推送唤醒接听。TestFlight 使用生产推送环境，开发签名使用开发环境，客户端会自动上报。</p>
+            <p>本地模拟器可测试登录、设置、页面和前台连接；实际后台来电、推送送达、麦克风通话与锁屏接听需签名后在 iPhone 验证。</p>
+          </section>
+        </div>"""
 
     async def telegram_send_code(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -771,6 +882,7 @@ class WebAdmin:
             ("settings", "/", "设置"),
             ("accounts", "/accounts", "账户"),
             ("messages", "/messages", "短信"),
+            ("mobile", "/mobile", "iOS 接入"),
         ):
             current = ' class="active"' if key == active else ""
             links.append(f'<a href="{href}"{current}>{label}</a>')
@@ -819,6 +931,11 @@ class WebAdmin:
             str(form.get("bark_device_key", "")).strip()
             or self.config.bark.device_key
         )
+        call_route = form.get("call_route")
+        if call_route is not None and call_route not in {"none", "telegram", "ios"}:
+            raise ValueError("请选择有效的通话方式")
+        call_telegram = call_route == "telegram" if call_route is not None else "call_telegram_user" in form
+        call_ios = call_route == "ios" if call_route is not None else "call_ios" in form
         return dataclasses.replace(
             self.config,
             api_key=api_key,
@@ -841,7 +958,8 @@ class WebAdmin:
                 message_telegram_bot="message_telegram_bot" in form,
                 message_telegram_user="message_telegram_user" in form,
                 message_bark="message_bark" in form,
-                call_telegram_user="call_telegram_user" in form,
+                call_telegram_user=call_telegram,
+                call_ios=call_ios,
                 call_bark="call_bark" in form,
                 record_unanswered="record_unanswered" in form,
                 record_after_seconds=integer("record_after_seconds"),
@@ -865,7 +983,11 @@ class WebAdmin:
         message_bot = " checked" if rules.message_telegram_bot else ""
         message_user = " checked" if rules.message_telegram_user else ""
         message_bark = " checked" if rules.message_bark else ""
-        call_user = " checked" if rules.call_telegram_user else ""
+        call_route = "ios" if rules.call_ios else "telegram" if rules.call_telegram_user else "none"
+        call_options = "".join(
+            f'<label><input name="call_route" type="radio" value="{value}"{" checked" if call_route == value else ""}>{label}</label>'
+            for value, label in (("none", "不转接通话"), ("telegram", "Telegram 通话"), ("ios", "iOS Rindt 通话"))
+        )
         call_bark = " checked" if rules.call_bark else ""
         record_unanswered = " checked" if rules.record_unanswered else ""
         bark_continuous = " checked" if config.bark.continuous_call else ""
@@ -890,14 +1012,15 @@ class WebAdmin:
                 <label><input name="message_telegram_user" type="checkbox"{message_user}>Telegram 用户</label>
                 <label><input name="message_bark" type="checkbox"{message_bark}>Bark</label>
               </div></div>
+              <div class="rule-row"><span>通话方式（单选）</span><div class="rule-options">{call_options}</div></div>
               <div class="rule-row"><span>收到来电时通知</span><div class="rule-options">
-                <label><input name="call_telegram_user" type="checkbox"{call_user}>Telegram 用户</label>
                 <label><input name="call_bark" type="checkbox"{call_bark}>Bark</label>
               </div></div>
-              <div class="record-rule"><label class="inline-check"><input name="record_unanswered" type="checkbox"{record_unanswered}>来电无人接听</label>
+              <div class="record-rule"><label class="inline-check"><input name="record_unanswered" type="checkbox"{record_unanswered}>Telegram 通话无人接听</label>
                 <label class="seconds"><input name="record_after_seconds" type="number" min="1" value="{rules.record_after_seconds}" required><span>秒后启用语音录制</span></label>
               </div>
             </div>
+            <p class="muted">iOS Rindt 通话需先在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。Telegram 与 iOS Rindt 通话互斥。</p>
           </section>
           <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 机器人</h2><p class="muted">用于短信通知和网页外的账户操作。</p></div></div>
             <div class="grid">
@@ -1022,9 +1145,15 @@ def _localized_error(error: object) -> str:
         "bark must enable at least one event type": "请至少选择一种 Bark 通知事件",
         "Bark rejected the notification": "Bark 拒绝了测试通知",
         "Bark connection failed": "无法连接 Bark 服务器",
+        "mobile backend requires web.enabled": "启用 iOS 接入需要开启网页服务",
+        "mobile api_token must contain at least 24 characters": "设备接入令牌至少需要 24 个字符，留空可自动生成",
+        "Telegram calls and iOS Rindt calls are mutually exclusive": "Telegram 通话与 iOS Rindt 通话只能选择一个",
+        "iOS Rindt calls require the mobile backend": "请先启用 iOS 接入；关闭接入前请将通话方式改为不转接或 Telegram",
     }
     if message in translations:
         return translations[message]
+    if message.startswith("apns ") or message.startswith("APNs "):
+        return "APNs 服务端配置尚未就绪，请联系服务器管理员"
     path_messages = {
         "accounts export not found:": "找不到账户文件：",
         "monitor binary not found:": "找不到监听程序：",
@@ -1056,6 +1185,7 @@ main{width:min(920px,calc(100% - 32px));margin:32px auto 80px}
 header{display:flex;align-items:center;gap:20px;margin-bottom:34px}.brand{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--accent);color:#fff;text-decoration:none}nav{display:flex;gap:6px;flex:1}nav a{color:var(--muted);padding:8px 13px;border-radius:9px;text-decoration:none}nav a.active{background:var(--soft);color:var(--accent)}
 h1{font-size:clamp(30px,5vw,44px);line-height:1.08;letter-spacing:-.035em;margin:4px 0}h2{font-size:20px;margin:0 0 18px}.page-intro{margin-bottom:24px}.page-intro p{color:var(--muted);margin:8px 0}.eyebrow{letter-spacing:.12em;font-size:12px;color:var(--accent);margin:0}.muted,.actions p{color:var(--muted)}
 .card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 10px 35px rgba(29,65,46,.06)}.settings,.message-list{display:grid;gap:18px}.account-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.account-import{margin-top:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.wide{grid-column:1/-1}
+.guide li{margin:10px 0}.guide a,.muted a{color:var(--accent)}.guide pre{overflow:auto;padding:16px;background:#f4f7f5;border:1px solid var(--line);border-radius:8px;line-height:1.6}.guide code{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}.table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{border-bottom:1px solid var(--line);padding:12px 8px;vertical-align:top}th{color:var(--muted)}
 label{display:grid;gap:7px}input,textarea,select{width:100%;border:1px solid #bdccc3;border-radius:10px;padding:11px 12px;background:#fbfdfc;color:var(--ink);font:inherit;outline:none}textarea{resize:vertical;min-height:120px}input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(19,122,75,.12)}
 button,.button{border:0;border-radius:10px;background:var(--accent);color:#fff;padding:11px 18px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}.quiet{background:transparent;color:var(--muted);border:1px solid var(--line)}.secondary{background:var(--soft);color:var(--accent)}.top-gap{margin-top:18px}.danger{background:#fff;color:var(--danger);border:1px solid #eccaca}
 .actions{display:flex;align-items:center;justify-content:space-between;gap:20px}.actions p{margin:0;max-width:550px}.login{max-width:440px;margin:12vh auto}.login form,.import-form,.provider-login{display:grid;gap:18px;margin-top:24px}.file-picker{position:relative;border:1px dashed #9fb4a7;border-radius:10px;padding:14px;text-align:center;color:var(--accent);cursor:pointer}.file-picker input{position:absolute;inset:0;opacity:0;cursor:pointer}.mark{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:white;margin-bottom:24px}
