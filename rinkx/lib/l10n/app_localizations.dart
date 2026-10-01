@@ -475,13 +475,22 @@ abstract class L10n {
   /// **'Call ended'**
   String get callEnded;
 
-  /// Incoming call.
+  /// No description provided for @callIncoming.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming call'**
   String get callIncoming;
 
-  /// Answer an incoming call.
+  /// No description provided for @answerCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Answer'**
   String get answerCall;
 
-  /// Decline an incoming call.
+  /// No description provided for @declineCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Decline'**
   String get declineCall;
 
   /// No description provided for @mute.
@@ -508,37 +517,70 @@ abstract class L10n {
   /// **'Speaker'**
   String get speaker;
 
-  /// Earpiece.
+  /// No description provided for @earpiece.
+  ///
+  /// In en, this message translates to:
+  /// **'Earpiece'**
   String get earpiece;
 
-  /// Audio output.
+  /// No description provided for @audioOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio output'**
   String get audioOutput;
 
-  /// Keypad.
+  /// No description provided for @keypad.
+  ///
+  /// In en, this message translates to:
+  /// **'Keypad'**
   String get keypad;
 
-  /// End call.
+  /// No description provided for @hangUp.
+  ///
+  /// In en, this message translates to:
+  /// **'End call'**
   String get hangUp;
 
-  /// Call history.
+  /// No description provided for @callHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Call history'**
   String get callHistory;
 
-  /// Incoming.
+  /// No description provided for @incomingCallType.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming'**
   String get incomingCallType;
 
-  /// Outgoing.
+  /// No description provided for @outgoingCallType.
+  ///
+  /// In en, this message translates to:
+  /// **'Outgoing'**
   String get outgoingCallType;
 
-  /// Duration.
+  /// No description provided for @callDuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Duration'**
   String get callDuration;
 
-  /// Not connected.
+  /// No description provided for @callNotConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not connected'**
   String get callNotConnected;
 
-  /// Not recorded.
+  /// No description provided for @durationNotRecorded.
+  ///
+  /// In en, this message translates to:
+  /// **'Not recorded'**
   String get durationNotRecorded;
 
-  /// Tap a record to fill the dial pad.
+  /// No description provided for @callHistoryHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a record to fill the dial pad'**
   String get callHistoryHint;
 
   /// No description provided for @recentCalls.
@@ -666,6 +708,156 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Yesterday'**
   String get yesterday;
+
+  /// No description provided for @jochenServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Jochen server'**
+  String get jochenServer;
+
+  /// No description provided for @jochenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional: receive incoming calls and SMS while Rindt is in the background. Without Jochen, Rindt connects directly while running.'**
+  String get jochenDescription;
+
+  /// No description provided for @jochenUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Server address'**
+  String get jochenUrl;
+
+  /// No description provided for @jochenToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Device access token'**
+  String get jochenToken;
+
+  /// No description provided for @jochenTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy from the Jochen web page'**
+  String get jochenTokenHint;
+
+  /// No description provided for @jochenSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save and connect'**
+  String get jochenSave;
+
+  /// No description provided for @jochenRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove server'**
+  String get jochenRemove;
+
+  /// No description provided for @jochenDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct connection'**
+  String get jochenDirect;
+
+  /// No description provided for @jochenConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to Jochen'**
+  String get jochenConnected;
+
+  /// No description provided for @jochenConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'Configured; waiting for connection'**
+  String get jochenConfigured;
+
+  /// No description provided for @jochenPushPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable notifications'**
+  String get jochenPushPermission;
+
+  /// No description provided for @jochenApnsReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Notification token registered'**
+  String get jochenApnsReady;
+
+  /// No description provided for @jochenApnsPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Notification token not available yet'**
+  String get jochenApnsPending;
+
+  /// No description provided for @jochenVoipReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming call token registered'**
+  String get jochenVoipReady;
+
+  /// No description provided for @jochenVoipPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming call token not available yet'**
+  String get jochenVoipPending;
+
+  /// No description provided for @jochenCallkit.
+  ///
+  /// In en, this message translates to:
+  /// **'System call interface (CallKit)'**
+  String get jochenCallkit;
+
+  /// No description provided for @jochenCallkitHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'CallKit may be unavailable in some regions. Calls can still use the in-app interface.'**
+  String get jochenCallkitHelp;
+
+  /// No description provided for @jochenAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscribed numbers'**
+  String get jochenAccounts;
+
+  /// No description provided for @jochenAccountsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Your signed-in numbers are registered with Jochen. Import the same accounts on the server first.'**
+  String get jochenAccountsHelp;
+
+  /// No description provided for @jochenNoAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to add a number.'**
+  String get jochenNoAccounts;
+
+  /// No description provided for @jochenInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an HTTPS address without a path, query, or password. HTTP is allowed for localhost testing.'**
+  String get jochenInvalidUrl;
+
+  /// No description provided for @jochenMissingToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the device access token from Jochen.'**
+  String get jochenMissingToken;
+
+  /// No description provided for @jochenInCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish the current call before changing the server.'**
+  String get jochenInCall;
+
+  /// No description provided for @jochenRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh connection status'**
+  String get jochenRefresh;
+
+  /// No description provided for @jochenSimulatorNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment.'**
+  String get jochenSimulatorNote;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

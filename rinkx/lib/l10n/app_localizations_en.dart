@@ -323,4 +323,85 @@ class L10nEn extends L10n {
 
   @override
   String get yesterday => 'Yesterday';
+
+  @override
+  String get jochenServer => 'Jochen server';
+
+  @override
+  String get jochenDescription =>
+      'Optional: receive incoming calls and SMS while Rindt is in the background. Without Jochen, Rindt connects directly while running.';
+
+  @override
+  String get jochenUrl => 'Server address';
+
+  @override
+  String get jochenToken => 'Device access token';
+
+  @override
+  String get jochenTokenHint => 'Copy from the Jochen web page';
+
+  @override
+  String get jochenSave => 'Save and connect';
+
+  @override
+  String get jochenRemove => 'Remove server';
+
+  @override
+  String get jochenDirect => 'Direct connection';
+
+  @override
+  String get jochenConnected => 'Connected to Jochen';
+
+  @override
+  String get jochenConfigured => 'Configured; waiting for connection';
+
+  @override
+  String get jochenPushPermission => 'Enable notifications';
+
+  @override
+  String get jochenApnsReady => 'Notification token registered';
+
+  @override
+  String get jochenApnsPending => 'Notification token not available yet';
+
+  @override
+  String get jochenVoipReady => 'Incoming call token registered';
+
+  @override
+  String get jochenVoipPending => 'Incoming call token not available yet';
+
+  @override
+  String get jochenCallkit => 'System call interface (CallKit)';
+
+  @override
+  String get jochenCallkitHelp =>
+      'CallKit may be unavailable in some regions. Calls can still use the in-app interface.';
+
+  @override
+  String get jochenAccounts => 'Subscribed numbers';
+
+  @override
+  String get jochenAccountsHelp =>
+      'Your signed-in numbers are registered with Jochen. Import the same accounts on the server first.';
+
+  @override
+  String get jochenNoAccounts => 'Sign in to add a number.';
+
+  @override
+  String get jochenInvalidUrl =>
+      'Enter an HTTPS address without a path, query, or password. HTTP is allowed for localhost testing.';
+
+  @override
+  String get jochenMissingToken => 'Enter the device access token from Jochen.';
+
+  @override
+  String get jochenInCall =>
+      'Finish the current call before changing the server.';
+
+  @override
+  String get jochenRefresh => 'Refresh connection status';
+
+  @override
+  String get jochenSimulatorNote =>
+      'Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment.';
 }

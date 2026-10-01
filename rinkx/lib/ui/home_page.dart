@@ -5,10 +5,12 @@ import 'package:rinkx/l10n/app_localizations.dart';
 
 import '../app_state.dart';
 import '../models/account.dart';
+import '../voice/ios_backend.dart';
 import '../voice/router_session.dart';
 import 'call_history_page.dart';
 import 'call_page.dart';
 import 'language_picker.dart';
+import 'jochen_settings_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.state});
@@ -1040,6 +1042,24 @@ class _AccountsTab extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (supportsIosBackend)
+                    CupertinoFormSection.insetGrouped(
+                      children: [
+                        CupertinoListTile(
+                          leading: const Icon(CupertinoIcons.cloud),
+                          title: Text(l10n.jochenServer),
+                          trailing: const CupertinoListTileChevron(),
+                          onTap: s.busy
+                              ? null
+                              : () => Navigator.of(context).push(
+                                  CupertinoPageRoute<void>(
+                                    builder: (_) =>
+                                        JochenSettingsPage(state: s),
+                                  ),
+                                ),
+                        ),
+                      ],
+                    ),
                   CupertinoFormSection.insetGrouped(
                     header: Text(l10n.language),
                     children: [

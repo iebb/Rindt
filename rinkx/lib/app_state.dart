@@ -8,6 +8,7 @@ import 'crypto/codec.dart';
 import 'models/account.dart';
 import 'session/vault.dart';
 import 'voice/dial_number.dart';
+import 'voice/ios_backend.dart';
 import 'voice/router_session.dart';
 
 bool usesAutomaticDeviceVerification(TargetPlatform platform) =>
@@ -46,6 +47,7 @@ class AppState extends ChangeNotifier {
   final vault = Vault();
   final api = CloudClient();
   final voice = RouterSession();
+  final iosBackend = IosBackend();
   late final StreamSubscription<Map<String, dynamic>> _messageSubscription;
   late final StreamSubscription<void> _voiceSubscription;
   late final StreamSubscription<void> _callRecordSubscription;
@@ -69,6 +71,8 @@ class AppState extends ChangeNotifier {
   Map<String, String>? _freeCallSession;
   bool _restoringFreeCall = false;
 
+  bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
+
   bool get requiresManualRoaming =>
       !kIsWeb && !usesAutomaticDeviceVerification(defaultTargetPlatform);
 
@@ -82,8 +86,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _storeCallRecord(Map<String, dynamic> record) async {
-    final owner = record['accountKey'] as String;
-    final saved = await vault.saveCall(owner, record);
+    final owner = _resolveEventAccountKey('${record['accountKey'] ?? ''}');
+    if (owner.isEmpty) return;
+    final saved = await vault.saveCall(owner, {...record, 'accountKey': owner});
     if (current != null && _messageAccountKey(current!) == owner) {
       callHistory = saved;
       notifyListeners();
@@ -91,6 +96,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> bootstrap() async {
+    if (supportsIosBackend) {
+      try {
+        await iosBackend.refresh();
+      } catch (error) {
+        notice = '$error';
+      }
+    }
     localeCode = await vault.loadLocale();
     notifyListeners();
     accounts = await vault.loadAll();
@@ -99,6 +111,18 @@ class AppState extends ChangeNotifier {
       api.token = current!.httpToken;
       records = await vault.loadMessages(_messageAccountKey(current!));
       callHistory = await vault.loadCalls(_messageAccountKey(current!));
+    }
+    if (supportsIosBackend) {
+      try {
+        await iosBackend.syncAccounts(
+          accounts.map((account) => account.e164).toList(),
+        );
+        await iosBackend.initialize();
+      } on PlatformException catch (error) {
+        notice = error.message ?? error.code;
+      }
+    }
+    if (current != null) {
       await _importHistory();
       await _connectCachedVoice();
       await refreshStatus();
@@ -108,10 +132,47 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> configureIosBackend({
+    required String url,
+    required String token,
+    required bool callkitEnabled,
+  }) async {
+    if (voice.inCall) {
+      throw PlatformException(
+        code: 'call_in_progress',
+        message: 'Finish the current call first.',
+      );
+    }
+    await iosBackend.configure(
+      url: url,
+      token: token,
+      deviceId: iosBackend.deviceId.isEmpty
+          ? await vault.deviceId()
+          : iosBackend.deviceId,
+      accounts: accounts.map((account) => account.e164).toList(),
+      callkitEnabled: callkitEnabled,
+    );
+    await voice.logout();
+    await _connectCachedVoice();
+    await _syncSmsAccounts();
+    notifyListeners();
+  }
+
   String _messageAccountKey(SavedAccount account) =>
       account.accountId.isNotEmpty ? account.accountId : account.mobile;
 
   String accountKey(SavedAccount account) => _messageAccountKey(account);
+
+  String _resolveEventAccountKey(String key) {
+    // A cold PushKit launch knows the E.164 number before Flutter has sent its
+    // local account IDs to the native bridge.
+    for (final account in accounts) {
+      if (key == account.e164 || key == _messageAccountKey(account)) {
+        return _messageAccountKey(account);
+      }
+    }
+    return key;
+  }
 
   RouterAccountStatus routerStatusFor(SavedAccount account) {
     final status = voice.accountStatuses[_messageAccountKey(account)];
@@ -144,7 +205,7 @@ class AppState extends ChangeNotifier {
     final incomingKey = '${message['accountKey'] ?? ''}';
     final accountKey = incomingKey.isEmpty
         ? _messageAccountKey(selected)
-        : incomingKey;
+        : _resolveEventAccountKey(incomingKey);
     final saved = await vault.saveMessage(accountKey, {
       ...message,
       'source': 'live',
@@ -416,9 +477,11 @@ class AppState extends ChangeNotifier {
       if (records.isEmpty) await _importHistory();
     });
     await _syncSmsAccounts();
-    if ('${voipStatus['status'] ?? ''}' == '0' &&
-        current!.sipPasswordEnc.isNotEmpty &&
-        !voice.loggedIn) {
+    if (current != null &&
+        !voice.loggedIn &&
+        (usesIosBackend ||
+            ('${voipStatus['status'] ?? ''}' == '0' &&
+                current!.sipPasswordEnc.isNotEmpty))) {
       try {
         await _connectVoiceSession();
       } catch (error) {
@@ -680,6 +743,14 @@ class AppState extends ChangeNotifier {
     if (force && voice.loggedIn) await voice.logout();
     if (voice.loggedIn) return true;
     final e164 = account.e164;
+    if (usesIosBackend) {
+      return voice.login(
+        e164: e164,
+        csbToken: '',
+        sipPwd: '',
+        accountKey: _messageAccountKey(account),
+      );
+    }
     var token = account.phoneLoginToken;
     if (token.isEmpty) {
       final result = await api.csbToken(e164);
@@ -699,14 +770,37 @@ class AppState extends ChangeNotifier {
   Future<void> _connectCachedVoice() async {
     final account = current;
     if (account == null ||
-        account.phoneLoginToken.isEmpty ||
-        account.sipPasswordEnc.isEmpty) {
+        (!usesIosBackend &&
+            (account.phoneLoginToken.isEmpty ||
+                account.sipPasswordEnc.isEmpty))) {
       return;
     }
     await _connectVoiceSession();
   }
 
   Future<void> _syncSmsAccounts() async {
+    if (supportsIosBackend) {
+      try {
+        await iosBackend.syncAccounts(
+          accounts.map((account) => account.e164).toList(),
+        );
+      } on PlatformException catch (error) {
+        notice = error.message ?? error.code;
+      }
+    }
+    if (usesIosBackend) {
+      await voice.syncSmsAccounts([
+        for (final account in accounts)
+          if (account.mobile != current?.mobile)
+            {
+              'accountKey': _messageAccountKey(account),
+              'e164': account.e164,
+              'password': '',
+              'sipPwd': '',
+            },
+      ]);
+      return;
+    }
     final activeMobile = current?.mobile;
     final updated = [...accounts];
     final registrations = <Map<String, String>>[];
@@ -832,6 +926,7 @@ class AppState extends ChangeNotifier {
     } else {
       callHistory = [];
     }
+    await _syncSmsAccounts();
     notifyListeners();
     return n;
   }
@@ -842,6 +937,7 @@ class AppState extends ChangeNotifier {
     _voiceSubscription.cancel();
     _callRecordSubscription.cancel();
     voice.dispose();
+    iosBackend.dispose();
     super.dispose();
   }
 }

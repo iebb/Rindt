@@ -317,4 +317,81 @@ class L10nZh extends L10n {
 
   @override
   String get yesterday => '昨天';
+
+  @override
+  String get jochenServer => 'Jochen 服务器';
+
+  @override
+  String get jochenDescription => '可选：让 Rindt 在后台也能收到来电和短信通知。未添加时继续使用手机直连。';
+
+  @override
+  String get jochenUrl => '服务器地址';
+
+  @override
+  String get jochenToken => '设备接入令牌';
+
+  @override
+  String get jochenTokenHint => '从 Jochen 网页复制';
+
+  @override
+  String get jochenSave => '保存并连接';
+
+  @override
+  String get jochenRemove => '移除服务器';
+
+  @override
+  String get jochenDirect => '手机直连';
+
+  @override
+  String get jochenConnected => '已连接 Jochen';
+
+  @override
+  String get jochenConfigured => '已配置，等待连接';
+
+  @override
+  String get jochenPushPermission => '开启通知权限';
+
+  @override
+  String get jochenApnsReady => '已取得通知令牌';
+
+  @override
+  String get jochenApnsPending => '尚未取得通知令牌';
+
+  @override
+  String get jochenVoipReady => '已取得来电推送令牌';
+
+  @override
+  String get jochenVoipPending => '尚未取得来电推送令牌';
+
+  @override
+  String get jochenCallkit => '系统通话界面（CallKit）';
+
+  @override
+  String get jochenCallkitHelp => '部分地区无法使用 CallKit，仍可使用应用内通话界面。';
+
+  @override
+  String get jochenAccounts => '接收通知的号码';
+
+  @override
+  String get jochenAccountsHelp => '已登录号码会与 Jochen 关联。请先在服务器导入相同账号。';
+
+  @override
+  String get jochenNoAccounts => '登录后自动关联号码。';
+
+  @override
+  String get jochenInvalidUrl =>
+      '请输入 HTTPS 地址，不包含路径、查询参数或密码。本机测试可使用 localhost 的 HTTP 地址。';
+
+  @override
+  String get jochenMissingToken => '请输入 Jochen 提供的设备接入令牌。';
+
+  @override
+  String get jochenInCall => '请结束当前通话后再修改服务器。';
+
+  @override
+  String get jochenRefresh => '刷新连接状态';
+
+  @override
+  String get jochenSimulatorNote =>
+      '推送令牌需要 Apple 签名及受支持的设备。TestFlight 使用生产推送环境。';
 }

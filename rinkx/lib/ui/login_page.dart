@@ -4,6 +4,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
 
 import '../app_state.dart';
+import '../voice/ios_backend.dart';
+import 'jochen_settings_page.dart';
 import 'language_picker.dart';
 import 'slider_captcha.dart';
 
@@ -259,6 +261,17 @@ class _LoginPageState extends State<LoginPage> {
                       )
                     : Text(l10n.continueAction),
               ),
+              if (supportsIosBackend)
+                CupertinoButton(
+                  onPressed: s.busy
+                      ? null
+                      : () => Navigator.of(context).push(
+                          CupertinoPageRoute<void>(
+                            builder: (_) => JochenSettingsPage(state: s),
+                          ),
+                        ),
+                  child: Text(l10n.jochenServer),
+                ),
             ],
           ),
         ),
