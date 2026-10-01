@@ -98,6 +98,20 @@ void main() {
           messages.every((message) => message['source'] == 'history'),
           isTrue,
         );
+        // Switching the selected account must not remove the backend device
+        // registration or break its background connection.
+        await voice.logout();
+        expect(
+          await voice
+              .login(
+                e164: fixtureAccount,
+                csbToken: '',
+                sipPwd: '',
+                accountKey: 'fixture-account',
+              )
+              .timeout(const Duration(seconds: 20)),
+          isTrue,
+        );
         final response = await client.post(
           Uri.parse('$fixtureUrl/__fixture/event'),
           headers: headers,

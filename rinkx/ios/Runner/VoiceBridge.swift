@@ -170,6 +170,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     case "stopRecording": audio.stopRecording { path in DispatchQueue.main.async { self.current?.recording = false; self.emitCall(); result(path) } }
     case "logout":
       if current != nil { command("hangup_call"); endCall() }
+      if let handle = handles.removeValue(forKey: selected) {
+        RindtStop(handle); online.remove(selected)
+      }
+      credentials.removeValue(forKey: selected)
       selected = ""; result(nil)
     default: result(FlutterMethodNotImplemented)
     }
@@ -193,6 +197,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private func prepareAccount(_ args: [String: Any]) {
     guard let account = args["e164"] as? String else { return }
     accountKeys[account] = args["accountKey"] as? String ?? account
+    if let previous = credentials[account], let handle = handles[account] {
+      let changed = ["password", "sipPwd", "rootDer"].contains { (previous[$0] as? String) != (args[$0] as? String) }
+        || (previous["registerGateway"] as? Bool ?? true) != (args["registerGateway"] as? Bool ?? true)
+      if changed { RindtStop(handle); handles.removeValue(forKey: account); online.remove(account) }
+    }
     credentials[account] = args
     if usesBackend(account) { if online.contains(account) { emitStatus(account, state: "online") }; return }
     guard handles[account] == nil, let root = args["rootDer"] as? String,
