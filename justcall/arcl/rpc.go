@@ -29,6 +29,7 @@ const (
 	CmdUpdateStatus     = "updateStatus.SipGatewayPub.SipGateway"
 	CmdCreateCall       = "create.CallServerEx.CallEx"
 	CmdAcceptCall       = "accept.CallServerEx.CallEx"
+	CmdInformCall       = "inform.CallServerEx.CallEx"
 	CmdReleaseCall      = "release.CallServerEx.CallEx"
 	DefaultDomain       = "102286.cloud.justalk.com"
 	DefaultRouterID     = 30682

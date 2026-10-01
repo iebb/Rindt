@@ -373,6 +373,16 @@ func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 		lower := strings.ToLower(request.Command)
 		for _, terminal := range []string{"terminated", "didterm", "released", "canceled", "rejected", "ended", "disconnected"} {
 			if strings.Contains(lower, terminal) {
+				reason := firstMetadata(event.Fields, "RseEx.Reason", "reason")
+				description := firstMetadata(event.Fields, "RseEx.Description", "description")
+				keys := make([]string, 0, len(event.Fields))
+				for key := range event.Fields {
+					keys = append(keys, key)
+				}
+				sort.Strings(keys)
+				log.Printf("account %d: remote call release reason=%q description=%q sip_code=%q ocs_code=%q fields=%s", controller.index,
+					reason, description, firstMetadata(event.Fields, "sipCode", "SipCode"),
+					firstMetadata(event.Fields, "ocsCode", "OcsCode"), strings.Join(keys, ","))
 				controller.finishCall("remote_hangup", false)
 				break
 			}
