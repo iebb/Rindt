@@ -23,7 +23,12 @@ class _JochenSettingsPageState extends State<JochenSettingsPage> {
   @override
   void initState() {
     super.initState();
+    widget.state.iosBackend.addListener(_statusChanged);
     _load();
+  }
+
+  void _statusChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -45,7 +50,13 @@ class _JochenSettingsPageState extends State<JochenSettingsPage> {
     try {
       await operation();
     } on PlatformException catch (error) {
-      if (mounted) setState(() => _error = error.message ?? error.code);
+      if (mounted) {
+        setState(
+          () => _error = error.code == 'notifications_denied'
+              ? L10n.of(context).jochenNotificationsDenied
+              : error.message ?? error.code,
+        );
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -84,6 +95,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage> {
 
   @override
   void dispose() {
+    widget.state.iosBackend.removeListener(_statusChanged);
     _url.dispose();
     _token.dispose();
     super.dispose();

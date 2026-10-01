@@ -52,9 +52,12 @@ class RouterSession {
   Duration get callDuration => _callClock.elapsed;
   bool answering = false;
   int _callRevision = 0;
+  void Function(Map<String, dynamic>)? onBackendStatus;
 
   Future<dynamic> _onNativeMethod(MethodCall call) async {
-    if (call.method == 'smsMessage' && call.arguments is Map) {
+    if (call.method == 'backendStatus' && call.arguments is Map) {
+      onBackendStatus?.call(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'smsMessage' && call.arguments is Map) {
       _messages.add(Map<String, dynamic>.from(call.arguments as Map));
     } else if (call.method == 'accountStatus' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);

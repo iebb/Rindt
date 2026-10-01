@@ -36,6 +36,7 @@ Future<({String token, String detail})> requestDeviceVerificationToken(
 
 class AppState extends ChangeNotifier {
   AppState() {
+    voice.onBackendStatus = iosBackend.updateStatus;
     _messageSubscription = voice.messages
         .asyncMap(_storeIncomingMessage)
         .listen(null);

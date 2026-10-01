@@ -131,5 +131,6 @@
   "jochenMissingToken": "Enter the device access token from Jochen.",
   "jochenInCall": "Finish the current call before changing the server.",
   "jochenRefresh": "Refresh connection status",
-  "jochenSimulatorNote": "Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment."
+  "jochenSimulatorNote": "Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment.",
+  "jochenNotificationsDenied": "Enable notifications for Rindt in iOS Settings."
 }

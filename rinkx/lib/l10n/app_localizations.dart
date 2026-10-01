@@ -858,6 +858,12 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment.'**
   String get jochenSimulatorNote;
+
+  /// No description provided for @jochenNotificationsDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable notifications for Rindt in iOS Settings.'**
+  String get jochenNotificationsDenied;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

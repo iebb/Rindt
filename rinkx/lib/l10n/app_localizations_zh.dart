@@ -394,4 +394,7 @@ class L10nZh extends L10n {
   @override
   String get jochenSimulatorNote =>
       '推送令牌需要 Apple 签名及受支持的设备。TestFlight 使用生产推送环境。';
+
+  @override
+  String get jochenNotificationsDenied => '请在 iOS 系统设置中为 Rindt 开启通知权限。';
 }

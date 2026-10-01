@@ -131,5 +131,6 @@
   "jochenMissingToken": "请输入 Jochen 提供的设备接入令牌。",
   "jochenInCall": "请结束当前通话后再修改服务器。",
   "jochenRefresh": "刷新连接状态",
-  "jochenSimulatorNote": "推送令牌需要 Apple 签名及受支持的设备。TestFlight 使用生产推送环境。"
+  "jochenSimulatorNote": "推送令牌需要 Apple 签名及受支持的设备。TestFlight 使用生产推送环境。",
+  "jochenNotificationsDenied": "请在 iOS 系统设置中为 Rindt 开启通知权限。"
 }

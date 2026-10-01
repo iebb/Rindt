@@ -404,4 +404,8 @@ class L10nEn extends L10n {
   @override
   String get jochenSimulatorNote =>
       'Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment.';
+
+  @override
+  String get jochenNotificationsDenied =>
+      'Enable notifications for Rindt in iOS Settings.';
 }

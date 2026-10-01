@@ -18,7 +18,13 @@ class IosBackend extends ChangeNotifier {
   bool get callkitEnabled => _value['callkitEnabled'] != false;
   bool get hasApnsToken => '${_value['apnsToken'] ?? ''}'.isNotEmpty;
   bool get hasVoipToken => '${_value['voipToken'] ?? ''}'.isNotEmpty;
-  String get status => '${_value['status'] ?? ''}';
+  String get status =>
+      '${_value['pushError'] ?? _value['callkitError'] ?? _value['status'] ?? ''}';
+
+  void updateStatus(Map<String, dynamic> value) {
+    _value = value;
+    notifyListeners();
+  }
 
   static String? normalizeUrl(String value) {
     final uri = Uri.tryParse(value.trim());
@@ -81,7 +87,10 @@ class IosBackend extends ChangeNotifier {
 
   Future<void> requestNotifications() async {
     if (!supportsIosBackend) return;
-    await _channel.invokeMethod<void>('requestPushPermissions');
+    final granted = await _channel.invokeMethod<bool>('requestPushPermissions');
+    if (granted == false) {
+      throw PlatformException(code: 'notifications_denied');
+    }
     await refresh();
   }
 }
