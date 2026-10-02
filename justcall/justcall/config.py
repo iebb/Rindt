@@ -216,12 +216,9 @@ def validate_runtime(config: Config) -> None:
 
 
 def telegram_enabled(config: Config) -> bool:
-    # An iOS-only installation can leave Telegram completely unconfigured, but
-    # selecting a Telegram destination must never silently discard its events.
+    # Retained credentials do not enable a destination the user has turned off.
     return (
-        not config.mobile.enabled
-        or bool(config.api_key or config.api_id or config.bot_token)
-        or config.notifications.call_telegram_user
+        config.notifications.call_telegram_user
         or config.notifications.message_telegram_bot
         or config.notifications.message_telegram_user
     )
