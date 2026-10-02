@@ -38,6 +38,7 @@ from .config import (
     validate_settings,
 )
 from .notifications import send_bark
+from . import __version__
 from .accounts import (
     MAX_ACCOUNT_IMPORT_BYTES,
     account_key as _account_key,
@@ -1082,7 +1083,8 @@ class WebAdmin:
     def _page(self, title: str, body: str, status: int = 200) -> web.Response:
         document = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} · Jochen</title>
-        <style>{_CSS}</style></head><body><main>{body}</main></body></html>"""
+        <style>{_CSS}</style></head><body><main>{body}
+        <footer class="site-footer">Jochen {_h(__version__)}</footer></main></body></html>"""
         return web.Response(text=document, content_type="text/html", status=status)
 
 
@@ -1203,6 +1205,7 @@ _CSS = """
 *{box-sizing:border-box;font-weight:400!important}
 body{margin:0;background:#f4f7f5;color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 main{width:min(920px,calc(100% - 32px));margin:32px auto 80px}
+.site-footer{margin-top:32px;text-align:center;color:var(--muted);font-size:13px}
 header{display:flex;align-items:center;gap:20px;margin-bottom:34px}.brand{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--accent);color:#fff;text-decoration:none}nav{display:flex;gap:6px;flex:1}nav a{color:var(--muted);padding:8px 13px;border-radius:9px;text-decoration:none}nav a.active{background:var(--soft);color:var(--accent)}
 h1{font-size:clamp(30px,5vw,44px);line-height:1.08;letter-spacing:-.035em;margin:4px 0}h2{font-size:20px;margin:0 0 18px}.page-intro{margin-bottom:24px}.page-intro p{color:var(--muted);margin:8px 0}.eyebrow{letter-spacing:.12em;font-size:12px;color:var(--accent);margin:0}.muted,.actions p{color:var(--muted)}
 .card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 10px 35px rgba(29,65,46,.06)}.settings,.message-list{display:grid;gap:18px}.account-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.account-import{margin-top:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.wide{grid-column:1/-1}
