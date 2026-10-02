@@ -10,6 +10,90 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets(
+    'incoming calls cover an account form and return to it after hangup',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      rootBundle.clear();
+      const channel = MethodChannel('rinkx/voice');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => switch (call.method) {
+          'getBackend' => {'deviceId': 'test-device'},
+          _ => {'capacity': 0},
+        },
+      );
+      final state = AppState();
+      await state.ready;
+      const first = SavedAccount(
+        mobile: '13800000001',
+        countryCode: '86',
+        httpToken: '',
+        accountId: 'first',
+      );
+      const second = SavedAccount(
+        mobile: '13800000002',
+        countryCode: '86',
+        httpToken: '',
+        accountId: 'second',
+      );
+      state.accounts = [first, second];
+      state.current = first;
+      await tester.pumpWidget(
+        CupertinoApp(
+          locale: const Locale('en'),
+          localizationsDelegates: const [
+            L10n.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+          ],
+          supportedLocales: L10n.supportedLocales,
+          builder: (context, child) => ListenableBuilder(
+            listenable: state,
+            builder: (context, _) => Stack(
+              children: [
+                child!,
+                if (state.voice.inCall) ActiveCallOverlay(state: state),
+              ],
+            ),
+          ),
+          home: const CupertinoPageScaffold(
+            child: Center(child: Text('Account verification form')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> call(String status) => messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('callState', {
+            'callId': 99,
+            'state': status,
+            'accountKey': 'second',
+            'number': '10086',
+          }),
+        ),
+        (_) {},
+      );
+      await call('incoming');
+      await tester.pumpAndSettle();
+      expect(find.text(second.display), findsOneWidget);
+      expect(state.current, first);
+      await call('ended');
+      await tester.pumpAndSettle();
+      expect(find.text(second.display), findsNothing);
+      expect(find.text('Account verification form'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      state.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'open SMS conversation updates live and closes when switching accounts',
     (tester) async {
       SharedPreferences.setMockInitialValues({});

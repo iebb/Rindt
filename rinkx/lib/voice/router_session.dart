@@ -49,6 +49,7 @@ class RouterSession {
   bool get inCall => callId != null && callState != 'ended';
   bool get connectedCall => inCall && callState == 'connected';
   bool get incomingCall => inCall && callState == 'incoming';
+  String get callAccountKey => _callAccountKey;
   Duration get callDuration => _callClock.elapsed;
   bool answering = false;
   int _callRevision = 0;
@@ -194,7 +195,11 @@ class RouterSession {
       status = '${result?['status'] ?? (loggedIn ? 'registered' : 'failed')}';
       updateAccountStatus(
         accountKey,
-        loggedIn ? 'online' : (status == 'connecting' || status == 'offline') ? status : 'failed',
+        loggedIn
+            ? 'online'
+            : (status == 'connecting' || status == 'offline')
+            ? status
+            : 'failed',
         detail: loggedIn ? '' : status,
       );
       return loggedIn;

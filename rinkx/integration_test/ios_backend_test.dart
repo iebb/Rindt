@@ -23,7 +23,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'native iOS connects, backfills SMS and rejects a Jochen call',
+    'native iOS preserves call control and SMS delivery during and after calls',
     (tester) async {
       if (fixtureUrl.isEmpty) return;
       await tester.pumpWidget(
@@ -145,6 +145,68 @@ void main() {
         }
         expect(delivered, isTrue);
         expect(voice.inCall, isFalse);
+
+        Future<void> waitUntil(bool Function() condition) async {
+          final until = DateTime.now().add(const Duration(seconds: 10));
+          while (!condition() && DateTime.now().isBefore(until)) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          expect(condition(), isTrue, reason: 'Call/SMS state did not arrive');
+        }
+
+        // Exercise the real outgoing request ID, followed by synthetic provider
+        // connection events. No external phone number is contacted by fixture.
+        expect(
+          await voice.dial('+85255551234').timeout(const Duration(seconds: 10)),
+          isTrue,
+        );
+        final outgoingStatus =
+            jsonDecode(
+                  (await client.get(
+                    Uri.parse('$fixtureUrl/__fixture/status'),
+                    headers: headers,
+                  )).body,
+                )
+                as Map<String, dynamic>;
+        final outgoingCall = Map<String, dynamic>.from(
+          (outgoingStatus['calls'] as List).single as Map,
+        );
+        await client.post(
+          Uri.parse('$fixtureUrl/__fixture/event'),
+          headers: headers,
+          body: jsonEncode({...outgoingCall, 'state': 'connected'}),
+        );
+        await waitUntil(() => voice.connectedCall);
+        final duringID = '$callId-during';
+        for (var duplicate = 0; duplicate < 2; duplicate++) {
+          await client.post(
+            Uri.parse('$fixtureUrl/__fixture/event'),
+            headers: headers,
+            body: jsonEncode({
+              'type': 'sms',
+              'event_id': duringID,
+              'text': 'SMS during call',
+            }),
+          );
+        }
+        await waitUntil(() => messages.any((m) => m['messageId'] == duringID));
+        expect(messages.where((m) => m['messageId'] == duringID), hasLength(1));
+        expect(voice.connectedCall, isTrue);
+        await voice.hangup();
+        await waitUntil(() => !voice.inCall);
+        final afterID = '$callId-after';
+        await client.post(
+          Uri.parse('$fixtureUrl/__fixture/event'),
+          headers: headers,
+          body: jsonEncode({
+            'type': 'sms',
+            'event_id': afterID,
+            'text': 'SMS after call',
+          }),
+        );
+        await waitUntil(() => messages.any((m) => m['messageId'] == afterID));
+        expect(messages.where((m) => m['messageId'] == afterID), hasLength(1));
+        expect(voice.loggedIn, isTrue);
         await backend.configure(
           url: '',
           token: '',

@@ -35,6 +35,7 @@ void main() {
         'accountKey': 'second-account',
       });
       await event({'callId': 12, 'state': 'connected'});
+      expect(voice.callAccountKey, 'second-account');
       await event({'callId': 12, 'state': 'ended'});
       await Future<void>.delayed(Duration.zero);
       expect(records.last['accountKey'], 'second-account');

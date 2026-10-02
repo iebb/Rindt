@@ -14,6 +14,16 @@ import 'call_page.dart';
 import 'language_picker.dart';
 import 'jochen_settings_page.dart';
 
+SavedAccount? _callAccount(AppState state) =>
+    state.accounts
+        .where(
+          (account) =>
+              state.accountKey(account) == state.voice.callAccountKey ||
+              account.e164 == state.voice.callAccountKey,
+        )
+        .firstOrNull ??
+    state.current;
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.state});
   final AppState state;
@@ -29,23 +39,22 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    widget.state.addListener(_showCallTab);
+    widget.state.addListener(_callChanged);
   }
 
-  void _showCallTab() {
+  void _callChanged() {
     final voice = widget.state.voice;
     if (!voice.inCall) {
       _presentedCallId = null;
     } else if (_presentedCallId != voice.callId) {
       _presentedCallId = voice.callId;
       FocusManager.instance.primaryFocus?.unfocus();
-      _tabs.index = 1;
     }
   }
 
   @override
   void dispose() {
-    widget.state.removeListener(_showCallTab);
+    widget.state.removeListener(_callChanged);
     _tabs.dispose();
     super.dispose();
   }
@@ -91,47 +100,63 @@ class _HomePageState extends State<HomePage> {
               ? const SizedBox.shrink()
               : IncomingToast(state: s),
         ),
-        ListenableBuilder(
-          listenable: s,
-          builder: (context, _) => s.voice.inCall
-              ? Positioned.fill(
-                  child: CallPage(
-                    key: ValueKey(s.voice.callId),
-                    voice: s.voice,
-                    accountHeader: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _AccountAvatar(account: s.current, size: 28),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            s.current?.display ?? 'Rindt',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ],
-                    ),
-                    callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
-                    keypad: Column(
-                      children: [
-                        for (final row in const [
-                          [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
-                          [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
-                          [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
-                          [('*', ''), ('0', '+'), ('#', '')],
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: _DialRow(keys: row, onPressed: s.voice.sendDtmf),
-                          ),
-                      ],
-                    ),
-                  ),
-                )
-              : const SizedBox.shrink(),
-        ),
+        if (!supportsIosBackend) ActiveCallOverlay(state: s),
       ],
+    );
+  }
+}
+
+class ActiveCallOverlay extends StatelessWidget {
+  const ActiveCallOverlay({super.key, required this.state});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state;
+    if (s.voice.inCall) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) FocusManager.instance.primaryFocus?.unfocus();
+      });
+    }
+    return ListenableBuilder(
+      listenable: s,
+      builder: (context, _) => s.voice.inCall
+          ? Positioned.fill(
+              child: CallPage(
+                key: ValueKey(s.voice.callId),
+                voice: s.voice,
+                accountHeader: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _AccountAvatar(account: _callAccount(s), size: 28),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _callAccount(s)?.display ?? 'Rindt',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+                callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
+                keypad: Column(
+                  children: [
+                    for (final row in const [
+                      [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
+                      [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
+                      [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
+                      [('*', ''), ('0', '+'), ('#', '')],
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _DialRow(keys: row, onPressed: s.voice.sendDtmf),
+                      ),
+                  ],
+                ),
+              ),
+            )
+          : const SizedBox.shrink(),
     );
   }
 }
