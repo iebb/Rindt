@@ -70,7 +70,9 @@ List<SavedAccount> mergeJochenAccounts(
 }
 
 class AppState extends ChangeNotifier {
-  AppState({IosBackend? iosBackend}) : iosBackend = iosBackend ?? IosBackend() {
+  AppState({IosBackend? iosBackend, Vault? vault})
+    : iosBackend = iosBackend ?? IosBackend(),
+      vault = vault ?? Vault() {
     voice.onBackendStatus = this.iosBackend.updateStatus;
     _messageSubscription = voice.messages
         .asyncMap(_storeIncomingMessage)
@@ -82,7 +84,7 @@ class AppState extends ChangeNotifier {
     ready = bootstrap();
   }
 
-  final vault = Vault();
+  final Vault vault;
   final api = CloudClient();
   final voice = RouterSession();
   final IosBackend iosBackend;
@@ -505,7 +507,12 @@ class AppState extends ChangeNotifier {
       ...message,
       'source': message['source'] ?? 'live',
     });
-    if (_messageAccountKey(selected) == accountKey) records = saved;
+    if (current != null && _messageAccountKey(current!) == accountKey) {
+      records = saved;
+    }
+    // Storage changes must reach an open conversation even when APNs already
+    // showed the notification or another banner is still on screen.
+    notifyListeners();
     if (duplicate ||
         message['source'] == 'history' ||
         message['notificationPresented'] == true) {
@@ -513,7 +520,6 @@ class AppState extends ChangeNotifier {
         await iosBackend.claimMessagePresentation(id);
         await iosBackend.acknowledgeMessage(message);
       }
-      notifyListeners();
       return;
     }
     if (supportsIosBackend) {

@@ -327,12 +327,20 @@ class _InboxTab extends StatelessWidget {
                     final thread = threads[i];
                     return CupertinoButton(
                       padding: EdgeInsets.zero,
-                      onPressed: () => Navigator.of(context).push(
-                        CupertinoPageRoute(
-                          builder: (_) =>
-                              _ThreadPage(state: state, thread: thread),
-                        ),
-                      ),
+                      onPressed: () {
+                        final account = state.current;
+                        if (account == null) return;
+                        final owner = state.accountKey(account);
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => _ThreadPage(
+                              state: state,
+                              thread: thread,
+                              accountKey: owner,
+                            ),
+                          ),
+                        );
+                      },
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                         child: Row(
@@ -414,14 +422,59 @@ class _SyncBadge extends StatelessWidget {
   }
 }
 
-class _ThreadPage extends StatelessWidget {
-  const _ThreadPage({required this.state, required this.thread});
+class _ThreadPage extends StatefulWidget {
+  const _ThreadPage({
+    required this.state,
+    required this.thread,
+    required this.accountKey,
+  });
   final AppState state;
   final _Thread thread;
+  final String accountKey;
+
+  @override
+  State<_ThreadPage> createState() => _ThreadPageState();
+}
+
+class _ThreadPageState extends State<_ThreadPage> {
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_changed);
+  }
+
+  void _changed() {
+    final current = widget.state.current;
+    if (current == null ||
+        widget.state.accountKey(current) != widget.accountKey) {
+      if (_closing) return;
+      _closing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
+      });
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_changed);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final rows = state.records
+    final state = widget.state;
+    final thread = widget.thread;
+    final records =
+        state.current != null &&
+            state.accountKey(state.current!) == widget.accountKey
+        ? state.records
+        : <Map<String, dynamic>>[];
+    final rows = records
         .where((row) => '${row['userId']}' == thread.userId)
         .toList()
         .reversed

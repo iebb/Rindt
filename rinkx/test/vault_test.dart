@@ -6,6 +6,24 @@ import 'package:rinkx/voice/dial_number.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test(
+    'overlapping history and live SMS writes retain both deliveries',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final vault = Vault();
+      await Future.wait([
+        vault.saveMessages('account-a', [
+          {'messageId': 'history', 'sentTime': 1},
+        ]),
+        vault.saveMessage('account-a', {'messageId': 'live', 'sentTime': 2}),
+      ]);
+      expect(
+        (await vault.loadMessages('account-a')).map((row) => row['messageId']),
+        ['live', 'history'],
+      );
+    },
+  );
+
   test('persists a supported locale', () async {
     SharedPreferences.setMockInitialValues({});
     final vault = Vault();

@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../models/account.dart';
 
 class Vault {
+  Future<void> _messageWrite = Future<void>.value();
   static const _accountsKey = 'rinkx.accounts';
   static const _activeKey = 'rinkx.active';
   static const _deviceKey = 'rinkx.device_id';
@@ -126,6 +127,22 @@ class Vault {
   ) => saveMessages(accountKey, [message]);
 
   Future<List<Map<String, dynamic>>> saveMessages(
+    String accountKey,
+    List<Map<String, dynamic>> incoming,
+  ) {
+    // Backfill and live delivery can overlap while account sync completes.
+    // Serialize each read/merge/write so neither replaces the other's messages.
+    final write = _messageWrite.then(
+      (_) => _saveMessages(accountKey, incoming),
+    );
+    _messageWrite = write.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return write;
+  }
+
+  Future<List<Map<String, dynamic>>> _saveMessages(
     String accountKey,
     List<Map<String, dynamic>> incoming,
   ) async {
