@@ -6,7 +6,7 @@ import re
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from justcall.config import load_config, telegram_enabled, validate_runtime
+from justcall.config import load_config, telegram_enabled, validate_runtime, validate_settings
 from justcall.daemon import DeliveryStore
 from justcall.mobile import MobileBackend
 from justcall.web import WebAdmin
@@ -97,6 +97,69 @@ def test_bark_test_and_failed_save_keep_unsaved_form_without_claiming_saved(tmp_
             assert 'value="new group"' in page
             assert 'value="typed-key"' in page
             assert config.path.read_bytes() == before
+        finally:
+            await client.close()
+            await admin.close()
+    asyncio.run(exercise())
+
+
+def test_web_reloads_wait_for_calls_but_rename_and_password_do_not_reload(tmp_path):
+    async def exercise():
+        config = configuration(tmp_path)
+        mobile = MobileBackend(config)
+        mobile.devices = {"phone": device()}
+        admin, client, csrf = await logged_in_admin(config, mobile)
+        admin.calls_active = lambda: True
+        reloads = []
+        admin._schedule_reload = lambda: reloads.append(True)
+        original_config = config.path.read_bytes()
+        original_accounts = config.accounts.read_bytes()
+        try:
+            response = await client.post("/save", data=form(csrf, bark_group="changed"))
+            assert response.status == 400
+            assert "通话结束后保存" in await response.text()
+            assert config.path.read_bytes() == original_config
+            response = await client.post("/accounts/import", data={"csrf": csrf, "account_json": json.dumps({"accounts": [{"mobile": "13800000002", "country_code": "86"}]})})
+            assert response.status == 400
+            assert config.accounts.read_bytes() == original_accounts
+            response = await client.post("/mobile/save", data={"csrf": csrf, "mobile_enabled": "on", "apns_bundle_id": "com.example.changed"})
+            assert response.status == 400
+            assert config.path.read_bytes() == original_config
+            response = await client.post("/accounts/update", data={"csrf": csrf, "index": "0", "action": "update", "label": "Renamed"})
+            assert response.status == 200
+            assert json.loads(config.accounts.read_text())["accounts"][0]["label"] == "Renamed"
+            response = await client.post("/save", data=form(csrf, new_password="changed-password", confirm_password="changed-password"))
+            assert response.status == 200
+            assert not reloads
+            assert not admin.reloading and not mobile.reloading
+            assert (await client.get("/", allow_redirects=False)).status == 200
+            admin.calls_active = lambda: False
+            response = await client.post("/save", data=form(csrf, bark_group="changed"))
+            assert response.status == 200
+            assert reloads == [True]
+            assert admin.reloading and mobile.reloading
+            with pytest.raises(RuntimeError, match="正在更新"):
+                await mobile.command("phone", {"type": "dial_call"})
+        finally:
+            await client.close()
+            await admin.close()
+            await mobile.close()
+    asyncio.run(exercise())
+
+
+def test_settings_can_be_saved_before_accounts_and_runtime_files_exist(tmp_path):
+    async def exercise():
+        config = configuration(tmp_path)
+        for path in (config.accounts, config.monitor, config.ca):
+            path.unlink()
+        validate_settings(config)
+        with pytest.raises(ValueError, match="accounts export not found"):
+            validate_runtime(config)
+        admin, client, csrf = await logged_in_admin(config)
+        try:
+            response = await client.post("/save", data=form(csrf, new_password="first-new-password", confirm_password="first-new-password"))
+            assert response.status == 200
+            assert load_config(config.path).web.password == "first-new-password"
         finally:
             await client.close()
             await admin.close()

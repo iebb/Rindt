@@ -27,6 +27,8 @@ async def serve(config_path: pathlib.Path) -> None:
         reload_requested = asyncio.Event()
         mobile = MobileBackend(config, on_accounts_saved=reload_requested.set) if getattr(getattr(config, "mobile", None), "enabled", False) else None
         admin = WebAdmin(config, reload_requested.set, mobile) if config.web.enabled else None
+        if admin is not None:
+            admin.calls_active = lambda: bool(mobile and (mobile.calls or mobile.outgoing or mobile.other_calls_active()))
         bridge: asyncio.Task[None] | None = None
         reloader: asyncio.Task[bool] | None = None
         try:
@@ -41,7 +43,7 @@ async def serve(config_path: pathlib.Path) -> None:
                 await reload_requested.wait()
                 log.info("configuration saved; retrying call bridge")
                 continue
-            bridge = asyncio.create_task(run(config, mobile) if mobile else run(config), name="call-bridge")
+            bridge = asyncio.create_task(run(config, mobile, admin), name="call-bridge")
             if admin is None:
                 await bridge
                 return
@@ -168,13 +170,19 @@ class _NoTelegramSink:
     incoming_call = call_audio = status = balance = sms
 
 
-async def run(config: Config, mobile: MobileBackend | None = None) -> None:
+async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdmin | None = None) -> None:
     validate_runtime(config)
     deliveries = DeliveryStore(config.session.parent / "events.sqlite3")
     sink = TelegramSink(config, deliveries) if telegram_enabled(config) else _NoTelegramSink()
-    if mobile is not None and isinstance(sink, TelegramSink):
-        mobile.other_calls_active = lambda: sink.call_in_progress
-        sink.can_start_calls = lambda: not mobile.reloading
+    if isinstance(sink, TelegramSink):
+        if mobile is not None:
+            mobile.other_calls_active = lambda: sink.call_in_progress
+        sink.can_start_calls = lambda: not (mobile and mobile.reloading) and not (admin and admin.reloading)
+    if admin is not None:
+        admin.calls_active = lambda: bool(
+            (mobile and (mobile.calls or mobile.outgoing))
+            or (isinstance(sink, TelegramSink) and sink.call_in_progress)
+        )
     notifications = NotificationManager(config.bark, config.notifications)
     process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[None] | None = None

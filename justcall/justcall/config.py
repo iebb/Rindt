@@ -181,6 +181,18 @@ def load_config(path: str | pathlib.Path) -> Config:
 
 
 def validate_runtime(config: Config) -> None:
+    validate_settings(config)
+    if not config.accounts.is_file():
+        raise ValueError(f"accounts export not found: {config.accounts}")
+    if not config.monitor.is_file():
+        raise ValueError(f"monitor binary not found: {config.monitor}")
+    if not config.ca.is_file():
+        raise ValueError(f"Router CA not found: {config.ca}")
+    validate_apns(config.apns)
+
+
+def validate_settings(config: Config) -> None:
+    """Validate editable settings without requiring a running installation."""
     if config.notifications.call_ios and config.notifications.call_telegram_user:
         raise ValueError("Telegram calls and iOS Rindt calls are mutually exclusive")
     use_telegram = telegram_enabled(config)
@@ -194,12 +206,6 @@ def validate_runtime(config: Config) -> None:
         raise ValueError("telegram allowed_user_ids must contain positive user IDs")
     if config.notifications.record_after_seconds <= 0:
         raise ValueError("jochen record_after_seconds must be positive")
-    if not config.accounts.is_file():
-        raise ValueError(f"accounts export not found: {config.accounts}")
-    if not config.monitor.is_file():
-        raise ValueError(f"monitor binary not found: {config.monitor}")
-    if not config.ca.is_file():
-        raise ValueError(f"Router CA not found: {config.ca}")
     if config.web.enabled:
         if not config.web.host:
             raise ValueError("web host is required")
@@ -212,7 +218,6 @@ def validate_runtime(config: Config) -> None:
         enabled=config.notifications.message_bark or config.notifications.call_bark,
     )
     validate_mobile(config)
-    validate_apns(config.apns)
 
 
 def telegram_enabled(config: Config) -> bool:

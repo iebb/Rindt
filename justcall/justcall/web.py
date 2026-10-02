@@ -35,6 +35,7 @@ from .config import (
     validate_bark,
     validate_mobile,
     validate_runtime,
+    validate_settings,
 )
 from .notifications import send_bark
 from .accounts import (
@@ -62,6 +63,7 @@ class TelegramLogin:
     session_base: pathlib.Path
     expires_at: float
     needs_password: bool = False
+    authenticated: bool = False
 
 
 def _set_security_headers(response: web.StreamResponse) -> None:
@@ -96,6 +98,8 @@ class WebAdmin:
         self.config = config
         self.on_saved = on_saved
         self.mobile = mobile
+        self.calls_active: Callable[[], bool] | None = None
+        self.reloading = False
         self.sessions = AdminSessions(config.path.parent / ".local" / "web-sessions.sqlite3")
         self.telegram_logins: dict[str, TelegramLogin] = {}
         self.runner: web.AppRunner | None = None
@@ -229,6 +233,7 @@ class WebAdmin:
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
+        reload_started = False
         try:
             raw = str(form.get("account_json", "")).strip()
             upload = form.get("account_file")
@@ -253,8 +258,10 @@ class WebAdmin:
             else:
                 raise ValueError("导入模式无效")
             load_account_document_from_value(document)
+            reload_started = self._begin_reload()
             save_account_document(self.config.accounts, document)
         except (UnicodeDecodeError, ValueError, OSError) as error:
+            self._abort_reload(reload_started)
             return self._page(
                 "账户管理",
                 self._accounts_view(session[1], _safe_accounts(self.config.accounts), str(error)),
@@ -304,6 +311,7 @@ class WebAdmin:
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
+        reload_started = False
         try:
             document, accounts = load_account_document(self.config.accounts)
             index = int(str(form.get("index", "-1")))
@@ -324,16 +332,20 @@ class WebAdmin:
             else:
                 raise ValueError("账户操作无效")
             document["accounts"] = accounts
+            if action == "delete":
+                reload_started = self._begin_reload()
             save_account_document(self.config.accounts, document)
         except (TypeError, ValueError, OSError) as error:
+            self._abort_reload(reload_started)
             return self._page(
                 "账户管理",
                 self._accounts_view(session[1], _safe_accounts(self.config.accounts), str(error)),
                 status=400,
             )
-        self._schedule_reload()
+        if action == "delete":
+            self._schedule_reload()
         message = "账户已删除" if action == "delete" else "账户名称已保存"
-        return self._saved_page(message, "通话桥接正在重新载入账户。", "/accounts")
+        return self._saved_page(message, "" if action == "update" else "通话桥接正在重新载入账户。", "/accounts")
 
     async def messages_page(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -381,6 +393,7 @@ class WebAdmin:
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
+        reload_started = False
         try:
             enabled = "mobile_enabled" in form
             token = str(form.get("mobile_api_token", "")).strip() or self.config.mobile.api_token
@@ -395,13 +408,18 @@ class WebAdmin:
                 apns=dataclasses.replace(self.config.apns, bundle_id=bundle_id),
             )
             validate_mobile(candidate)
+            changed = candidate != self.config
+            if changed:
+                reload_started = self._begin_reload()
             save_config(candidate)
         except (TypeError, ValueError, OSError) as error:
+            self._abort_reload(reload_started)
             return self._page(
                 "iOS 接入", self._mobile_view(session[1], _localized_error(error)), status=400
             )
         self.config = candidate
-        self._schedule_reload()
+        if changed:
+            self._schedule_reload()
         return self._saved_page("iOS 接入设置已保存", "返回后可查看设备接入令牌并连接 Rindt。", "/mobile")
 
     async def show_mobile_token(self, request: web.Request) -> web.Response:
@@ -530,7 +548,9 @@ class WebAdmin:
         if login is None:
             return self._telegram_login_error(session[1], "登录流程已失效，请重新发送验证码")
         try:
-            if login.needs_password:
+            if login.authenticated:
+                pass
+            elif login.needs_password:
                 password = str(form.get("password", ""))
                 if not password:
                     return self._telegram_login_error(
@@ -544,6 +564,7 @@ class WebAdmin:
                     code=code,
                     phone_code_hash=login.phone_code_hash,
                 )
+            login.authenticated = True
         except SessionPasswordNeededError:
             login.needs_password = True
             return self._page(
@@ -566,9 +587,15 @@ class WebAdmin:
         target = pathlib.Path(f"{self.config.session}.session")
         if not source.is_file():
             return self._telegram_login_error(session[1], "Telegram 会话未生成", login)
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(source, 0o600)
-        os.replace(source, target)
+        reload_started = False
+        try:
+            reload_started = self._begin_reload()
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(source, 0o600)
+            os.replace(source, target)
+        except (ValueError, OSError) as error:
+            self._abort_reload(reload_started)
+            return self._telegram_login_error(session[1], str(error), login)
         self.telegram_logins.pop(token, None)
         self._remove_telegram_login_files(login.session_base)
         self._schedule_reload()
@@ -607,11 +634,16 @@ class WebAdmin:
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
+        reload_started = False
         try:
             candidate = self._candidate(form)
-            validate_runtime(candidate)
+            validate_settings(candidate)
+            runtime_changed = dataclasses.replace(candidate, web=self.config.web) != self.config
+            if runtime_changed:
+                reload_started = self._begin_reload()
             save_config(candidate)
         except (TypeError, ValueError, OSError) as error:
+            self._abort_reload(reload_started)
             return self._page(
                 "设置",
                 self._configuration_form(session[1], _localized_error(error), form=form),
@@ -622,8 +654,9 @@ class WebAdmin:
                 request.cookies.get(COOKIE_NAME, ""), session[1], candidate.web.password
             )
         self.config = candidate
-        self._schedule_reload()
-        return self._saved_page("设置已保存", "通话桥接正在重新载入。", "/")
+        if runtime_changed:
+            self._schedule_reload()
+        return self._saved_page("设置已保存", "通话桥接正在重新载入。" if runtime_changed else "", "/")
 
     async def test_bark(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -666,6 +699,24 @@ class WebAdmin:
         asyncio.get_running_loop().call_later(
             0.5, lambda: asyncio.create_task(self._notify_saved())
         )
+
+    def _begin_reload(self) -> bool:
+        if self.calls_active is None:
+            return False  # No running bridge is attached to this admin instance.
+        if self.reloading or (self.mobile is not None and self.mobile.reloading):
+            raise ValueError("服务正在更新，请稍后重试")
+        if self.calls_active():
+            raise ValueError("请在通话结束后保存")
+        self.reloading = True
+        if self.mobile is not None:
+            self.mobile.reloading = True
+        return True
+
+    def _abort_reload(self, started: bool) -> None:
+        if started:
+            self.reloading = False
+            if self.mobile is not None:
+                self.mobile.reloading = False
 
     def _saved_page(self, title: str, message: str, destination: str) -> web.Response:
         return self._page(

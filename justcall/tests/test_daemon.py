@@ -21,7 +21,7 @@ def test_bridge_failure_restarts_without_a_web_save(monkeypatch, tmp_path):
             async def close(self):
                 self.closed = True
 
-        async def run(_config):
+        async def run(_config, _mobile=None, _admin=None):
             nonlocal attempts
             attempts += 1
             if attempts < 3:
