@@ -614,7 +614,7 @@ class WebAdmin:
         except (TypeError, ValueError, OSError) as error:
             return self._page(
                 "设置",
-                self._configuration_form(session[1], _localized_error(error)),
+                self._configuration_form(session[1], _localized_error(error), form=form),
                 status=400,
             )
         if candidate.web.password != self.config.web.password:
@@ -642,10 +642,10 @@ class WebAdmin:
         except (TypeError, ValueError, OSError, RuntimeError, asyncio.TimeoutError) as error:
             return self._page(
                 "设置",
-                self._configuration_form(session[1], _localized_error(error)),
+                self._configuration_form(session[1], _localized_error(error), form=form),
                 status=400,
             )
-        return self._saved_page("测试通知已发送", "请检查 Bark。", "/")
+        return self._page("设置", self._configuration_form(session[1], "", form=form, notice="测试通知已发送，设置尚未保存。"))
 
     async def logout(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -940,24 +940,36 @@ class WebAdmin:
           <button type="submit">登录</button>
         </form></section>"""
 
-    def _configuration_form(self, csrf: str, error: str) -> str:
+    def _configuration_form(self, csrf: str, error: str, *, form=None, notice: str = "") -> str:
         config = self.config
+        def field(label, name, value, kind="text", **options):
+            if form is not None and name in form:
+                value = str(form[name])
+            return _field(label, name, value, kind, **options)
+
+        def checked(name, saved):
+            return " checked" if (name in form if form is not None else saved) else ""
+
         allowed = ", ".join(str(value) for value in config.allowed_user_ids)
         rules = config.notifications
-        message_bot = " checked" if rules.message_telegram_bot else ""
-        message_user = " checked" if rules.message_telegram_user else ""
-        message_bark = " checked" if rules.message_bark else ""
+        message_bot = checked("message_telegram_bot", rules.message_telegram_bot)
+        message_user = checked("message_telegram_user", rules.message_telegram_user)
+        message_bark = checked("message_bark", rules.message_bark)
         call_route = "ios" if rules.call_ios else "telegram" if rules.call_telegram_user else "none"
+        if form is not None:
+            call_route = str(form.get("call_route", "ios" if "call_ios" in form else "telegram" if "call_telegram_user" in form else "none"))
         call_options = "".join(
             f'<label><input name="call_route" type="radio" value="{value}"{" checked" if call_route == value else ""}>{label}</label>'
             for value, label in (("none", "不转接通话"), ("telegram", "Telegram 通话"), ("ios", "iOS Rindt 通话"))
         )
-        call_bark = " checked" if rules.call_bark else ""
-        record_unanswered = " checked" if rules.record_unanswered else ""
-        bark_continuous = " checked" if config.bark.continuous_call else ""
+        call_bark = checked("call_bark", rules.call_bark)
+        record_unanswered = checked("record_unanswered", rules.record_unanswered)
+        bark_continuous = checked("bark_continuous_call", config.bark.continuous_call)
         telegram_status = "已登录" if self._telegram_session_saved() else "尚未登录"
+        bark_level = str(form.get("bark_level", config.bark.level)) if form is not None else config.bark.level
+        record_seconds = str(form.get("record_after_seconds", rules.record_after_seconds)) if form is not None else str(rules.record_after_seconds)
         bark_levels = "".join(
-            f'<option value="{value}"{" selected" if config.bark.level == value else ""}>{label}</option>'
+            f'<option value="{value}"{" selected" if bark_level == value else ""}>{label}</option>'
             for value, label in (
                 ("active", "普通"),
                 ("timeSensitive", "时效性"),
@@ -965,7 +977,7 @@ class WebAdmin:
                 ("critical", "重要警告"),
             )
         )
-        return f"""{self._navigation("settings", csrf)}{_error(error)}
+        return f"""{self._navigation("settings", csrf)}{_error(error)}{_notice(notice)}
         <section class="page-intro"><h1>设置</h1><p>选择短信和来电的通知方式，并配置对应服务。</p></section>
         <form method="post" action="/save" class="settings">
           <input type="hidden" name="csrf" value="{_h(csrf)}">
@@ -981,31 +993,31 @@ class WebAdmin:
                 <label><input name="call_bark" type="checkbox"{call_bark}>Bark</label>
               </div></div>
               <div class="record-rule"><label class="inline-check"><input name="record_unanswered" type="checkbox"{record_unanswered}>Telegram 通话无人接听</label>
-                <label class="seconds"><input name="record_after_seconds" type="number" min="1" value="{rules.record_after_seconds}" required><span>秒后启用语音录制</span></label>
+                <label class="seconds"><input name="record_after_seconds" type="number" min="1" value="{_h(record_seconds)}" required><span>秒后启用语音录制</span></label>
               </div>
             </div>
             <p class="muted">iOS Rindt 通话需先在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。Telegram 与 iOS Rindt 通话互斥。</p>
           </section>
           <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 机器人</h2><p class="muted">用于短信通知和网页外的账户操作。</p></div></div>
             <div class="grid">
-              {_field("机器人令牌", "bot_token", "", "password", placeholder="留空保留当前令牌", wide=True)}
-              {_field("允许使用机器人的用户 ID", "allowed_user_ids", allowed, placeholder="123456789, 987654321", wide=True)}
+              {field("机器人令牌", "bot_token", "", "password", placeholder="留空保留当前令牌", wide=True)}
+              {field("允许使用机器人的用户 ID", "allowed_user_ids", allowed, placeholder="123456789, 987654321", wide=True)}
             </div>
           </section>
           <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 用户</h2><p class="muted">用于来电桥接，也可直接接收短信通知。</p></div><span class="tag">{telegram_status}</span></div>
             <div class="grid">
-              {_field("API ID", "api_id", str(config.api_id), "number", required=True)}
-              {_field("API Hash", "api_key", config.api_key, placeholder="Telegram API Hash")}
-              {_field("目标用户 ID", "target_user_id", str(config.target_user_id), "number", required=True, wide=True)}
+              {field("API ID", "api_id", str(config.api_id), "number", required=True)}
+              {field("API Hash", "api_key", config.api_key, placeholder="Telegram API Hash")}
+              {field("目标用户 ID", "target_user_id", str(config.target_user_id), "number", required=True, wide=True)}
             </div>
             <a class="button secondary top-gap" href="/providers/telegram-user">登录 Telegram 用户</a>
           </section>
           <section class="card provider-card"><div class="provider-head"><div><h2>Bark</h2><p class="muted">设备密钥不会显示在网页中，留空可保留当前值。</p></div></div>
             <div class="grid">
-              {_field("服务器地址", "bark_server_url", config.bark.server_url, placeholder="https://api.day.app", wide=True)}
-              {_field("设备密钥", "bark_device_key", "", "password", placeholder="留空保留当前设备密钥", wide=True)}
-              {_field("通知分组", "bark_group", config.bark.group, placeholder="Jochen")}
-              {_field("提示音", "bark_sound", config.bark.sound, placeholder="留空使用默认提示音")}
+              {field("服务器地址", "bark_server_url", config.bark.server_url, placeholder="https://api.day.app", wide=True)}
+              {field("设备密钥", "bark_device_key", "", "password", placeholder="留空保留当前设备密钥", wide=True)}
+              {field("通知分组", "bark_group", config.bark.group, placeholder="Jochen")}
+              {field("提示音", "bark_sound", config.bark.sound, placeholder="留空使用默认提示音")}
               <label>通知级别<select name="bark_level">{bark_levels}</select></label>
               <div class="check-stack">
                 <label class="check"><input name="bark_continuous_call" type="checkbox"{bark_continuous}><span>来电持续响铃 30 秒</span></label>
@@ -1015,8 +1027,8 @@ class WebAdmin:
           </section>
           <section class="card"><h2>网页密码</h2>
             <div class="grid">
-              {_field("新密码", "new_password", "", "password", placeholder="留空保留当前密码")}
-              {_field("确认新密码", "confirm_password", "", "password", placeholder="再次输入新密码")}
+              {field("新密码", "new_password", "", "password", placeholder="留空保留当前密码")}
+              {field("确认新密码", "confirm_password", "", "password", placeholder="再次输入新密码")}
             </div>
           </section>
           <div class="actions"><p>保存后会自动重新载入通话和通知服务。</p><button type="submit">保存设置</button></div>

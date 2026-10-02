@@ -65,3 +65,39 @@ def test_sms_filter_and_identity_survive_account_deletion(tmp_path):
             await client.close()
             await admin.close()
     asyncio.run(exercise())
+
+
+def test_bark_test_and_failed_save_keep_unsaved_form_without_claiming_saved(tmp_path, monkeypatch):
+    async def exercise():
+        config = configuration(tmp_path)
+        before = config.path.read_bytes()
+        sent = []
+
+        async def send(candidate, *_args):
+            sent.append(candidate)
+
+        monkeypatch.setattr(web_module, "send_bark", send)
+        admin, client, csrf = await logged_in_admin(config)
+        values = form(csrf, bark_device_key="typed-key", bark_group="new group", bark_level="timeSensitive", message_bark="on")
+        try:
+            response = await client.post("/notifications/bark/test", data=values)
+            page = await response.text()
+            assert response.status == 200
+            assert sent[0].device_key == "typed-key"
+            assert "测试通知已发送，设置尚未保存" in page
+            assert '<span class="success">已保存' not in page
+            assert 'name="bark_device_key" type="password" value="typed-key"' in page
+            assert 'name="bark_group" type="text" value="new group"' in page
+            assert '<option value="timeSensitive" selected>' in page
+            assert 'name="message_bark" type="checkbox" checked' in page
+            assert config.path.read_bytes() == before
+            response = await client.post("/save", data={**values, "new_password": "new-password-1", "confirm_password": "mismatch"})
+            page = await response.text()
+            assert response.status == 400
+            assert 'value="new group"' in page
+            assert 'value="typed-key"' in page
+            assert config.path.read_bytes() == before
+        finally:
+            await client.close()
+            await admin.close()
+    asyncio.run(exercise())
