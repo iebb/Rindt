@@ -25,6 +25,11 @@ class MobileAuthBridge(
         channel.setMethodCallHandler(this)
     }
 
+    fun detach() {
+        channel.setMethodCallHandler(null)
+        finishError("activity_closed", "Device verification requires an open activity")
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method != "getSsoToken") {
             result.notImplemented()

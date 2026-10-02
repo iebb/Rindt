@@ -1,5 +1,6 @@
 package pm.sox.rin
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,13 +15,37 @@ import androidx.core.app.ServiceCompat
 import java.util.concurrent.atomic.AtomicInteger
 
 class InboxSyncService : Service() {
+    private var callActive = false
+    private var connectionState = "connecting"
+
     override fun onCreate() {
         super.onCreate()
         createChannels(this)
-        showForeground(false)
+        showForeground()
+        instance = this
+        // Task removal can recreate the service before another start command.
+        // Restore the session here, together with the foreground notification.
+        RindtEngine.get(this)
     }
 
-    private fun showForeground(callActive: Boolean) {
+    private fun notification(): Notification {
+        val text = if (callActive) R.string.call_in_progress else when (connectionState) {
+            "online" -> R.string.sync_connected
+            "connecting", "registering" -> R.string.sync_connecting
+            "loginExpired" -> R.string.sync_login_expired
+            else -> R.string.sync_disconnected
+        }
+        return NotificationCompat.Builder(this, SYNC_CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Rindt")
+            .setContentText(getString(text))
+            .setContentIntent(openAppIntent(this))
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+    }
+
+    private fun showForeground() {
         var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
         if (callActive && Build.VERSION.SDK_INT >= 30) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -28,26 +53,25 @@ class InboxSyncService : Service() {
         ServiceCompat.startForeground(
             this,
             SYNC_NOTIFICATION_ID,
-            NotificationCompat.Builder(this, SYNC_CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(if (callActive) "Rindt" else "Rindt inbox sync")
-                .setContentText(if (callActive) getString(R.string.call_in_progress) else "Listening for JegoTrip SMS")
-                .setContentIntent(openAppIntent(this))
-                .setOngoing(true)
-                .setSilent(true)
-                .build(),
+            notification(),
             type,
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.hasExtra(EXTRA_CALL_ACTIVE) == true) {
-            showForeground(intent.getBooleanExtra(EXTRA_CALL_ACTIVE, false))
+            callActive = intent.getBooleanExtra(EXTRA_CALL_ACTIVE, false)
+            showForeground()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        instance = null
+        super.onDestroy()
+    }
 
     companion object {
         private const val SYNC_CHANNEL = "rinkx_inbox_sync"
@@ -55,8 +79,26 @@ class InboxSyncService : Service() {
         private const val SYNC_NOTIFICATION_ID = 12001
         private const val EXTRA_CALL_ACTIVE = "callActive"
         private val nextMessageId = AtomicInteger(12100)
+        private var instance: InboxSyncService? = null
 
         @Volatile var appVisible = false
+
+        fun ensureStarted(context: Context) {
+            if (instance != null) return
+            val intent = Intent(context, InboxSyncService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun updateConnectionState(state: String) {
+            val service = instance ?: return
+            service.connectionState = state
+            service.getSystemService(NotificationManager::class.java)
+                .notify(SYNC_NOTIFICATION_ID, service.notification())
+        }
 
         fun setCallActive(context: Context, active: Boolean) {
             context.startService(Intent(context, InboxSyncService::class.java).putExtra(EXTRA_CALL_ACTIVE, active))

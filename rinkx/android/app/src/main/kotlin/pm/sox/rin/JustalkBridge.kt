@@ -12,10 +12,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.telephony.TelephonyManager
+import android.util.Log
 import com.justalk.cloud.avatar.ZpandTimer
 import com.justalk.cloud.lemon.MtcCall
 import com.justalk.cloud.lemon.MtcCallConstants
 import com.justalk.cloud.lemon.MtcCallDbJNI
+import com.justalk.cloud.lemon.MtcCallExt
 import com.justalk.cloud.lemon.MtcCliCfgJNI
 import com.justalk.cloud.lemon.MtcCliDbJNI
 import com.justalk.cloud.lemon.MtcCliJNI
@@ -40,7 +42,7 @@ class JustalkBridge(
     context: Context,
     messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler {
-    private val activity = context as Activity
+    private var activity: Activity? = null
     private val appContext = context.applicationContext
     private val channel = MethodChannel(messenger, "rinkx/voice")
     private val main = Handler(Looper.getMainLooper())
@@ -56,6 +58,7 @@ class JustalkBridge(
     private var registerGateway = true
     private var activeAccountKey = ""
     private var activeCallId: Int? = null
+    private var serverCallId = ""
     private var peerNumber = ""
     private val incomingCalls = IncomingCallNotifier(appContext)
     private var callState = "idle"
@@ -64,14 +67,49 @@ class JustalkBridge(
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var muted = false
     private var speaker = false
+    private val loginTimeout = Runnable {
+        finishError("timeout", "Router registration timed out")
+    }
+    private val registrationTimeout = Runnable {
+        registrationFailed("sip_timeout", "Incoming call and SMS registration timed out")
+    }
+    private val renewRegistration = Runnable {
+        if (routerReady && registerGateway) registerIncoming()
+    }
 
     init {
         instance = this
         channel.setMethodCallHandler(this)
     }
 
+    fun attachActivity(activity: Activity) {
+        this.activity = activity
+    }
+
+    fun detachActivity(activity: Activity) {
+        if (this.activity !== activity) return
+        this.activity = null
+        pendingDial?.second?.error("activity_closed", "Microphone permission request cancelled", null)
+        pendingDial = null
+        pendingAnswer?.second?.error("activity_closed", "Microphone permission request cancelled", null)
+        pendingAnswer = null
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "startBackgroundSession" -> {
+                try {
+                    InboxSyncService.ensureStarted(appContext)
+                    InboxSyncService.updateConnectionState("connecting")
+                    result.success(null)
+                } catch (error: RuntimeException) {
+                    result.error("background_start", error.message, null)
+                }
+            }
+            "backgroundStatus" -> {
+                InboxSyncService.updateConnectionState(call.argument<String>("state").orEmpty())
+                result.success(null)
+            }
             "login" -> startLogin(call, result)
             "logout" -> main.post { logout(result) }
             "syncSmsAccounts" -> syncSmsAccounts(call, result)
@@ -93,15 +131,21 @@ class JustalkBridge(
         val sipPassword: String
         val password: String
         val rootDer: String
+        val accountKey: String
+        val gateway: Boolean
         try {
             e164 = requireArgument(call, "e164")
-            registerGateway = call.argument<Boolean>("registerGateway") != false
-            sipPassword = if (registerGateway) requireArgument(call, "sipPwd") else ""
+            gateway = call.argument<Boolean>("registerGateway") != false
+            sipPassword = if (gateway) requireArgument(call, "sipPwd") else ""
             password = requireArgument(call, "password")
             rootDer = requireArgument(call, "rootDer")
-            activeAccountKey = requireArgument(call, "accountKey")
+            accountKey = requireArgument(call, "accountKey")
         } catch (error: IllegalArgumentException) {
             result.error("invalid_argument", error.message, null)
+            return
+        }
+        if (activeCallId != null) {
+            result.error("call_in_progress", "Cannot reconnect during a call", null)
             return
         }
         synchronized(lock) {
@@ -111,6 +155,9 @@ class JustalkBridge(
             }
             pending = result
         }
+        if (initialized) cleanupNative()
+        registerGateway = gateway
+        activeAccountKey = accountKey
         registration = mapOf(
             "SipNumber" to e164,
             "SipPwd" to sipPassword,
@@ -121,22 +168,21 @@ class JustalkBridge(
         )
         main.post {
             try {
+                if (registerGateway) {
+                    InboxSyncService.ensureStarted(appContext)
+                }
                 initialize()
                 configureAndLogin(e164, password, rootDer)
+                main.postDelayed(loginTimeout, 30_000)
             } catch (error: Throwable) {
                 finishError("native_init", error.message ?: error.javaClass.simpleName)
             }
         }
-        main.postDelayed({
-            synchronized(lock) {
-                if (pending != null) finishError("timeout", "Router registration timed out")
-            }
-        }, 30_000)
     }
 
     private fun deviceInfo(): Map<String, String> {
         val telephony = appContext.getSystemService(TelephonyManager::class.java)
-        val permitted = activity.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
+        val permitted = appContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
         return mapOf(
             "model" to Build.MODEL,
@@ -223,38 +269,40 @@ class JustalkBridge(
     }
 
     private fun handleNotify(name: String, info: String?) {
+        if (!initialized) return
         when (name) {
-            "MtcCliServerLoginOkNotification" -> main.post {
+            "MtcCliServerLoginOkNotification" -> {
                 routerReady = true
                 if (registerGateway) {
                     emitAccountStatus("registering")
-                    val params = JSONObject(registration).toString()
-                    if (MtcSmgwJNI.Mtc_SmgwUpdateStatus(cookie.incrementAndGet(), 4, params) != 0) {
-                        finishError("sip_register", "SipGateway updateStatus failed to start")
-                    }
+                    registerIncoming()
                 } else {
                     emitAccountStatus("online")
                     finishSuccess(false)
                 }
             }
             "MtcCliServerLoginDidFailNotification" -> {
-                emitAccountStatus("failed", info ?: "Router login failed")
                 finishError("router_login", info ?: "Router login failed")
             }
-            "MtcCliInactiveNotification" -> {
-                routerReady = false
-                registered = false
-                emitAccountStatus("failed", "Router session inactive")
+            "MtcCliInactiveNotification",
+            "MtcCliProvisionDidFailNotification" -> {
+                finishError("router_inactive", "Router session inactive")
             }
             "MtcSmgwUpdateStatusOkNotification" -> {
+                main.removeCallbacks(registrationTimeout)
+                registered = true
+                main.removeCallbacks(renewRegistration)
+                main.postDelayed(renewRegistration, REGISTRATION_RENEW_INTERVAL)
+                Log.i(TAG, "Incoming call and SMS registration renewed")
                 emitAccountStatus("online")
                 finishSuccess(true)
+                queryMissedCalls()
             }
             "MtcSmgwUpdateStatusFailNotification" -> {
-                emitAccountStatus("failed", info ?: "SipGateway registration failed")
-                finishError("sip_register", info ?: "SipGateway registration failed")
+                registrationFailed("sip_register", info ?: "SipGateway registration failed")
             }
             "MtcSmgwMessageRecvNotification" -> emitSms(info)
+            MtcCallConstants.MtcCallMissedNotification -> emitMissedCall(info)
             MtcCallConstants.MtcCallIncomingNotification -> {
                 emitCall("incoming", info)
             }
@@ -265,6 +313,72 @@ class JustalkBridge(
             MtcCallConstants.MtcCallDidTermNotification,
             MtcCallConstants.MtcCallTermedNotification -> finishCall(info)
         }
+    }
+
+    fun queryMissedCalls() {
+        if (!initialized || !routerReady || !registerGateway) return
+        val code = MtcCallExt.Mtc_CallQueryMissed()
+        if (code != 0) Log.w(TAG, "Missed call query failed to start: $code")
+    }
+
+    private fun emitMissedCall(info: String?) {
+        val payload = try {
+            JSONObject(info ?: return)
+        } catch (_: org.json.JSONException) {
+            Log.w(TAG, "Malformed missed call notification")
+            return
+        }
+        val id = payload.optString(MtcCallConstants.MtcCallServerIdKey)
+        if (id.isNotEmpty() && id == serverCallId && activeCallId != null) return
+        val uri = payload.optString(MtcCallConstants.MtcCallPeerUriKey)
+        val number = payload.optString(MtcCallConstants.MtcCallPeerNameKey)
+            .ifEmpty { MtcUser.Mtc_UserGetId(uri).orEmpty().ifEmpty { uri } }
+        // The SDK returns Unix seconds, including for calls received offline.
+        val time = payload.optLong(MtcCallConstants.MtcCallStartTimeKey) * 1000L
+        if (number.isEmpty() || time <= 0L) {
+            Log.w(TAG, "Missed call notification has no number or timestamp")
+            return
+        }
+        val record = mapOf(
+            "id" to if (id.isEmpty()) "missed:$number:$time" else "server:$id",
+            "serverCallId" to id,
+            "accountKey" to activeAccountKey,
+            "number" to number,
+            "direction" to "incoming",
+            "time" to time,
+            "duration" to 0,
+            "status" to "missed",
+        )
+        channel.invokeMethod("missedCall", record)
+        Log.i(TAG, "Missed call received from server")
+    }
+
+    private fun registerIncoming() {
+        main.removeCallbacks(registrationTimeout)
+        val code = MtcSmgwJNI.Mtc_SmgwUpdateStatus(
+            cookie.incrementAndGet(), 4, JSONObject(registration).toString(),
+        )
+        if (code != 0) {
+            registrationFailed("sip_register", "SipGateway updateStatus failed to start ($code)")
+            return
+        }
+        main.postDelayed(registrationTimeout, 30_000)
+    }
+
+    private fun registrationFailed(code: String, message: String) {
+        if (activeCallId == null) {
+            finishError(code, message)
+            return
+        }
+        // Registration renewal must not tear down an established call. The
+        // recovery loop waits for the call to finish before logging in again.
+        main.removeCallbacks(loginTimeout)
+        main.removeCallbacks(registrationTimeout)
+        main.removeCallbacks(renewRegistration)
+        registered = false
+        Log.w(TAG, "Registration failed during call: $code")
+        emitAccountStatus("failed", message)
+        takePending()?.error(code, message, null)
     }
 
     private fun emitSms(info: String?) {
@@ -290,34 +404,26 @@ class JustalkBridge(
     }
 
     private fun finishSuccess(gatewayRegistered: Boolean) {
+        main.removeCallbacks(loginTimeout)
         takePending()?.let { result ->
-            main.post {
-                registered = gatewayRegistered
-                if (gatewayRegistered) {
-                    try {
-                        val service = Intent(appContext, InboxSyncService::class.java)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            appContext.startForegroundService(service)
-                        } else {
-                            appContext.startService(service)
-                        }
-                    } catch (_: Throwable) {
-                        // The Router remains connected while the app process is alive.
-                    }
-                }
-                result.success(mapOf(
-                    "loggedIn" to true,
-                    "status" to if (gatewayRegistered) "registered" else "connected",
-                ))
-            }
+            registered = gatewayRegistered
+            result.success(mapOf(
+                "loggedIn" to true,
+                "status" to if (gatewayRegistered) "registered" else "connected",
+            ))
         }
     }
 
-    private fun emitAccountStatus(state: String, detail: String = "") {
-        if (activeAccountKey.isEmpty()) return
+    private fun emitAccountStatus(
+        state: String,
+        detail: String = "",
+        accountKey: String = activeAccountKey,
+    ) {
+        if (accountKey.isEmpty()) return
+        InboxSyncService.updateConnectionState(state)
         main.post {
             channel.invokeMethod("accountStatus", mapOf(
-                "accountKey" to activeAccountKey,
+                "accountKey" to accountKey,
                 "state" to state,
                 "detail" to detail,
             ))
@@ -325,12 +431,13 @@ class JustalkBridge(
     }
 
     private fun finishError(code: String, message: String) {
-        takePending()?.let { result ->
-            main.post {
-                cleanupNative()
-                result.error(code, message, null)
-            }
-        }
+        val accountKey = activeAccountKey
+        val result = takePending()
+        if (activeCallId != null) finishCall(null)
+        cleanupNative()
+        Log.w(TAG, "Account connection failed: $code")
+        emitAccountStatus("failed", message, accountKey)
+        result?.error(code, message, null)
     }
 
     private fun takePending(): MethodChannel.Result? = synchronized(lock) {
@@ -352,6 +459,9 @@ class JustalkBridge(
     }
 
     private fun cleanupNative() {
+        main.removeCallbacks(loginTimeout)
+        main.removeCallbacks(registrationTimeout)
+        main.removeCallbacks(renewRegistration)
         incomingCalls.dismiss()
         pendingAnswer?.second?.error("call_ended", "The call has ended", null)
         pendingAnswer = null
@@ -382,6 +492,7 @@ class JustalkBridge(
         registered = false
         routerReady = false
         activeCallId = null
+        serverCallId = ""
         peerNumber = ""
         activeAccountKey = ""
         callState = "idle"
@@ -439,15 +550,20 @@ class JustalkBridge(
     }
 
     private fun startDial(call: MethodCall, result: MethodChannel.Result) {
-        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             if (pendingDial != null || pendingAnswer != null) {
                 result.error("permission_in_progress", "Microphone permission is pending", null)
                 return
             }
+            val host = activity
+            if (host == null) {
+                result.error("activity_required", "Open the app to allow microphone access", null)
+                return
+            }
             pendingDial = call to result
-            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
+            host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
             return
         }
         main.post { performDial(call, result) }
@@ -479,15 +595,20 @@ class JustalkBridge(
             result.error("no_incoming_call", "The incoming call has ended", null)
             return
         }
-        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             if (pendingDial != null || pendingAnswer != null) {
                 result.error("permission_in_progress", "Microphone permission is pending", null)
                 return
             }
+            val host = activity
+            if (host == null) {
+                result.error("activity_required", "Open the app to allow microphone access", null)
+                return
+            }
             pendingAnswer = callId to result
-            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
+            host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
             return
         }
         main.post { performAnswer(callId, result) }
@@ -521,7 +642,7 @@ class JustalkBridge(
         startAnswer(object : MethodChannel.Result {
             override fun success(result: Any?) = Unit
             override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-                emitCallState(description = errorMessage ?: errorCode)
+                emitCallState(error = errorMessage ?: errorCode)
             }
             override fun notImplemented() = Unit
         })
@@ -778,6 +899,8 @@ class JustalkBridge(
         }
         val newIncoming = state == "incoming" && callState != "incoming"
         activeCallId = id
+        serverCallId = payload.optString(MtcCallConstants.MtcCallServerIdKey)
+            .ifEmpty { serverCallId }
         peerNumber = payload.optString(MtcCallConstants.MtcCallPeerNameKey)
             .ifEmpty { MtcCall.Mtc_CallGetPeerName(id).orEmpty() }
             .ifEmpty { peerNumber }
@@ -788,7 +911,7 @@ class JustalkBridge(
         } else if (state != "incoming") {
             incomingCalls.dismiss()
         }
-        emitCallState(description = payload.optString(MtcCallConstants.MtcCallDescriptionKey))
+        emitCallState()
     }
 
     private fun finishCall(info: String?) {
@@ -811,31 +934,46 @@ class JustalkBridge(
             emitAccountStatus("failed", "Router session expired")
         }
         callState = "ended"
+        val statusCode = payload.optInt(
+            MtcCallConstants.MtcCallStatusCodeKey,
+            MtcCallConstants.EN_MTC_CALL_TERM_STATUS_NORMAL,
+        )
+        // The SIP gateway wraps a caller's cancellation in error 1400, even
+        // though the SDK description identifies a normal user termination.
+        val peerEnded = statusCode == MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_CALL_SERVER &&
+            payload.optString(MtcCallConstants.MtcCallDescriptionKey)
+                .equals("User Terminate", ignoreCase = true)
+        val failed = statusCode >= MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_OTHER &&
+            statusCode != MtcCallConstants.EN_MTC_CALL_TERM_STATUS_ERROR_REQUEST_TERMED &&
+            !peerEnded
+        Log.i(TAG, "Call ended: status=$statusCode")
         emitCallState(
-            description = payload.optString(MtcCallConstants.MtcCallDescriptionKey),
+            error = if (failed) appContext.getString(R.string.call_failed_with_code, statusCode) else null,
             recording = path,
-            details = payload.toString(),
         )
         activeCallId = null
+        serverCallId = ""
         muted = false
         speaker = false
     }
 
     private fun emitCallState(
         number: String? = null,
-        description: String? = null,
+        error: String? = null,
         recording: String? = recordingPath,
-        details: String = "",
     ) {
         val callId = activeCallId
+        if (serverCallId.isEmpty() && callId != null && callState != "ended") {
+            serverCallId = MtcCallExt.Mtc_CallGetServerCallId(callId).orEmpty()
+        }
         // Snapshot before posting: a termination callback clears activeCallId,
         // and another notification may change callState before delivery.
         val event = mapOf(
             "callId" to callId,
+            "serverCallId" to serverCallId,
             "state" to callState,
             "number" to (number ?: peerNumber),
-            "description" to description.orEmpty(),
-            "details" to details,
+            "error" to error.orEmpty(),
             "recordingPath" to recording,
             "recording" to (recordingPath != null),
             "muted" to muted,
@@ -857,6 +995,8 @@ class JustalkBridge(
             ?: throw IllegalArgumentException("Missing $name")
 
     companion object {
+        private const val TAG = "RindtConnection"
+        private const val REGISTRATION_RENEW_INTERVAL = 20 * 60 * 1000L
         private const val CALL_STATUS_NOT_LOGGED_IN = 1220
         private const val APP_KEY = "50f3e61050214e8e05a44095"
         private const val SERVER =

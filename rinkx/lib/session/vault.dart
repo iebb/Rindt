@@ -52,12 +52,32 @@ class Vault {
 
   Future<List<SavedAccount>> loadAll() async {
     final p = await _prefs;
-    final raw = p.getString(_accountsKey);
+    return _decodeAccounts(p.getString(_accountsKey));
+  }
+
+  List<SavedAccount> _decodeAccounts(String? raw) {
     if (raw == null || raw.isEmpty) return [];
     final list = jsonDecode(raw) as List;
     return list
         .map((e) => SavedAccount.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+  }
+
+  /// Refresh a credential without selecting or recreating an account. A user
+  /// may switch accounts or log out while the network request is in flight.
+  Future<bool> updatePhoneLoginToken(String mobile, String token) async {
+    final p = await _prefs;
+    final all = _decodeAccounts(p.getString(_accountsKey));
+    final index = all.indexWhere((account) => account.mobile == mobile);
+    if (index < 0) return false;
+    all[index] = all[index].copyWith(phoneLoginToken: token);
+    // No asynchronous gap between reading the current list and updating the
+    // preferences cache, and no write to the selected-account preference.
+    await p.setString(
+      _accountsKey,
+      jsonEncode(all.map((account) => account.toJson()).toList()),
+    );
+    return true;
   }
 
   Future<void> saveAll(List<SavedAccount> accounts) async {
@@ -179,12 +199,23 @@ class Vault {
     Map<String, dynamic> record,
   ) async {
     final calls = await loadCalls(accountKey);
-    final index = calls.indexWhere((call) => call['id'] == record['id']);
+    final serverCallId = '${record['serverCallId'] ?? ''}';
+    final index = calls.indexWhere(
+      (call) =>
+          call['id'] == record['id'] ||
+          (serverCallId.isNotEmpty && call['serverCallId'] == serverCallId),
+    );
     if (index < 0) {
       calls.insert(0, record);
     } else {
-      calls[index] = record;
+      final existing = calls[index];
+      // A replayed missed-call event must not replace an answered call.
+      if (record['status'] == 'missed' && existing['connectedTime'] != null) {
+        return calls;
+      }
+      calls[index] = {...existing, ...record, 'id': existing['id']};
     }
+    calls.sort((a, b) => (b['time'] as int).compareTo(a['time'] as int));
     final p = await _prefs;
     await p.setString(_callsKey(accountKey), jsonEncode(calls));
     return calls;

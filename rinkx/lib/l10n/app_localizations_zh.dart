@@ -250,6 +250,9 @@ class L10nZh extends L10n {
   String get callNotConnected => '未接通';
 
   @override
+  String get missedCallType => '未接来电';
+
+  @override
   String get durationNotRecorded => '未记录';
 
   @override
