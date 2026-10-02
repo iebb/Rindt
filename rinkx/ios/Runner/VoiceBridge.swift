@@ -36,9 +36,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var serviceErrors = ["pushErrorCode": "", "callkitErrorCode": ""]
   private var callkitUnavailable = false
   private var observers: [NSObjectProtocol] = []
+  private let backendDisconnectGrace: TimeInterval
+  private var disconnectedCall: UUID?
+  private var disconnectTimeout: DispatchWorkItem?
 
-  init(backend: JochenClient = JochenClient()) {
+  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15) {
     self.backend = backend
+    self.backendDisconnectGrace = backendDisconnectGrace
     super.init()
     backend.onEvent = { [weak self] in self?.event($0) }
     backend.onStatus = { [weak self] in self?.backendStatusChanged() }
@@ -96,8 +100,27 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       for account in Array(online) where usesBackend(account) {
         emitStatus(account, state: "offline")
       }
+      watchDisconnectedCall()
     }
     emitBackendStatus()
+  }
+  private func watchDisconnectedCall() {
+    guard let call = current, usesBackend(call.account), !backend.connected,
+          disconnectedCall != call.uuid else { return }
+    cancelDisconnectTimeout()
+    disconnectedCall = call.uuid
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.disconnectedCall == call.uuid, self.current?.uuid == call.uuid else { return }
+      // Match Jochen's disconnected-device grace period. A successful socket
+      // ping alone is insufficient: the snapshot must confirm this call exists.
+      if self.backend.connected { self.command("hangup_call") }
+      self.endCall(reason: "通话连接已断开", systemReason: .failed)
+    }
+    disconnectTimeout = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + backendDisconnectGrace, execute: work)
+  }
+  private func cancelDisconnectTimeout() {
+    disconnectTimeout?.cancel(); disconnectTimeout = nil; disconnectedCall = nil
   }
   private func emitBackendStatus(_ extra: [String: Any] = [:]) {
     for key in ["pushErrorCode", "callkitErrorCode"] {
@@ -186,6 +209,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       guard let call = current, call.incoming, call.state == "incoming" else { fail(result, "no_incoming_call", "来电已经结束"); return }
       permission { [weak self] allowed in
         guard let self else { return }
+        guard self.current?.uuid == call.uuid else { self.fail(result, "no_incoming_call", "来电已经结束"); return }
         guard allowed else { self.fail(result, "microphone_denied", "请在系统设置中允许麦克风"); return }
         if call.systemReported {
           self.calls.request(CXTransaction(action: CXAnswerCallAction(call: call.uuid))) { error in DispatchQueue.main.async {
@@ -197,7 +221,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       guard let call = current else { result(nil); return }
       if call.systemReported {
         calls.request(CXTransaction(action: CXEndCallAction(call: call.uuid))) { error in DispatchQueue.main.async {
-          if error != nil { self.command("hangup_call"); self.endCall() }; result(nil)
+          if error != nil, self.current?.uuid == call.uuid { self.command("hangup_call"); self.endCall() }; result(nil)
         } }
       } else { command("hangup_call"); endCall(); result(nil) }
     case "setMuted":
@@ -311,7 +335,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       }
       let active = event["calls"] as? [[String: Any]] ?? []
       for call in active { var value = call; value["type"] = "call"; self.event(value) }
-      if let call = current, usesBackend(call.account), !call.id.isEmpty, !active.contains(where: { ($0["call_id"] as? String) == call.id && ($0["account"] as? String) == call.account }) { endCall(reason: "通话已经结束") }
+      if let call = current, usesBackend(call.account), !call.id.isEmpty {
+        if active.contains(where: { ($0["call_id"] as? String) == call.id && ($0["account"] as? String) == call.account }) {
+          cancelDisconnectTimeout()
+        } else { endCall(reason: "通话已经结束") }
+      }
     case "ready": emitStatus(account, state: "online")
     case "status": emitStatus(account, state: "offline", detail: event["error"] as? String ?? "连接断开")
     case "sms":
@@ -345,9 +373,16 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     }
   }
   private func callEvent(_ event: [String: Any], account: String) {
-    let id = event["call_id"] as? String ?? ""
+    let rawID = event["call_id"] as? String ?? ""
+    let id = rawID == "0" ? "" : rawID
     let state = event["state"] as? String ?? ""
     let incoming = event["direction"] as? String != "outgoing"
+    let requestID = event["request_id"] as? String ?? ""
+    // A cancelled dial can produce its result after the next dial starts. The
+    // provider call ID is not assigned yet, so account/ID matching alone fails.
+    if !incoming, let call = current {
+      guard !call.incoming, requestID == call.requestID else { return }
+    }
     let uuid = (event["call_uuid"] as? String).flatMap(UUID.init(uuidString:))
     if state == "ringing", incoming, hasEndedCall(uuid: uuid, account: account, id: id) { return }
     if current == nil, ["ended", "dial_rejected", "prepare_dial", "prepare_answer", "media_connect", "media_closed"].contains(state) {
@@ -414,11 +449,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     guard let call = current else { return }
     emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "description": description])
   }
-  private func endCall(reason: String? = nil, report: Bool = true) {
+  private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
     guard let call = current else { return }
+    cancelDisconnectTimeout()
     rememberEndedCall(call)
     call.state = "ended"; emitCall(reason ?? "")
-    if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded) }
+    if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: systemReason) }
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
     audio.stop(deactivate: !call.systemReported); audio.setMuted(false); current = nil
@@ -567,6 +603,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       current = call; reportIncoming(call) { completion() }; callTimeout(uuid, seconds: 60)
     }
     backend.connect()
+    watchDisconnectedCall()
   }
   func apnsRegistered(_ data: Data) {
     backend.apnsToken = data.map { String(format: "%02x", $0) }.joined()

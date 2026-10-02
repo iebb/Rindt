@@ -278,14 +278,16 @@ final class JochenClient {
   }
   func refreshMessages() { if configured { backfill() } }
   private func backfill() {
+    let epoch = generation
     for account in accounts {
       var parts = URLComponents(); parts.queryItems = [URLQueryItem(name: "device_id", value: deviceID), URLQueryItem(name: "account", value: account), URLQueryItem(name: "limit", value: "100")]
       // URLComponents leaves '+' literal; HTTP form query decoding turns it
       // into a space, so preserve the E.164 prefix explicitly.
       let query = (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
       request(config: configuration, path: "/api/mobile/messages?\(query)", method: "GET", body: nil) { [weak self] result in
+        guard let self, self.generation == epoch, self.configured, self.accounts.contains(account) else { return }
         if case .success(let value) = result, let messages = value["messages"] as? [[String: Any]] {
-          for var message in messages { message["type"] = "sms"; message["source"] = "history"; self?.onEvent?(message) }
+          for var message in messages { message["type"] = "sms"; message["source"] = "history"; self.onEvent?(message) }
         }
       }
     }

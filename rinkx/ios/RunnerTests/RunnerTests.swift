@@ -72,6 +72,36 @@ final class RunnerTests: XCTestCase {
     session.invalidateAndCancel()
   }
 
+  func testHistoryResponseAfterBackendGenerationChangesIsDiscarded() {
+    let body = "{\"messages\":[{\"event_id\":\"old-history\",\"account\":\"+85212345678\",\"sender\":\"+85287654321\",\"text\":\"Old server\"}]}"
+    let stub = stubSession(statuses: [200], body: body)
+    let client = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: stub.session)
+    let staleEvent = expectation(description: "Old server history must not reach the replacement session")
+    staleEvent.isInverted = true
+    client.onEvent = { _ in staleEvent.fulfill() }
+    client.refreshMessages()
+    // A configuration replacement calls disconnect before adopting the new
+    // server. HTTP requests can still complete after the socket generation ends.
+    client.disconnect()
+    wait(for: [staleEvent], timeout: 0.3)
+    XCTAssertEqual(stub.fixture.requestCount, 1)
+    stub.session.invalidateAndCancel()
+  }
+
+  func testCurrentSubscribedHistoryStillArrives() {
+    let stub = stubSession(statuses: [200], body: "{\"messages\":[{\"event_id\":\"current-history\",\"account\":\"+85212345678\"}]}")
+    let client = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: stub.session)
+    let arrived = expectation(description: "Current history delivered")
+    client.onEvent = { event in
+      XCTAssertEqual(event["event_id"] as? String, "current-history")
+      XCTAssertEqual(event["source"] as? String, "history")
+      arrived.fulfill()
+    }
+    client.refreshMessages()
+    wait(for: [arrived], timeout: 2)
+    client.disconnect(); stub.session.invalidateAndCancel()
+  }
+
   private func stubSession(statuses: [Int], body: String = "{}") -> (session: URLSession, fixture: BackendHTTPFixture) {
     let id = UUID().uuidString
     let fixture = BackendHTTPFixture(statuses: statuses, body: body)
@@ -179,6 +209,91 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(bridge.current === call)
     bridge.event(["type": "error", "request_id": call.requestID, "error": "expired"])
     XCTAssertNil(bridge.current)
+  }
+
+  func testLateOutgoingEventsCannotClaimOrEndNextDialOnSameNumber() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]))
+    let old = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: false)
+    bridge.current = old
+    bridge.handle(FlutterMethodCall(methodName: "hangup", arguments: nil)) { _ in }
+    let next = VoiceCall(account: old.account, number: "+85287650000", incoming: false)
+    bridge.current = next
+    var event: [String: Any] = ["type": "call", "account": old.account, "direction": "outgoing", "request_id": old.requestID, "call_id": "old-provider-id", "state": "dialing"]
+    bridge.event(event)
+    XCTAssertTrue(bridge.current === next)
+    XCTAssertEqual(next.id, "")
+    event["state"] = "ended"
+    bridge.event(event)
+    XCTAssertTrue(bridge.current === next)
+    event["state"] = "dialing"; event["request_id"] = next.requestID; event["call_id"] = "new-provider-id"
+    bridge.event(event)
+    XCTAssertEqual(next.id, "new-provider-id")
+    event["state"] = "ended"
+    bridge.event(event)
+    XCTAssertNil(bridge.current)
+  }
+
+  func testOutgoingFailureWithUnassignedIDMatchesOnlyItsRequest() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]))
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: false)
+    bridge.current = call
+    var event: [String: Any] = ["type": "call", "account": call.account, "direction": "outgoing", "request_id": "old-request", "call_id": "0", "state": "dial_rejected"]
+    bridge.event(event)
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertEqual(call.id, "")
+    event["request_id"] = call.requestID
+    bridge.event(event)
+    XCTAssertNil(bridge.current)
+    XCTAssertEqual(call.id, "", "The monitor's unassigned ID is not a provider call ID")
+  }
+
+  func testDisconnectedBackendCallEndsAfterGracePeriod() {
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "accounts": ["+85212345678"]])
+    let bridge = VoiceBridge(backend: backend, backendDisconnectGrace: 0.02)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "disconnected-call"; call.state = "connected"
+    bridge.current = call
+    backend.onStatus?()
+    XCTAssertTrue(bridge.current === call, "A brief disconnect must allow recovery")
+    let ended = expectation(for: NSPredicate { _, _ in bridge.current == nil }, evaluatedWith: nil)
+    wait(for: [ended], timeout: 1)
+    XCTAssertEqual(call.state, "ended")
+  }
+
+  func testRecoveredSnapshotCancelsDisconnectedCallDeadline() {
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "accounts": ["+85212345678"]])
+    let bridge = VoiceBridge(backend: backend, backendDisconnectGrace: 0.02)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "recovered-call"; call.state = "connected"
+    bridge.current = call
+    backend.onStatus?()
+    // A repeated ringing snapshot must confirm identity without rewinding the
+    // accepted call or starting real microphone hardware in this regression.
+    bridge.event(["type": "snapshot", "accounts": [], "calls": [["account": call.account, "call_id": call.id, "state": "ringing"]]])
+    let deadlinePassed = expectation(description: "Previous disconnect deadline elapsed")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { deadlinePassed.fulfill() }
+    wait(for: [deadlinePassed], timeout: 1)
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertEqual(call.state, "connected")
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
+  }
+
+  func testDisconnectDeadlineCannotEndReplacementCall() {
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "accounts": ["+85212345678"]])
+    let bridge = VoiceBridge(backend: backend, backendDisconnectGrace: 0.02)
+    let old = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    old.id = "old-disconnected-call"; old.state = "connected"
+    bridge.current = old
+    backend.onStatus?()
+    bridge.event(["type": "call", "account": old.account, "call_id": old.id, "state": "ended"])
+    let next = VoiceCall(account: old.account, number: "+85287650000", incoming: true)
+    next.id = "replacement-call"
+    bridge.current = next
+    let deadlinePassed = expectation(description: "Old call deadline elapsed")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { deadlinePassed.fulfill() }
+    wait(for: [deadlinePassed], timeout: 1)
+    XCTAssertTrue(bridge.current === next)
+    bridge.event(["type": "call", "account": next.account, "call_id": next.id, "state": "ended"])
   }
 
   func testRepeatedIncomingEventKeepsCallIdentityAndAnsweredState() {
