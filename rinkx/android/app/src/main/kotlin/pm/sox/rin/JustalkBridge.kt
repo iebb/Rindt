@@ -322,7 +322,12 @@ class JustalkBridge(
     }
 
     private fun emitMissedCall(info: String?) {
-        val payload = JSONObject(info ?: return)
+        val payload = try {
+            JSONObject(info ?: return)
+        } catch (_: org.json.JSONException) {
+            Log.w(TAG, "Malformed missed call notification")
+            return
+        }
         val id = payload.optString(MtcCallConstants.MtcCallServerIdKey)
         if (id.isNotEmpty() && id == serverCallId && activeCallId != null) return
         val uri = payload.optString(MtcCallConstants.MtcCallPeerUriKey)

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -207,11 +208,15 @@ class RouterSession {
     }
   }
 
-  Future<void> startBackgroundSession() =>
-      _native.invokeMethod<void>('startBackgroundSession');
+  Future<void> startBackgroundSession() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    await _native.invokeMethod<void>('startBackgroundSession');
+  }
 
-  Future<void> setBackgroundStatus(String state) =>
-      _native.invokeMethod<void>('backgroundStatus', {'state': state});
+  Future<void> setBackgroundStatus(String state) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    await _native.invokeMethod<void>('backgroundStatus', {'state': state});
+  }
 
   Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
     try {

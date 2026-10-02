@@ -750,11 +750,20 @@ class AppState extends ChangeNotifier {
       if (token.isEmpty) {
         throw ApiException('empty_token', 'No Router credential returned.');
       }
-      current = current!.copyWith(phoneLoginToken: token);
-      await _saveCurrent();
-      if (generation != _voiceGeneration || current?.mobile != account.mobile) {
+      final saved = await vault.updatePhoneLoginToken(account.mobile, token);
+      if (!saved ||
+          generation != _voiceGeneration ||
+          current?.mobile != account.mobile) {
         return false;
       }
+      current = current!.copyWith(phoneLoginToken: token);
+      accounts = accounts
+          .map(
+            (stored) => stored.mobile == account.mobile
+                ? stored.copyWith(phoneLoginToken: token)
+                : stored,
+          )
+          .toList();
       final password = decryptSipPassword(current!.sipPasswordEnc);
       return await voice.login(
         e164: e164,
