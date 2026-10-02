@@ -45,7 +45,7 @@ from .accounts import (
     merge_account_document,
     save_account_document,
 )
-from .web_help import SETUP_GUIDE
+from .web_help import USAGE_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
 
 
@@ -373,7 +373,7 @@ class WebAdmin:
         session = self._session(request)
         if session is None:
             raise web.HTTPFound("/login")
-        return self._page("部署与构建", self._navigation("help", session[1]) + SETUP_GUIDE)
+        return self._page("使用帮助", self._navigation("help", session[1]) + USAGE_GUIDE)
 
     async def save_mobile(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -451,8 +451,7 @@ class WebAdmin:
               {_field("新的设备接入令牌", "mobile_api_token", "", "password", placeholder="留空保留；首次启用时自动生成")}
               <p class="muted">更换令牌后，所有已连接手机需要重新填写。已有通话请先结束。</p>
               {_field("iOS 包名（Bundle ID）", "apns_bundle_id", config.apns.bundle_id, placeholder="pm.sox.rin", required=True)}
-              <p class="muted">填写实际安装的 App 包名，与 Xcode 中 Runner 的 Bundle Identifier 和 Apple 开发者后台保持一致。普通通知和来电推送都使用此配置，无需添加 <code>.voip</code> 后缀。</p>
-              <p class="muted">也可在服务器 <code>config.toml</code> 的 <code>[apns]</code> 中设置 <code>bundle_id</code>。网页保存后会自动重新载入，修改文件后需重启服务。</p>
+              <p class="muted">填写当前 Rindt App 的包名；使用自定义版本时，向 App 提供者确认。</p>
               <button type="submit">保存接入设置</button>
             </form>
             <form method="post" action="/mobile/token" class="top-gap">
@@ -462,20 +461,20 @@ class WebAdmin:
           </section>
           <section class="card"><h2>连接状态</h2>
             <p>接入服务：{"已启用" if config.mobile.enabled else "未启用"} · APNs：{apns_status}</p>
-            {devices}<p class="muted">令牌已注册表示手机已上报推送地址；实际送达需在已签名的 iPhone 上测试。</p>
+            {devices}<p class="muted">通知已注册不代表已允许通知，请同时检查 App 中的通知权限。手机进入后台后显示离线，不代表无法接收推送通知。</p>
           </section>
           <section class="card guide"><h2>在手机上连接</h2>
             <ol>
               <li>启用上方设备接入并保存，再显示并复制设备接入令牌。</li>
-              <li>为 Jochen 配置 HTTPS 域名，反向代理到本服务，并允许 <code>/api/mobile/ws</code> 的 WebSocket 升级。手机填写根地址，例如 <code>https://jochen.example.com</code>。</li>
+              <li>在手机填写服务提供者给出的服务器地址，例如 <code>https://jochen.example.com</code>。</li>
               <li>服务器已有账户：在 iOS Rindt 选择「使用 Jochen 登录」，填写服务器地址和设备接入令牌。</li>
               <li>手机已验证码登录：打开「Jochen 服务器」，填写地址和令牌，上传账户。也可继续在<a href="/accounts">账户</a>页手动导入导出文件。</li>
               <li>如需通过 Rindt 接听，在<a href="/">设置</a>中将通话方式选择为「iOS Rindt 通话」。Telegram 通话与 iOS Rindt 通话只能选择一个，短信通知和 Bark 来电提醒可独立使用。</li>
-              <li>连接时允许系统通知权限。如需后台接听，启用「系统通话界面（CallKit）」。曾拒绝通知权限时，在 iPhone 系统设置中重新开启。</li>
+              <li>连接时允许系统通知权限。如需后台接听，启用「系统来电（CallKit）」。曾拒绝通知权限时，在 iPhone 系统设置中重新开启。</li>
             </ol>
             <p>退出 Jochen 只移除手机上的服务器登录，服务器账户保留。手机号登录仍可独立使用；后台接听需要服务器、有效推送配置和 CallKit。</p>
-            <p>CallKit 在部分地区不可用；关闭时使用应用内通话界面和普通通知，不能依靠 VoIP 推送唤醒接听。TestFlight 使用生产推送环境，开发签名使用开发环境，客户端会自动上报。</p>
-            <p>本地模拟器可测试登录、设置、页面和前台连接；实际后台来电、推送送达、麦克风通话与锁屏接听需签名后在 iPhone 验证。</p>
+            <p>关闭系统来电后，可在 App 前台接听；短信通知仍可使用。</p>
+            <p>更多操作见<a href="/help">使用帮助</a>。</p>
           </section>
         </div>"""
 
@@ -849,7 +848,7 @@ class WebAdmin:
             ("accounts", "/accounts", "账户"),
             ("messages", "/messages", "短信"),
             ("mobile", "/mobile", "iOS 接入"),
-            ("help", "/help", "部署帮助"),
+            ("help", "/help", "使用帮助"),
         ):
             current = ' class="active"' if key == active else ""
             links.append(f'<a href="{href}"{current}>{label}</a>')

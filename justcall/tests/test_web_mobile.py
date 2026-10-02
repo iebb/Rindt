@@ -59,8 +59,11 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         response = await client.get("/help")
         help_body = await response.text()
         assert response.status == 200
-        assert "Ubuntu 源码运行" in help_body
-        assert "scripts/build-linux.sh" in help_body
+        assert "使用帮助" in help_body
+        assert "使用 Jochen 登录" in help_body
+        assert "同步到 Jochen" in help_body
+        assert "Ubuntu" not in help_body
+        assert "scripts/build-linux.sh" not in help_body
         assert ".p8" not in help_body
         response = await client.get("/mobile")
         body = await response.text()
