@@ -1,7 +1,7 @@
 [telegram]
-api_key = "REPLACE_WITH_TELEGRAM_APP_HASH"
+api_key = ""
 api_id = 0
-bot_token = "REPLACE_WITH_TELEGRAM_BOT_TOKEN"
+bot_token = ""
 target_user_id = 0
 allowed_user_ids = [] # Defaults to target_user_id; add private bot user IDs here.
 session = ".local/telegram"
