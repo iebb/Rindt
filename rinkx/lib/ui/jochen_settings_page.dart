@@ -221,7 +221,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                     additionalInfo: Text(status),
                   ),
                   CupertinoListTile(
-                    title: Text(l.jochenNotifications),
+                    title: Text(l.jochenNotificationPermission),
                     additionalInfo: Text(
                       backend.notificationsAllowed
                           ? l.jochenEnabled
@@ -237,6 +237,17 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                             child: Text(l.jochenOpenSettings),
                           ),
                   ),
+                  if (backend.pushErrorCode.isNotEmpty)
+                    CupertinoListTile(
+                      title: Text(l.jochenPushService),
+                      additionalInfo: Text(l.jochenUnavailable),
+                    ),
+                  if (backend.callkitEnabled &&
+                      backend.callkitErrorCode.isNotEmpty)
+                    CupertinoListTile(
+                      title: Text(l.jochenBackgroundCalls),
+                      additionalInfo: Text(l.jochenUnavailable),
+                    ),
                 ],
               ),
             if (uploadAccounts.isNotEmpty && !widget.signIn)

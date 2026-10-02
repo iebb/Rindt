@@ -32,6 +32,8 @@ class IosBackend extends ChangeNotifier {
   String get connectionState =>
       '${_value['connectionState'] ?? (connected ? 'connected' : 'disconnected')}';
   String get errorCode => '${_value['errorCode'] ?? ''}';
+  String get pushErrorCode => '${_value['pushErrorCode'] ?? ''}';
+  String get callkitErrorCode => '${_value['callkitErrorCode'] ?? ''}';
   String get notificationAuthorization =>
       '${_value['notificationAuthorization'] ?? 'notDetermined'}';
   bool get notificationsAllowed => const {

@@ -146,6 +146,28 @@ void main() {
   }
 
   testWidgets(
+    'service failures remain visible despite granted notification permission',
+    (tester) async {
+      nativeState['pushErrorCode'] = 'push_registration_failed';
+      nativeState['callkitErrorCode'] = 'callkit_unavailable';
+      final state = await stateWith([_account]);
+      await openSettings(tester, state);
+      expect(find.text('Notification permission'), findsOneWidget);
+      expect(find.text('Push service'), findsOneWidget);
+      expect(find.text('Unavailable'), findsNWidgets(2));
+      state.iosBackend.updateStatus({
+        ...nativeState,
+        'pushErrorCode': '',
+        'callkitErrorCode': '',
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Unavailable'), findsNothing);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'CallKit can be saved without uploading an expired pending account',
     (tester) async {
       const pending = SavedAccount(

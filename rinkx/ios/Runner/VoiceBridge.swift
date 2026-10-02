@@ -33,6 +33,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var presentedMessageOrder: [String] = []
   private var endedCalls: [(uuid: UUID, account: String, id: String, time: Date)] = []
   private var notificationAuthorization = "notDetermined"
+  private var serviceErrors = ["pushErrorCode": "", "callkitErrorCode": ""]
   private var callkitUnavailable = false
   private var observers: [NSObjectProtocol] = []
 
@@ -40,7 +41,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     self.backend = backend
     super.init()
     backend.onEvent = { [weak self] in self?.event($0) }
-    backend.onStatus = { [weak self] in self?.emitBackendStatus() }
+    backend.onStatus = { [weak self] in self?.backendStatusChanged() }
     audio.onPCM = { [weak self] pcm in DispatchQueue.main.async {
       guard let self, self.current?.state == "connected" else { return }
       self.command("call_audio", extra: ["audio": pcm.base64EncodedString()])
@@ -87,9 +88,21 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     channel.invokeMethod(method, arguments: value)
   }
   private func backendState() -> [String: Any] {
-    backend.state().merging(["notificationAuthorization": notificationAuthorization]) { _, new in new }
+    backend.state().merging(serviceErrors) { _, new in new }
+      .merging(["notificationAuthorization": notificationAuthorization]) { _, new in new }
+  }
+  private func backendStatusChanged() {
+    if backend.configured && !backend.connected {
+      for account in Array(online) where usesBackend(account) {
+        emitStatus(account, state: "offline")
+      }
+    }
+    emitBackendStatus()
   }
   private func emitBackendStatus(_ extra: [String: Any] = [:]) {
+    for key in ["pushErrorCode", "callkitErrorCode"] {
+      if let value = extra[key] as? String { serviceErrors[key] = value }
+    }
     emit("backendStatus", backendState().merging(extra) { _, new in new })
   }
   private func refreshNotificationAuthorization(completion: (() -> Void)? = nil) {
@@ -462,6 +475,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       guard let self else { completion(); return }
       if error == nil {
         call.systemReported = true
+        self.emitBackendStatus(["callkitErrorCode": ""])
         self.acknowledgeCallDelivery(call)
         // A remote hangup or local decline can arrive before CallKit finishes
         // reporting. Close that late system call instead of leaving it ringing.
@@ -485,6 +499,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
     guard let call = current, call.uuid == action.callUUID else { action.fail(); return }
     call.systemReported = true
+    emitBackendStatus(["callkitErrorCode": ""])
     do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) }
     catch { action.fail(); endCall(reason: error.localizedDescription); return }
     sendDial(call); provider.reportOutgoingCall(with: call.uuid, startedConnectingAt: Date()); action.fulfill()
@@ -556,6 +571,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   func apnsRegistered(_ data: Data) {
     backend.apnsToken = data.map { String(format: "%02x", $0) }.joined()
     UserDefaults.standard.set(backend.apnsToken, forKey: "rinkx.apns"); backend.refreshRegistration()
+    emitBackendStatus(["pushErrorCode": ""])
   }
   func apnsFailed(_ error: Error) { emitBackendStatus(["pushErrorCode": "push_registration_failed"]) }
   func notificationReceived(_ value: [AnyHashable: Any]) { backend.connect(); backend.refreshMessages() }

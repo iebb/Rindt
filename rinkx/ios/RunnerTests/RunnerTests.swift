@@ -114,12 +114,48 @@ final class RunnerTests: XCTestCase {
     let session = stub.session
     let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: session)
     let bridge = VoiceBridge(backend: backend)
+    backend.connect()
     bridge.event(["type": "ready", "account": "+85212345678"])
     var response: [String: Any]?
     bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": "+85212345678", "accountKey": "saved-account"])) { response = $0 as? [String: Any] }
     XCTAssertEqual(response?["loggedIn"] as? Bool, true)
     XCTAssertEqual(response?["status"] as? String, "online")
     backend.disconnect(); session.invalidateAndCancel()
+  }
+
+  func testBackendDisconnectClearsAccountReadinessUntilNextReadyEvent() {
+    let stub = stubSession(statuses: [401])
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: stub.session)
+    let bridge = VoiceBridge(backend: backend)
+    backend.connect()
+    bridge.event(["type": "ready", "account": "+85212345678"])
+    backend.onStatus?()
+    var response: [String: Any]?
+    let login = FlutterMethodCall(methodName: "login", arguments: ["e164": "+85212345678", "accountKey": "saved-account"])
+    bridge.handle(login) { response = $0 as? [String: Any] }
+    XCTAssertEqual(response?["loggedIn"] as? Bool, false)
+    XCTAssertEqual(response?["status"] as? String, "offline")
+    bridge.event(["type": "ready", "account": "+85212345678"])
+    bridge.handle(login) { response = $0 as? [String: Any] }
+    XCTAssertEqual(response?["loggedIn"] as? Bool, true)
+    backend.disconnect(); stub.session.invalidateAndCancel()
+  }
+
+  func testPushRegistrationFailureSurvivesStatusRefreshUntilRegistrationSucceeds() {
+    let previous = UserDefaults.standard.object(forKey: "rinkx.apns")
+    defer { UserDefaults.standard.set(previous, forKey: "rinkx.apns") }
+    let bridge = VoiceBridge(backend: JochenClient(configuration: ["callkitEnabled": false]))
+    bridge.apnsFailed(NSError(domain: "test", code: 1))
+    var state: [String: Any]?
+    let initialize = FlutterMethodCall(methodName: "initialize", arguments: nil)
+    bridge.handle(initialize) { state = $0 as? [String: Any] }
+    XCTAssertEqual(state?["pushErrorCode"] as? String, "push_registration_failed")
+    bridge.backend.onStatus?()
+    bridge.handle(initialize) { state = $0 as? [String: Any] }
+    XCTAssertEqual(state?["pushErrorCode"] as? String, "push_registration_failed")
+    bridge.apnsRegistered(Data([1, 2, 3]))
+    bridge.handle(initialize) { state = $0 as? [String: Any] }
+    XCTAssertEqual(state?["pushErrorCode"] as? String, "")
   }
 
   func testRecordingRequiresConnectedCall() {
