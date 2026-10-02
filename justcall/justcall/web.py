@@ -433,11 +433,15 @@ class WebAdmin:
         try:
             enabled = "mobile_enabled" in form
             token = str(form.get("mobile_api_token", "")).strip() or self.config.mobile.api_token
+            bundle_id = str(form.get("apns_bundle_id", self.config.apns.bundle_id)).strip()
+            if not bundle_id:
+                raise ValueError("请填写 iOS 包名（Bundle ID）")
             if enabled and not token:
                 token = secrets.token_urlsafe(32)
             candidate = dataclasses.replace(
                 self.config,
                 mobile=dataclasses.replace(self.config.mobile, enabled=enabled, api_token=token),
+                apns=dataclasses.replace(self.config.apns, bundle_id=bundle_id),
             )
             validate_mobile(candidate)
             save_config(candidate)
@@ -495,6 +499,9 @@ class WebAdmin:
               <label class="inline-check"><input name="mobile_enabled" type="checkbox"{enabled}>允许 iOS Rindt 连接</label>
               {_field("新的设备接入令牌", "mobile_api_token", "", "password", placeholder="留空保留；首次启用时自动生成")}
               <p class="muted">更换令牌后，所有已连接手机需要重新填写。已有通话请先结束。</p>
+              {_field("iOS 包名（Bundle ID）", "apns_bundle_id", config.apns.bundle_id, placeholder="pm.sox.rin", required=True)}
+              <p class="muted">填写实际安装的 App 包名，与 Xcode 中 Runner 的 Bundle Identifier 和 Apple 开发者后台保持一致。普通通知和来电推送都使用此配置，无需添加 <code>.voip</code> 后缀。</p>
+              <p class="muted">也可在服务器 <code>config.toml</code> 的 <code>[apns]</code> 中设置 <code>bundle_id</code>。网页保存后会自动重新载入，修改文件后需重启服务。</p>
               <button type="submit">保存接入设置</button>
             </form>
             <form method="post" action="/mobile/token" class="top-gap">

@@ -50,7 +50,7 @@ flutter pub get
 flutter build ios --release --no-codesign
 open ios/Runner.xcworkspace</code></pre>
     <p>请打开 <code>rinkx/ios/Runner.xcworkspace</code>；其项目文件是同目录下的 <code>Runner.xcodeproj</code>。保留仓库的 <code>justcall</code> 目录，Xcode 会从中编译手机直连语音库。</p>
-    <p>选择 Runner scheme，在 Signing &amp; Capabilities 中选择自己的 Team 和 App ID；Bundle Identifier 必须与后端 APNs 配置一致。工程已包含 Push Notifications、音频和 VoIP 后台模式，最低支持 iOS 16。</p>
+    <p>选择 Runner scheme，在 Signing &amp; Capabilities 中选择自己的 Team 和 App ID；将实际使用的 Bundle Identifier 填入<a href="/mobile">iOS 接入</a>页的「iOS 包名（Bundle ID）」并保存。包名可以自定义，必须与 Apple 开发者后台的 App ID 一致。工程已包含 Push Notifications、音频和 VoIP 后台模式，最低支持 iOS 16。</p>
     <p>选择 Any iOS Device，执行 Product → Archive，再在 Organizer 中 Validate App / Distribute App 上传到 App Store Connect。上传使用 App Store Connect 当前接受的 Xcode 版本，并在每次上传前递增 <code>pubspec.yaml</code> 的 build number。TestFlight 安装使用 production 推送环境，Debug 真机使用 sandbox。</p>
     <p>未提供 Apple 签名账号、推送凭据和真实通话账号时，只能验证编译、模拟器和本地协议流程。正式使用前还需在签名真机检查锁屏来电、双向音频和真实 APNs 投递。</p>
   </section>

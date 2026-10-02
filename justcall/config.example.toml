@@ -52,5 +52,5 @@ devices = ".local/mobile-devices.json"
 enabled = false
 team_id = ""
 key_id = ""
-bundle_id = "pm.sox.rin"
+bundle_id = "pm.sox.rin" # Customize to match the iOS app's Bundle Identifier; no .voip suffix.
 key_path = "certs/apns/AuthKey.p8"

@@ -22,7 +22,10 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         path.write_text("{}", encoding="utf-8")
     config = dataclasses.replace(
         config,
-        apns=dataclasses.replace(config.apns, team_id="hidden-team", key_id="hidden-key"),
+        apns=dataclasses.replace(
+            config.apns, team_id="hidden-team", key_id="hidden-key",
+            bundle_id="com.example.from-config",
+        ),
     )
     save_config(config)
 
@@ -69,6 +72,7 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         assert "hidden-key" not in body
         assert ".p8" not in body
         assert "apns_key_path" not in body
+        assert 'name="apns_bundle_id" type="text" value="com.example.from-config"' in body
         response = await client.get("/api/mobile/example")
         assert await response.json() == {"ok": True}
 
@@ -82,15 +86,40 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         assert saved.mobile.enabled
         assert len(saved.mobile.api_token) >= 24
         assert saved.apns.key_id == "hidden-key"
+        assert saved.apns.bundle_id == "com.example.from-config"
         response = await client.get("/mobile")
         assert saved.mobile.api_token not in await response.text()
         response = await client.post("/mobile/token", data={"csrf": csrf})
         assert saved.mobile.api_token in await response.text()
 
+        response = await client.post("/mobile/save", data={
+            "csrf": csrf, "mobile_enabled": "on",
+            "apns_bundle_id": "  com.example.custom-ios  ",
+        })
+        assert response.status == 200
+        saved = load_config(config_path)
+        assert saved.apns == dataclasses.replace(config.apns, bundle_id="com.example.custom-ios")
+        response = await client.get("/mobile", allow_redirects=False)
+        assert response.status == 200
+        body = await response.text()
+        assert 'name="apns_bundle_id" type="text" value="com.example.custom-ios"' in body
+        response = await client.post("/mobile/save", data={
+            "csrf": csrf, "mobile_enabled": "on", "apns_bundle_id": " ",
+        })
+        assert response.status == 400
+        assert "请填写 iOS 包名" in await response.text()
+        assert load_config(config_path).apns == saved.apns
+
+        # Saving a form without this field must retain the customized identifier.
+        response = await client.post("/mobile/save", data={"csrf": csrf, "mobile_enabled": "on"})
+        assert response.status == 200
+        assert load_config(config_path).apns == saved.apns
+
         settings = {"csrf": csrf, "api_id": "0", "target_user_id": "0", "record_after_seconds": "20"}
         response = await client.post("/save", data={**settings, "call_route": "ios"})
         assert response.status == 200
         saved = load_config(config_path)
+        assert saved.apns.bundle_id == "com.example.custom-ios"
         assert saved.notifications.call_ios
         assert not saved.notifications.call_telegram_user
         response = await client.get("/")
