@@ -250,6 +250,9 @@ class TelegramSink:
             return await self._handle_bot_callback(text.removeprefix("callback:"), user_id)
         parts = text.split()
         command = parts[0].split("@", 1)[0].lower() if text.startswith("/") else ""
+        if (command == "/dial" or (not command and user_id in self._awaiting_dial_number)) and not self.config.notifications.call_telegram_user:
+            self._awaiting_dial_number.discard(user_id)
+            return self._response("Telegram calling is disabled.")
         if command in {"/start", "/help"}:
             return self._home_response()
         if command == "/status":
@@ -277,6 +280,8 @@ class TelegramSink:
         return None
 
     async def _handle_bot_callback(self, data: str, user_id: int) -> str | dict[str, Any]:
+        if (data == "menu:dial" or data.startswith("dial:")) and not self.config.notifications.call_telegram_user:
+            return self._response("Telegram calling is disabled.")
         if data == "menu:home":
             return self._home_response()
         if data == "menu:status":
@@ -422,6 +427,8 @@ class TelegramSink:
 
     async def _dial_outgoing(self, user_id: int, account_index: int, number: str) -> None:
         async with self._call_lock:
+            if not self.config.notifications.call_telegram_user:
+                return
             target = self.config.target_user_id
             request_id = secrets.token_urlsafe(12)
             done = asyncio.Event()
