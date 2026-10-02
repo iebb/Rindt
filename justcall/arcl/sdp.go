@@ -128,6 +128,6 @@ func AnswerExtrasForOfferOnPort(caller string, port int, offer string) (map[stri
 	}
 	return map[string]string{
 		"RseEx.SDP": audioSessionDescription(caller, sessionID, port, formats),
-		"mediaType": "audio", "keepAlive": "30000",
+		"mediaType": "audio", "keepAlive": callKeepAliveValue(),
 	}, []string{"RseEx.SDP", "mediaType", "keepAlive"}, nil
 }

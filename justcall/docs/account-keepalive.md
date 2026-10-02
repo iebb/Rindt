@@ -37,6 +37,11 @@ for the heartbeat timeout also triggers a full login. Transport writes have an
 8-second deadline, so an unresponsive socket cannot block recovery indefinitely.
 The existing three-second Router transport and secondary-route keepalives remain.
 
+These account/transport heartbeats do not renew an active phone call. CallEx
+also requires its own 30-second renewal, matching the interval advertised in
+create/accept. See [Call session renewal](call-keepalive.md) for the native
+protocol evidence, acknowledged renewal logs, and long-call verification.
+
 Configure timing in `config.toml` (both values must be positive seconds):
 
 ```toml
