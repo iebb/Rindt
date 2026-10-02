@@ -41,3 +41,27 @@ def test_disabled_telegram_credentials_do_not_block_ios_or_bark_only(tmp_path):
     validate_runtime(bark_only)
     enabled = dataclasses.replace(config, notifications=dataclasses.replace(config.notifications, message_telegram_bot=True))
     assert telegram_enabled(enabled)
+
+
+def test_sms_filter_and_identity_survive_account_deletion(tmp_path):
+    async def exercise():
+        config = configuration(tmp_path)
+        other = "+8613800000002"
+        store = DeliveryStore(config.session.parent / "events.sqlite3")
+        store.add_message({"event_id": "first", "account_index": 0, "account": ACCOUNT, "sender": "10086", "text": "first-account-only"})
+        store.add_message({"event_id": "second", "account_index": 1, "account": other, "sender": "10086", "text": "second-account-only"})
+        store.close()
+        config.accounts.write_text(json.dumps({"accounts": [{"mobile": "13800000002", "country_code": "86"}]}))
+        admin, client, _ = await logged_in_admin(config)
+        try:
+            response = await client.get("/messages", params={"account": other})
+            page = await response.text()
+            assert "second-account-only" in page
+            assert "first-account-only" not in page
+            page = await (await client.get("/messages")).text()
+            assert f"账户 · {ACCOUNT}" in page
+            assert f"账户 · {other}" in page
+        finally:
+            await client.close()
+            await admin.close()
+    asyncio.run(exercise())

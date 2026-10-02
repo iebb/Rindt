@@ -694,7 +694,7 @@ class WebAdmin:
             rows = connection.execute(
                 """SELECT account_index, account, sender, text, received_at
                    FROM messages
-                   WHERE (? = '' OR CAST(account_index AS TEXT) = ?)
+                   WHERE (? = '' OR account = ?)
                      AND (? = '' OR sender LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')
                    ORDER BY received_at DESC, rowid DESC
                    LIMIT 200""",
@@ -770,19 +770,17 @@ class WebAdmin:
     ) -> str:
         options = ['<option value="">全部账户</option>']
         for index, account in enumerate(accounts):
-            selected = " selected" if selected_account == str(index) else ""
+            number = _account_key(account)
+            selected = " selected" if selected_account == number else ""
             options.append(
-                f'<option value="{index}"{selected}>#{index + 1} {_h(_account_number(account))}</option>'
+                f'<option value="{_h(number)}"{selected}>#{index + 1} {_h(_account_number(account))}</option>'
             )
         items = []
         for message in messages:
-            index = int(message["account_index"])
-            account_name = (
-                _account_number(accounts[index]) if 0 <= index < len(accounts) else str(message["account"])
-            )
+            account_name = str(message["account"])
             items.append(
                 f"""<article class="message-card"><div class="message-meta">
-                <span>{_h(message['sender'] or '未知号码')}</span><span>账户 #{index + 1} · {_h(account_name)}</span>
+                <span>{_h(message['sender'] or '未知号码')}</span><span>账户 · {_h(account_name)}</span>
                 <time>{_h(message['received_at'])}</time></div>
                 <p>{_h(message['text'])}</p></article>"""
             )
