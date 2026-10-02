@@ -124,12 +124,19 @@ def test_web_reloads_wait_for_calls_but_rename_and_password_do_not_reload(tmp_pa
             assert config.accounts.read_bytes() == original_accounts
             response = await client.post("/mobile/save", data={"csrf": csrf, "mobile_enabled": "on", "apns_bundle_id": "com.example.changed"})
             assert response.status == 400
+            assert 'value="com.example.changed"' in await response.text()
             assert config.path.read_bytes() == original_config
             response = await client.post("/accounts/update", data={"csrf": csrf, "index": "0", "action": "update", "label": "Renamed"})
             assert response.status == 200
+            page = await response.text()
+            assert "账户名称已保存" in page
+            assert 'action="/accounts/import"' in page
             assert json.loads(config.accounts.read_text())["accounts"][0]["label"] == "Renamed"
             response = await client.post("/save", data=form(csrf, new_password="changed-password", confirm_password="changed-password"))
             assert response.status == 200
+            page = await response.text()
+            assert "设置已保存" in page
+            assert 'action="/save"' in page
             assert not reloads
             assert not admin.reloading and not mobile.reloading
             assert (await client.get("/", allow_redirects=False)).status == 200

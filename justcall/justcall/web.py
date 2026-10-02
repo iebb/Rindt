@@ -268,7 +268,7 @@ class WebAdmin:
                 status=400,
             )
         self._schedule_reload()
-        return self._saved_page("账户已导入", "通话桥接正在重新载入账户。", "/accounts")
+        return self._page("账户管理", self._accounts_view(session[1], _safe_accounts(self.config.accounts), "", notice="账户已导入"))
 
     async def delete_account_page(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -345,7 +345,7 @@ class WebAdmin:
         if action == "delete":
             self._schedule_reload()
         message = "账户已删除" if action == "delete" else "账户名称已保存"
-        return self._saved_page(message, "" if action == "update" else "通话桥接正在重新载入账户。", "/accounts")
+        return self._page("账户管理", self._accounts_view(session[1], accounts, "", notice=message))
 
     async def messages_page(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -415,12 +415,12 @@ class WebAdmin:
         except (TypeError, ValueError, OSError) as error:
             self._abort_reload(reload_started)
             return self._page(
-                "iOS 接入", self._mobile_view(session[1], _localized_error(error)), status=400
+                "iOS 接入", self._mobile_view(session[1], _localized_error(error), form=form), status=400
             )
         self.config = candidate
         if changed:
             self._schedule_reload()
-        return self._saved_page("iOS 接入设置已保存", "返回后可查看设备接入令牌并连接 Rindt。", "/mobile")
+        return self._page("iOS 接入", self._mobile_view(session[1], notice="接入设置已保存"))
 
     async def show_mobile_token(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -430,9 +430,11 @@ class WebAdmin:
         self._check_csrf(form, session[1])
         return self._page("iOS 接入", self._mobile_view(session[1], reveal_token=True))
 
-    def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False) -> str:
+    def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False, notice: str = "", form=None) -> str:
         config = self.config
-        enabled = " checked" if config.mobile.enabled else ""
+        enabled = " checked" if ("mobile_enabled" in form if form is not None else config.mobile.enabled) else ""
+        bundle_id = str(form.get("apns_bundle_id", config.apns.bundle_id)) if form is not None else config.apns.bundle_id
+        new_token = str(form.get("mobile_api_token", "")) if form is not None else ""
         apns_status = "未启用"
         if config.apns.enabled:
             try:
@@ -459,16 +461,16 @@ class WebAdmin:
             f'<label>设备接入令牌<input readonly value="{_h(config.mobile.api_token)}" aria-label="设备接入令牌"></label>'
             if reveal_token and config.mobile.api_token else ""
         )
-        return f"""{self._navigation("mobile", csrf)}{_error(error)}
+        return f"""{self._navigation("mobile", csrf)}{_error(error)}{_notice(notice)}
         <section class="page-intro"><h1>iOS 接入</h1><p>连接 Rindt 后，由 Jochen 接收账户事件并通知手机。</p></section>
         <div class="settings">
           <section class="card"><h2>设备接入</h2>
             <form method="post" action="/mobile/save" class="import-form">
               <input type="hidden" name="csrf" value="{_h(csrf)}">
               <label class="inline-check"><input name="mobile_enabled" type="checkbox"{enabled}>允许 iOS Rindt 连接</label>
-              {_field("新的设备接入令牌", "mobile_api_token", "", "password", placeholder="留空保留；首次启用时自动生成")}
+              {_field("新的设备接入令牌", "mobile_api_token", new_token, "password", placeholder="留空保留；首次启用时自动生成")}
               <p class="muted">更换令牌后，所有已连接手机需要重新填写。已有通话请先结束。</p>
-              {_field("iOS 包名（Bundle ID）", "apns_bundle_id", config.apns.bundle_id, placeholder="pm.sox.rin", required=True)}
+              {_field("iOS 包名（Bundle ID）", "apns_bundle_id", bundle_id, placeholder="pm.sox.rin", required=True)}
               <p class="muted">填写当前 Rindt App 的包名；使用自定义版本时，向 App 提供者确认。</p>
               <button type="submit">保存接入设置</button>
             </form>
@@ -599,7 +601,7 @@ class WebAdmin:
         self.telegram_logins.pop(token, None)
         self._remove_telegram_login_files(login.session_base)
         self._schedule_reload()
-        return self._saved_page("Telegram 用户已登录", "通话桥接正在重新载入。", "/")
+        return self._page("设置", self._configuration_form(session[1], "", notice="Telegram 用户已登录"))
 
     def _telegram_login_error(
         self, csrf: str, message: str, login: TelegramLogin | None = None
@@ -656,7 +658,7 @@ class WebAdmin:
         self.config = candidate
         if runtime_changed:
             self._schedule_reload()
-        return self._saved_page("设置已保存", "通话桥接正在重新载入。" if runtime_changed else "", "/")
+        return self._page("设置", self._configuration_form(session[1], "", notice="设置已保存"))
 
     async def test_bark(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -718,14 +720,6 @@ class WebAdmin:
             if self.mobile is not None:
                 self.mobile.reloading = False
 
-    def _saved_page(self, title: str, message: str, destination: str) -> web.Response:
-        return self._page(
-            title,
-            f"""<section class="card centered"><span class="success">已保存</span>
-            <h1>{_h(title)}</h1><p>{_h(message)}</p>
-            <a class="button" href="{_h(destination)}">返回</a></section>""",
-        )
-
     async def _notify_saved(self) -> None:
         result = self.on_saved()
         if result is not None:
@@ -770,7 +764,7 @@ class WebAdmin:
             for row in rows
         ]
 
-    def _accounts_view(self, csrf: str, accounts: list[dict], error: str) -> str:
+    def _accounts_view(self, csrf: str, accounts: list[dict], error: str, *, notice: str = "") -> str:
         cards = []
         for index, account in enumerate(accounts):
             number = _account_number(account)
@@ -797,7 +791,7 @@ class WebAdmin:
                 <a class="button danger" href="/accounts/delete?index={index}">删除</a></div></form>"""
             )
         account_list = "".join(cards) or '<p class="empty">暂无账户</p>'
-        return f"""{self._navigation("accounts", csrf)}{_error(error)}
+        return f"""{self._navigation("accounts", csrf)}{_error(error)}{_notice(notice)}
         <section class="page-intro"><h1>账户管理</h1><p>当前共有 {len(accounts)} 个账户。敏感凭据不会显示在网页中。</p></section>
         <section class="account-list">{account_list}</section>
         <section class="card account-import"><h2>导入 Rindt 账户</h2>
