@@ -34,9 +34,38 @@ Future<({String token, String detail})> requestDeviceVerificationToken(
   }
 }
 
+List<SavedAccount> mergeJochenAccounts(
+  List<SavedAccount> local,
+  List<SavedAccount> remote,
+  String url, {
+  Set<String> uploaded = const {},
+}) {
+  final numbers = remote.map((a) => a.e164).toSet();
+  return [
+    for (final account in local)
+      if (!numbers.contains(account.e164) &&
+          (account.jochenUrl.isEmpty || account.pendingJochenSync))
+        account,
+    for (final account in remote)
+      (() {
+        final pending = local
+            .where((a) => a.e164 == account.e164 && a.pendingJochenSync)
+            .firstOrNull;
+        if (pending != null && !uploaded.contains(account.e164)) {
+          return pending.copyWith(jochenUrl: url);
+        }
+        return account.copyWith(
+          jochenUrl: url,
+          pendingJochenSync: false,
+          loginExpired: account.loginExpired || account.httpToken.isEmpty,
+        );
+      })(),
+  ];
+}
+
 class AppState extends ChangeNotifier {
-  AppState() {
-    voice.onBackendStatus = iosBackend.updateStatus;
+  AppState({IosBackend? iosBackend}) : iosBackend = iosBackend ?? IosBackend() {
+    voice.onBackendStatus = this.iosBackend.updateStatus;
     _messageSubscription = voice.messages
         .asyncMap(_storeIncomingMessage)
         .listen(null);
@@ -44,13 +73,14 @@ class AppState extends ChangeNotifier {
     _callRecordSubscription = voice.callRecords
         .asyncMap(_storeCallRecord)
         .listen(null);
-    bootstrap();
+    ready = bootstrap();
   }
 
   final vault = Vault();
   final api = CloudClient();
   final voice = RouterSession();
-  final iosBackend = IosBackend();
+  final IosBackend iosBackend;
+  late final Future<void> ready;
   late final StreamSubscription<void> _messageSubscription;
   late final StreamSubscription<void> _voiceSubscription;
   late final StreamSubscription<void> _callRecordSubscription;
@@ -73,8 +103,29 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic>? toast;
   Map<String, String>? _freeCallSession;
   bool _restoringFreeCall = false;
+  bool _changingBackend = false;
+  final List<Map<String, dynamic>> _deferredMessages = [];
+  final List<Map<String, dynamic>> _deferredCalls = [];
 
   bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
+  bool get currentNeedsJochenSync =>
+      supportsIosBackend &&
+      current != null &&
+      (current!.pendingJochenSync ||
+          (usesIosBackend && current!.jochenUrl != iosBackend.url) ||
+          (!usesIosBackend && current!.jochenUrl.isNotEmpty));
+
+  List<SavedAccount> accountsForJochenUpload(String url) =>
+      accounts.where((a) => a.jochenUrl != url || a.pendingJochenSync).toList();
+
+  List<String> get _backendNumbers => accounts
+      .where(
+        (a) =>
+            a.jochenUrl == iosBackend.url &&
+            iosBackend.accountNumbers.contains(a.e164),
+      )
+      .map((a) => a.e164)
+      .toList();
 
   bool get requiresManualRoaming =>
       !kIsWeb && !usesAutomaticDeviceVerification(defaultTargetPlatform);
@@ -89,6 +140,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _storeCallRecord(Map<String, dynamic> record) async {
+    if (_changingBackend) {
+      _deferredCalls.add(record);
+      return;
+    }
     final owner = _resolveEventAccountKey('${record['accountKey'] ?? ''}');
     if (owner.isEmpty) return;
     final saved = await vault.saveCall(owner, {...record, 'accountKey': owner});
@@ -109,6 +164,15 @@ class AppState extends ChangeNotifier {
     localeCode = await vault.loadLocale();
     notifyListeners();
     accounts = await vault.loadAll();
+    // Migrate accounts paired before the per-account Jochen source was stored.
+    if (usesIosBackend &&
+        accounts.isNotEmpty &&
+        accounts.every((a) => a.jochenUrl.isEmpty && !a.pendingJochenSync)) {
+      accounts = accounts
+          .map((a) => a.copyWith(jochenUrl: iosBackend.url))
+          .toList();
+      await vault.saveAll(accounts);
+    }
     current = await vault.active();
     if (current != null) {
       api.token = current!.httpToken;
@@ -117,9 +181,7 @@ class AppState extends ChangeNotifier {
     }
     if (supportsIosBackend) {
       try {
-        await iosBackend.syncAccounts(
-          accounts.map((account) => account.e164).toList(),
-        );
+        await iosBackend.syncAccounts(_backendNumbers);
         await iosBackend.initialize();
       } on PlatformException catch (error) {
         notice = error.message ?? error.code;
@@ -128,7 +190,7 @@ class AppState extends ChangeNotifier {
     if (current != null) {
       await _importHistory();
       await _connectCachedVoice();
-      await refreshStatus();
+      if (!usesIosBackend) await refreshStatus();
     } else {
       await _syncSmsAccounts();
     }
@@ -140,22 +202,187 @@ class AppState extends ChangeNotifier {
     required String token,
     required bool callkitEnabled,
   }) async {
-    if (voice.inCall) {
-      throw PlatformException(
-        code: 'call_in_progress',
-        message: 'Finish the current call first.',
-      );
-    }
-    await iosBackend.configure(
+    if (url.isEmpty) return disconnectJochen();
+    return connectJochen(
       url: url,
       token: token,
-      deviceId: iosBackend.deviceId.isEmpty
-          ? await vault.deviceId()
-          : iosBackend.deviceId,
-      accounts: accounts.map((account) => account.e164).toList(),
       callkitEnabled: callkitEnabled,
     );
+  }
+
+  Future<void> connectJochen({
+    required String url,
+    required String token,
+    required bool callkitEnabled,
+    bool upload = false,
+  }) async {
+    if (voice.inCall) throw PlatformException(code: 'call_in_progress');
+    if (_changingBackend) {
+      throw PlatformException(code: 'configuration_in_progress');
+    }
+    final normalized = IosBackend.normalizeUrl(url);
+    if (normalized == null) throw PlatformException(code: 'invalid_url');
+    final uploaded = <String>{};
+    _changingBackend = true;
+    try {
+      // Authenticate and discover accounts before changing any local login.
+      var remote = await iosBackend.fetchAccounts(normalized, token);
+      if (voice.inCall) throw PlatformException(code: 'call_in_progress');
+      if (upload) {
+        final candidates = accountsForJochenUpload(normalized);
+        if (candidates.isEmpty) {
+          throw PlatformException(code: 'no_accounts_to_upload');
+        }
+        final prepared = <SavedAccount>[];
+        for (var account in candidates) {
+          if (account.httpToken.isEmpty || account.loginExpired) {
+            throw PlatformException(code: 'credentials_required');
+          }
+          if (account.sipPasswordEnc.isEmpty) {
+            try {
+              final status = await CloudClient(
+                token: account.httpToken,
+              ).openVoipStatus().timeout(const Duration(seconds: 15));
+              account = account.copyWith(
+                sipPasswordEnc: '${status['sip_password'] ?? ''}',
+              );
+            } on ApiException catch (error) {
+              if (error.isAuthenticationFailure) {
+                await _setLoginExpired(account.mobile, true);
+              }
+              throw PlatformException(
+                code: error.isAuthenticationFailure
+                    ? 'credentials_required'
+                    : 'connection_failed',
+              );
+            }
+          }
+          if (account.sipPasswordEnc.isEmpty) {
+            throw PlatformException(code: 'credentials_required');
+          }
+          final serverAccount = remote
+              .where((a) => a.e164 == account.e164)
+              .firstOrNull;
+          if (serverAccount != null && serverAccount.deviceId.isNotEmpty) {
+            account = account.copyWith(
+              deviceId: serverAccount.deviceId,
+              phoneUuid: serverAccount.phoneUuid,
+              authenticationCode: serverAccount.authenticationCode,
+              csForward: serverAccount.csForward,
+            );
+          }
+          prepared.add(account);
+          uploaded.add(account.e164);
+        }
+        if (voice.inCall) throw PlatformException(code: 'call_in_progress');
+        // Stop direct listeners before the server starts using the same account.
+        await voice.logout();
+        await voice.syncSmsAccounts([]);
+        // Once transfer starts, never silently resume a competing direct login
+        // if the upload response or following reconnect is lost.
+        accounts = accounts.map((a) {
+          final replacement = prepared
+              .where((p) => p.e164 == a.e164)
+              .firstOrNull;
+          return replacement?.copyWith(
+                jochenUrl: normalized,
+                pendingJochenSync: true,
+              ) ??
+              a;
+        }).toList();
+        await vault.saveAll(accounts);
+        if (current != null) {
+          current = accounts.firstWhere((a) => a.e164 == current!.e164);
+        }
+        remote = await iosBackend.uploadAccounts(normalized, token, prepared);
+      }
+      if (remote.isEmpty) throw PlatformException(code: 'no_server_accounts');
+      if (voice.inCall) throw PlatformException(code: 'call_in_progress');
+      await iosBackend.configure(
+        url: normalized,
+        token: token,
+        deviceId: iosBackend.deviceId.isEmpty
+            ? await vault.deviceId()
+            : iosBackend.deviceId,
+        accounts: remote.map((a) => a.e164).toList(),
+        callkitEnabled: callkitEnabled,
+      );
+      final previous = current?.e164;
+      accounts = mergeJochenAccounts(
+        accounts,
+        remote,
+        normalized,
+        uploaded: uploaded,
+      );
+      current =
+          accounts
+              .where((a) => a.e164 == previous && a.jochenUrl == normalized)
+              .firstOrNull ??
+          accounts.firstWhere((a) => a.jochenUrl == normalized);
+      await vault.saveAll(accounts);
+      await vault.setActive(current!.mobile);
+      api.token = current!.httpToken;
+      addingAccount = false;
+      loginMobile = null;
+      callStatus = {};
+      showPhone = {};
+      voipStatus = {};
+      records = await vault.loadMessages(_messageAccountKey(current!));
+      callHistory = await vault.loadCalls(_messageAccountKey(current!));
+      await voice.logout();
+      await _connectCachedVoice();
+      await _syncSmsAccounts();
+      // Denied notification permission must not undo a successful login.
+      try {
+        await iosBackend.requestNotifications();
+      } on PlatformException {
+        /* Status remains available in settings. */
+      }
+    } catch (_) {
+      await _connectCachedVoice();
+      await _syncSmsAccounts();
+      rethrow;
+    } finally {
+      _changingBackend = false;
+      final messages = List<Map<String, dynamic>>.of(_deferredMessages);
+      final calls = List<Map<String, dynamic>>.of(_deferredCalls);
+      _deferredMessages.clear();
+      _deferredCalls.clear();
+      for (final message in messages) {
+        await _storeIncomingMessage(message);
+      }
+      for (final call in calls) {
+        await _storeCallRecord(call);
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnectJochen() async {
+    if (voice.inCall) throw PlatformException(code: 'call_in_progress');
+    final oldUrl = iosBackend.url;
+    await iosBackend.configure(
+      url: '',
+      token: '',
+      deviceId: iosBackend.deviceId,
+      accounts: [],
+      callkitEnabled: iosBackend.callkitEnabled,
+    );
     await voice.logout();
+    // A Jochen logout removes the local server login, not server-side accounts.
+    accounts = accounts.where((a) => a.jochenUrl != oldUrl).toList();
+    await vault.saveAll(accounts);
+    current = await vault.active();
+    api.token = current?.httpToken;
+    records = current == null
+        ? []
+        : await vault.loadMessages(_messageAccountKey(current!));
+    callHistory = current == null
+        ? []
+        : await vault.loadCalls(_messageAccountKey(current!));
+    callStatus = {};
+    showPhone = {};
+    voipStatus = {};
     await _connectCachedVoice();
     await _syncSmsAccounts();
     notifyListeners();
@@ -203,6 +430,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _storeIncomingMessage(Map<String, dynamic> message) async {
+    if (_changingBackend) {
+      _deferredMessages.add(message);
+      return;
+    }
     final selected = current;
     if (selected == null) return;
     final incomingKey = '${message['accountKey'] ?? ''}';
@@ -363,6 +594,8 @@ class AppState extends ChangeNotifier {
       csForward: existing?.csForward ?? '',
       authenticationCode: existing?.authenticationCode ?? '',
       loginExpired: false,
+      jochenUrl: existing?.jochenUrl ?? '',
+      pendingJochenSync: usesIosBackend,
     );
     await vault.upsert(account);
     accounts = await vault.loadAll();
@@ -412,7 +645,12 @@ class AppState extends ChangeNotifier {
     records = await vault.loadMessages(_messageAccountKey(account));
     callHistory = await vault.loadCalls(_messageAccountKey(account));
     await _importHistory();
-    await refreshStatus();
+    if (usesIosBackend) {
+      await _syncSmsAccounts();
+      await _connectCachedVoice();
+    } else {
+      await refreshStatus();
+    }
     notifyListeners();
   }
 
@@ -431,7 +669,12 @@ class AppState extends ChangeNotifier {
       records = await vault.loadMessages(_messageAccountKey(current!));
       callHistory = await vault.loadCalls(_messageAccountKey(current!));
       await _importHistory();
-      await refreshStatus();
+      if (usesIosBackend) {
+        await _syncSmsAccounts();
+        await _connectCachedVoice();
+      } else {
+        await refreshStatus();
+      }
     } else {
       await _syncSmsAccounts();
     }
@@ -440,6 +683,13 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshStatus() async {
     if (current == null || api.token == null) return;
+    if (current!.httpToken.isEmpty) {
+      await _setLoginExpired(current!.mobile, true);
+      await _syncSmsAccounts();
+      await _connectCachedVoice();
+      notifyListeners();
+      return;
+    }
     await _guard(() async {
       try {
         final user = await api.getUser();
@@ -754,7 +1004,18 @@ class AppState extends ChangeNotifier {
     if (force && voice.loggedIn) await voice.logout();
     if (voice.loggedIn) return true;
     final e164 = account.e164;
+    if (account.jochenUrl.isNotEmpty &&
+        (!usesIosBackend || account.jochenUrl != iosBackend.url)) {
+      voice.loggedIn = false;
+      voice.status = 'failed';
+      return false;
+    }
     if (usesIosBackend) {
+      if (account.jochenUrl != iosBackend.url || account.pendingJochenSync) {
+        voice.loggedIn = false;
+        voice.status = 'failed';
+        return false;
+      }
       return voice.login(
         e164: e164,
         csbToken: '',
@@ -792,9 +1053,7 @@ class AppState extends ChangeNotifier {
   Future<void> _syncSmsAccounts() async {
     if (supportsIosBackend) {
       try {
-        await iosBackend.syncAccounts(
-          accounts.map((account) => account.e164).toList(),
-        );
+        await iosBackend.syncAccounts(_backendNumbers);
       } on PlatformException catch (error) {
         notice = error.message ?? error.code;
       }
@@ -802,7 +1061,8 @@ class AppState extends ChangeNotifier {
     if (usesIosBackend) {
       await voice.syncSmsAccounts([
         for (final account in accounts)
-          if (account.mobile != current?.mobile)
+          if (account.mobile != current?.mobile &&
+              _backendNumbers.contains(account.e164))
             {
               'accountKey': _messageAccountKey(account),
               'e164': account.e164,
@@ -820,6 +1080,7 @@ class AppState extends ChangeNotifier {
     for (var index = 0; index < updated.length; index++) {
       var account = updated[index];
       if (account.mobile == activeMobile) continue;
+      if (account.jochenUrl.isNotEmpty) continue;
       var token = account.phoneLoginToken;
       var encryptedPassword = account.sipPasswordEnc;
       final client = CloudClient(token: account.httpToken);

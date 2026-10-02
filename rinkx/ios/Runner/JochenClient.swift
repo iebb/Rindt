@@ -4,13 +4,15 @@ import Security
 final class JochenClient {
   private(set) var configuration: [String: Any]
   private(set) var connected = false
-  private(set) var status = "未配置 Jochen"
+  private(set) var connectionState = "disconnected"
+  private(set) var errorCode = ""
   private var socket: URLSessionWebSocketTask?
   private var retry: DispatchWorkItem?
   private var generation = 0
   private var connecting = false
   private var pendingCommands: [(Date, [String: Any], ((Error?) -> Void)?)] = []
-  private let session = URLSession(configuration: .default)
+  private let session: URLSession
+  private var pendingConfiguration: ConfigurationAttempt?
   var onEvent: (([String: Any]) -> Void)?
   var onStatus: (() -> Void)?
   var apnsToken: String = UserDefaults.standard.string(forKey: "rinkx.apns") ?? ""
@@ -20,17 +22,19 @@ final class JochenClient {
   var accounts: [String] { configuration["accounts"] as? [String] ?? [] }
   var deviceID: String { configuration["deviceId"] as? String ?? "" }
 
-  init() {
-    configuration = Self.readSettings() ?? [:]
-    if configuration["deviceId"] == nil {
+  init(configuration: [String: Any]? = nil, session: URLSession = URLSession(configuration: .default)) {
+    self.session = session
+    self.configuration = configuration ?? Self.readSettings() ?? [:]
+    if self.configuration["deviceId"] == nil {
       let id = UserDefaults.standard.string(forKey: "rinkx.deviceId") ?? UUID().uuidString
       UserDefaults.standard.set(id, forKey: "rinkx.deviceId")
-      configuration["deviceId"] = id
+      self.configuration["deviceId"] = id
     }
   }
   func state() -> [String: Any] {
     var value = configuration
-    value["configured"] = configured; value["connected"] = connected; value["status"] = status
+    value["configured"] = configured; value["connected"] = connected
+    value["connectionState"] = connectionState; value["errorCode"] = errorCode
     value["apnsToken"] = apnsToken; value["voipToken"] = callkitEnabled ? voipToken : ""
     value["environment"] = environment
     return value
@@ -39,7 +43,8 @@ final class JochenClient {
     // These settings correspond to Xcode's Debug vs Archive provisioning.
     Bundle.main.object(forInfoDictionaryKey: "RindtAPNSEnvironment") as? String ?? "production"
   }
-  func configure(_ proposed: [String: Any], completion: @escaping (Result<Void, Error>) -> Void) {
+  func configure(_ proposed: [String: Any], canCommit: @escaping () -> Bool = { true }, completion: @escaping (Result<Void, Error>) -> Void) {
+    guard pendingConfiguration == nil else { completion(.failure(Self.error("configuration_in_progress"))); return }
     var next = proposed
     next["deviceId"] = (proposed["deviceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? deviceID
     let address = (proposed["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -49,41 +54,128 @@ final class JochenClient {
       let cleared: [String: Any] = ["deviceId": next["deviceId"] ?? deviceID, "callkitEnabled": next["callkitEnabled"] ?? true]
       do { try Self.saveSettings(cleared) } catch { completion(.failure(error)); return }
       if configured { request(config: old, path: "/api/mobile/register", method: "DELETE", body: ["device_id": deviceID]) { _ in } }
-      disconnect(); configuration = cleared; status = "未配置 Jochen"; onStatus?(); completion(.success(())); return
+      disconnect(); configuration = cleared; setState("disconnected"); completion(.success(())); return
     }
     guard let url = URL(string: address), ["https", "http"].contains(url.scheme ?? ""), url.host != nil,
           url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
           !(next["token"] as? String ?? "").isEmpty else {
-      completion(.failure(Self.error("填写完整的 Jochen 地址和手机接入令牌"))); return
+      completion(.failure(Self.error("invalid_configuration"))); return
     }
-    // Verify the new credentials before replacing the working configuration.
-    register(config: next) { [self] result in
+    // Keep the working configuration until the replacement has registered AND
+    // received the authenticated WebSocket snapshot. Import can briefly reload
+    // Jochen, so retry only transient failures within this bounded attempt.
+    let attempt = ConfigurationAttempt(next: next, previous: configuration, canCommit: canCommit, completion: completion)
+    pendingConfiguration = attempt
+    retry?.cancel(); retry = nil
+    setState("connecting")
+    let timeout = DispatchWorkItem { [weak self, weak attempt] in
+      guard let self, let attempt, self.pendingConfiguration === attempt else { return }
+      self.finishConfiguration(attempt, error: Self.error("connection_timeout"))
+    }
+    attempt.timeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
+    tryConfiguration(attempt)
+  }
+  private func tryConfiguration(_ attempt: ConfigurationAttempt) {
+    guard pendingConfiguration === attempt else { return }
+    register(config: attempt.next, timeout: 4) { [weak self, weak attempt] result in
+      guard let self, let attempt, self.pendingConfiguration === attempt else { return }
       switch result {
-      case .failure(let error): completion(.failure(error))
+      case .failure(let error): self.retryConfiguration(attempt, error: error)
       case .success:
-        do { try Self.saveSettings(next) } catch { completion(.failure(error)); return }
-        let old = configuration
-        disconnect(); configuration = next
-        if let oldURL = old["url"] as? String, !oldURL.isEmpty, oldURL != address {
-          request(config: old, path: "/api/mobile/register", method: "DELETE", body: ["device_id": old["deviceId"] ?? ""]) { _ in }
+        attempt.didRegister = true
+        guard let request = self.socketRequest(config: attempt.next) else {
+          self.finishConfiguration(attempt, error: Self.error("invalid_configuration")); return
         }
-        connect(); completion(.success(()))
+        let task = self.session.webSocketTask(with: request)
+        attempt.socket = task
+        task.resume()
+        let timeout = DispatchWorkItem { [weak self, weak attempt, weak task] in
+          guard let self, let attempt, let task, self.pendingConfiguration === attempt, attempt.socket === task else { return }
+          self.retryConfiguration(attempt, error: Self.error("connection_timeout"))
+        }
+        attempt.socketTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
+        task.receive { [weak self, weak attempt, weak task] result in DispatchQueue.main.async {
+          guard let self, let attempt, let task, self.pendingConfiguration === attempt, attempt.socket === task else { return }
+          attempt.socketTimeout?.cancel(); attempt.socketTimeout = nil
+          switch result {
+          case .failure(let error): self.retryConfiguration(attempt, error: error)
+          case .success(let message):
+            guard let snapshot = Self.decode(message), snapshot["type"] as? String == "snapshot" else {
+              self.finishConfiguration(attempt, error: Self.error("invalid_response")); return
+            }
+            self.commitConfiguration(attempt, snapshot: snapshot)
+          }
+        } }
       }
     }
   }
+  private func retryConfiguration(_ attempt: ConfigurationAttempt, error: Error) {
+    attempt.socket?.cancel(with: .goingAway, reason: nil); attempt.socket = nil
+    attempt.socketTimeout?.cancel(); attempt.socketTimeout = nil
+    guard Self.retryable(error) else { finishConfiguration(attempt, error: error); return }
+    let work = DispatchWorkItem { [weak self, weak attempt] in
+      guard let self, let attempt else { return }; self.tryConfiguration(attempt)
+    }
+    attempt.retry = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+  }
+  private func commitConfiguration(_ attempt: ConfigurationAttempt, snapshot: [String: Any]) {
+    guard attempt.canCommit() else { finishConfiguration(attempt, error: Self.error("call_in_progress")); return }
+    do { try Self.saveSettings(attempt.next) }
+    catch { finishConfiguration(attempt, error: error); return }
+    attempt.timeout?.cancel(); attempt.retry?.cancel()
+    disconnect()
+    configuration = attempt.next; socket = attempt.socket; attempt.socket = nil
+    pendingConfiguration = nil
+    connected = true
+    setState("connected")
+    // VoiceBridge clears its direct sessions before processing this snapshot.
+    attempt.completion(.success(()))
+    onEvent?(snapshot)
+    if let socket { receive(socket, epoch: generation) }
+    flushCommands(); backfill(); heartbeat(epoch: generation)
+    refreshRegistration()
+    if let oldURL = attempt.previous["url"] as? String, !oldURL.isEmpty,
+       oldURL != configuration["url"] as? String {
+      request(config: attempt.previous, path: "/api/mobile/register", method: "DELETE", body: ["device_id": attempt.previous["deviceId"] ?? ""]) { _ in }
+    }
+  }
+  private func finishConfiguration(_ attempt: ConfigurationAttempt, error: Error) {
+    guard pendingConfiguration === attempt else { return }
+    attempt.timeout?.cancel(); attempt.retry?.cancel(); attempt.socketTimeout?.cancel()
+    attempt.socket?.cancel(with: .goingAway, reason: nil); attempt.socket = nil
+    pendingConfiguration = nil
+    setState(connected ? "connected" : "failed", error: error)
+    attempt.completion(.failure(error))
+    // A same-server registration may have temporarily replaced subscriptions.
+    // Restore them as well as retaining the prior Keychain configuration.
+    if attempt.didRegister, attempt.next["url"] as? String != configuration["url"] as? String {
+      request(config: attempt.next, path: "/api/mobile/register", method: "DELETE", body: ["device_id": attempt.next["deviceId"] ?? ""]) { _ in }
+    }
+    if configured {
+      if connected { refreshRegistration() } else { connect() }
+    }
+  }
+  private func setState(_ state: String, error: Error? = nil) {
+    connectionState = state; errorCode = error.map(Self.code) ?? ""; onStatus?()
+  }
   func updateAccounts(_ values: [String]) {
-    guard configured else { return }
+    guard configured, pendingConfiguration == nil else { return }
     configuration["accounts"] = Array(Set(values)).sorted()
     try? Self.saveSettings(configuration)
     refreshRegistration()
   }
   func refreshRegistration() {
-    guard configured else { return }
+    guard configured, pendingConfiguration == nil else { return }
+    let epoch = generation
     register(config: configuration) { [weak self] result in
-      guard let self else { return }
+      guard let self, self.generation == epoch, self.pendingConfiguration == nil else { return }
       switch result {
-      case .failure(let error): self.status = error.localizedDescription; self.onStatus?()
+      case .failure(let error): self.setState(self.connected ? "connected" : "failed", error: error)
       case .success(let response):
+        if self.connected, !self.errorCode.isEmpty { self.setState("connected") }
         for account in response["accounts"] as? [[String: Any]] ?? [] {
           var event = account; event["type"] = ["ready", "online"].contains(account["state"] as? String ?? "") ? "ready" : "status"; self.onEvent?(event)
         }
@@ -91,27 +183,23 @@ final class JochenClient {
     }
   }
   func connect() {
-    guard configured, socket == nil, !connecting else { return }
+    guard configured, socket == nil, !connecting, pendingConfiguration == nil else { return }
     connecting = true
     let epoch = generation
-    status = "正在连接 Jochen"; onStatus?()
+    setState("connecting")
     register(config: configuration) { [weak self] result in
       guard let self, epoch == self.generation else { return }
+      guard self.pendingConfiguration == nil else { self.connecting = false; return }
       switch result {
       case .failure(let error): self.failed(error, epoch: epoch)
       case .success:
-        guard var components = URLComponents(string: (self.configuration["url"] as? String ?? "") + "/api/mobile/ws") else { return }
-        components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.queryItems = [URLQueryItem(name: "device_id", value: self.deviceID)]
-        guard let url = components.url else { return }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(self.configuration["token"] as? String ?? "")", forHTTPHeaderField: "Authorization")
+        guard let request = self.socketRequest(config: self.configuration) else { self.failed(Self.error("invalid_configuration"), epoch: epoch); return }
         let task = self.session.webSocketTask(with: request)
         self.socket = task; task.resume(); self.receive(task, epoch: epoch)
         task.sendPing { [weak self] error in DispatchQueue.main.async {
           guard let self, epoch == self.generation else { return }
           if let error { self.failed(error, epoch: epoch) }
-          else { self.connected = true; self.status = "Jochen 已连接"; self.onStatus?(); self.flushCommands(); self.backfill(); self.heartbeat(epoch: epoch) }
+          else { self.connected = true; self.connecting = false; self.setState("connected"); self.flushCommands(); self.backfill(); self.heartbeat(epoch: epoch) }
         } }
       }
     }
@@ -131,9 +219,7 @@ final class JochenClient {
       switch result {
       case .failure(let error): self.failed(error, epoch: epoch)
       case .success(let message):
-        let data: Data?
-        switch message { case .data(let bytes): data = bytes; case .string(let string): data = string.data(using: .utf8); @unknown default: data = nil }
-        if let data, let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { self.onEvent?(event) }
+        if let event = Self.decode(message) { self.onEvent?(event) }
         self.receive(task, epoch: epoch)
       }
     } }
@@ -142,7 +228,7 @@ final class JochenClient {
     let commands = pendingCommands; pendingCommands.removeAll()
     for (deadline, event, completion) in commands {
       if Date() < deadline { send(event, completion: completion) }
-      else { completion?(Self.error("Jochen 通话连接超时")) }
+      else { completion?(Self.error("connection_timeout")) }
     }
   }
   func send(_ event: [String: Any], completion: ((Error?) -> Void)? = nil) {
@@ -152,18 +238,21 @@ final class JochenClient {
         guard let self, !self.connected else { return }
         let expired = self.pendingCommands.filter { $0.0 <= Date() }
         self.pendingCommands.removeAll { $0.0 <= Date() }
-        for item in expired { item.2?(Self.error("Jochen 通话连接超时")) }
+        for item in expired { item.2?(Self.error("connection_timeout")) }
       }
       return
     }
     guard connected, let socket, let data = try? JSONSerialization.data(withJSONObject: event), let text = String(data: data, encoding: .utf8) else {
-      completion?(Self.error("Jochen 未连接")); return
+      completion?(Self.error("not_connected")); return
     }
     socket.send(.string(text)) { error in DispatchQueue.main.async { completion?(error) } }
   }
   private func failed(_ error: Error, epoch: Int) {
     guard epoch == generation else { return }
-    disconnect(); status = "Jochen: \(error.localizedDescription)"; onStatus?()
+    disconnect()
+    if pendingConfiguration != nil { setState("connecting"); return }
+    setState("failed", error: error)
+    guard Self.retryable(error) else { return }
     let work = DispatchWorkItem { [weak self] in self?.connect() }; retry = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
   }
@@ -171,12 +260,21 @@ final class JochenClient {
     generation += 1; connecting = false; retry?.cancel(); retry = nil
     socket?.cancel(with: .goingAway, reason: nil); socket = nil; connected = false
   }
-  private func register(config: [String: Any], completion: @escaping (Result<[String: Any], Error>) -> Void) {
+  private func register(config: [String: Any], timeout: TimeInterval = 15, completion: @escaping (Result<[String: Any], Error>) -> Void) {
     request(config: config, path: "/api/mobile/register", method: "POST", body: [
       "device_id": config["deviceId"] ?? deviceID, "environment": environment,
       "accounts": config["accounts"] ?? [], "apns_token": apnsToken,
       "voip_token": (config["callkitEnabled"] as? Bool ?? true) ? voipToken : ""
-    ], completion: completion)
+    ], timeout: timeout) { result in
+      switch result {
+      case .success(let value):
+        guard value["ok"] as? Bool == true, value["accounts"] is [[String: Any]] else {
+          completion(.failure(Self.error("invalid_response"))); return
+        }
+        completion(.success(value))
+      case .failure(let error): completion(.failure(error))
+      }
+    }
   }
   func refreshMessages() { if configured { backfill() } }
   private func backfill() {
@@ -192,22 +290,63 @@ final class JochenClient {
       }
     }
   }
-  private func request(config: [String: Any], path: String, method: String, body: [String: Any]?, completion: @escaping (Result<[String: Any], Error>) -> Void) {
-    guard let base = config["url"] as? String, let url = URL(string: base + path) else { completion(.failure(Self.error("Jochen 地址无效"))); return }
-    var request = URLRequest(url: url); request.httpMethod = method; request.timeoutInterval = 15
+  private func socketRequest(config: [String: Any]) -> URLRequest? {
+    guard var parts = URLComponents(string: (config["url"] as? String ?? "") + "/api/mobile/ws") else { return nil }
+    parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+    parts.queryItems = [URLQueryItem(name: "device_id", value: config["deviceId"] as? String ?? deviceID)]
+    guard let url = parts.url else { return nil }
+    var request = URLRequest(url: url)
+    request.setValue("Bearer \(config["token"] as? String ?? "")", forHTTPHeaderField: "Authorization")
+    return request
+  }
+  private static func decode(_ message: URLSessionWebSocketTask.Message) -> [String: Any]? {
+    let data: Data?
+    switch message { case .data(let bytes): data = bytes; case .string(let string): data = string.data(using: .utf8); @unknown default: data = nil }
+    return data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+  }
+  private func request(config: [String: Any], path: String, method: String, body: [String: Any]?, timeout: TimeInterval = 15, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    guard let base = config["url"] as? String, let url = URL(string: base + path) else { completion(.failure(Self.error("invalid_configuration"))); return }
+    var request = URLRequest(url: url); request.httpMethod = method; request.timeoutInterval = timeout
     request.setValue("Bearer \(config["token"] as? String ?? "")", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
     session.dataTask(with: request) { data, response, error in DispatchQueue.main.async {
       if let error { completion(.failure(error)); return }
-      let value = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-      guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-        completion(.failure(Self.error(value["error"] as? String ?? "Jochen 请求失败（检查地址与手机接入令牌）"))); return
+      guard let response = response as? HTTPURLResponse else { completion(.failure(Self.error("invalid_response"))); return }
+      guard (200..<300).contains(response.statusCode) else {
+        let code: String
+        switch response.statusCode {
+        case 401, 403: code = "unauthorized"
+        case 400, 422: code = "invalid_request"
+        case 404: code = "unsupported_server"
+        case 502, 503, 504: code = "server_unavailable"
+        default: code = "server_error"
+        }
+        completion(.failure(Self.error(code))); return
       }
+      guard let value = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) else { completion(.failure(Self.error("invalid_response"))); return }
       completion(.success(value))
     } }.resume()
   }
-  private static func error(_ message: String) -> NSError { NSError(domain: "Jochen", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+  static func code(_ error: Error) -> String {
+    let value = error as NSError
+    if value.domain == "Jochen", let code = value.userInfo["errorCode"] as? String { return code }
+    if value.domain == NSURLErrorDomain {
+      switch value.code {
+      case NSURLErrorTimedOut: return "connection_timeout"
+      case NSURLErrorUserAuthenticationRequired: return "unauthorized"
+      case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+           NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid,
+           NSURLErrorSecureConnectionFailed: return "tls_error"
+      default: return "network_error"
+      }
+    }
+    return "connection_failed"
+  }
+  private static func retryable(_ error: Error) -> Bool {
+    ["connection_timeout", "network_error", "server_unavailable"].contains(code(error))
+  }
+  private static func error(_ code: String) -> NSError { NSError(domain: "Jochen", code: 1, userInfo: [NSLocalizedDescriptionKey: code, "errorCode": code]) }
   private static let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "rinkx.jochen", kSecAttrAccount as String: "configuration"]
   private static func readSettings() -> [String: Any]? {
     var query = key; query[kSecReturnData as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -221,7 +360,22 @@ final class JochenClient {
     let result = SecItemUpdate(key as CFDictionary, attributes as CFDictionary)
     if result == errSecItemNotFound {
       var entry = key; attributes.forEach { entry[$0.key] = $0.value }
-      guard SecItemAdd(entry as CFDictionary, nil) == errSecSuccess else { throw error("无法保存 Jochen 配置到钥匙串") }
-    } else if result != errSecSuccess { throw error("无法更新 Jochen 钥匙串配置") }
+      guard SecItemAdd(entry as CFDictionary, nil) == errSecSuccess else { throw error("settings_save_failed") }
+    } else if result != errSecSuccess { throw error("settings_save_failed") }
+  }
+}
+
+private final class ConfigurationAttempt {
+  let next: [String: Any]
+  let previous: [String: Any]
+  let completion: (Result<Void, Error>) -> Void
+  let canCommit: () -> Bool
+  var didRegister = false
+  var socket: URLSessionWebSocketTask?
+  var timeout: DispatchWorkItem?
+  var socketTimeout: DispatchWorkItem?
+  var retry: DispatchWorkItem?
+  init(next: [String: Any], previous: [String: Any], canCommit: @escaping () -> Bool, completion: @escaping (Result<Void, Error>) -> Void) {
+    self.next = next; self.previous = previous; self.canCommit = canCommit; self.completion = completion
   }
 }

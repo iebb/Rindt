@@ -730,7 +730,7 @@ abstract class L10n {
   /// No description provided for @jochenToken.
   ///
   /// In en, this message translates to:
-  /// **'Device access token'**
+  /// **'Access token'**
   String get jochenToken;
 
   /// No description provided for @jochenTokenHint.
@@ -742,13 +742,13 @@ abstract class L10n {
   /// No description provided for @jochenSave.
   ///
   /// In en, this message translates to:
-  /// **'Save and connect'**
+  /// **'Save'**
   String get jochenSave;
 
   /// No description provided for @jochenRemove.
   ///
   /// In en, this message translates to:
-  /// **'Remove server'**
+  /// **'Sign out of Jochen'**
   String get jochenRemove;
 
   /// No description provided for @jochenDirect.
@@ -760,13 +760,13 @@ abstract class L10n {
   /// No description provided for @jochenConnected.
   ///
   /// In en, this message translates to:
-  /// **'Connected to Jochen'**
+  /// **'Connected'**
   String get jochenConnected;
 
   /// No description provided for @jochenConfigured.
   ///
   /// In en, this message translates to:
-  /// **'Configured; waiting for connection'**
+  /// **'Disconnected'**
   String get jochenConfigured;
 
   /// No description provided for @jochenPushPermission.
@@ -802,7 +802,7 @@ abstract class L10n {
   /// No description provided for @jochenCallkit.
   ///
   /// In en, this message translates to:
-  /// **'System call interface (CallKit)'**
+  /// **'System calls (CallKit)'**
   String get jochenCallkit;
 
   /// No description provided for @jochenCallkitHelp.
@@ -814,7 +814,7 @@ abstract class L10n {
   /// No description provided for @jochenAccounts.
   ///
   /// In en, this message translates to:
-  /// **'Subscribed numbers'**
+  /// **'Server accounts'**
   String get jochenAccounts;
 
   /// No description provided for @jochenAccountsHelp.
@@ -826,25 +826,25 @@ abstract class L10n {
   /// No description provided for @jochenNoAccounts.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to add a number.'**
+  /// **'No accounts on this server'**
   String get jochenNoAccounts;
 
   /// No description provided for @jochenInvalidUrl.
   ///
   /// In en, this message translates to:
-  /// **'Enter an HTTPS address without a path, query, or password. HTTP is allowed for localhost testing.'**
+  /// **'Enter a valid HTTPS server address'**
   String get jochenInvalidUrl;
 
   /// No description provided for @jochenMissingToken.
   ///
   /// In en, this message translates to:
-  /// **'Enter the device access token from Jochen.'**
+  /// **'Enter the access token'**
   String get jochenMissingToken;
 
   /// No description provided for @jochenInCall.
   ///
   /// In en, this message translates to:
-  /// **'Finish the current call before changing the server.'**
+  /// **'Try again after the call'**
   String get jochenInCall;
 
   /// No description provided for @jochenRefresh.
@@ -864,6 +864,144 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Enable notifications for Rindt in iOS Settings.'**
   String get jochenNotificationsDenied;
+
+  /// No description provided for @jochenLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Jochen'**
+  String get jochenLogin;
+
+  /// No description provided for @jochenPhoneLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone sign-in'**
+  String get jochenPhoneLogin;
+
+  /// No description provided for @jochenUpload.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync to Jochen'**
+  String get jochenUpload;
+
+  /// No description provided for @jochenUploadAndConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload accounts and connect'**
+  String get jochenUploadAndConnect;
+
+  /// No description provided for @jochenUseServerAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Use server accounts'**
+  String get jochenUseServerAccounts;
+
+  /// No description provided for @jochenPendingAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts to sync'**
+  String get jochenPendingAccounts;
+
+  /// No description provided for @jochenSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced'**
+  String get jochenSynced;
+
+  /// No description provided for @jochenNothingToUpload.
+  ///
+  /// In en, this message translates to:
+  /// **'No accounts to sync'**
+  String get jochenNothingToUpload;
+
+  /// No description provided for @jochenVerifyAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify the accounts that need syncing'**
+  String get jochenVerifyAccount;
+
+  /// No description provided for @jochenInvalidToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Incorrect access token'**
+  String get jochenInvalidToken;
+
+  /// No description provided for @jochenUpdateServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Update your Jochen server'**
+  String get jochenUpdateServer;
+
+  /// No description provided for @jochenInvalidResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid server response'**
+  String get jochenInvalidResponse;
+
+  /// No description provided for @jochenTlsError.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid server certificate'**
+  String get jochenTlsError;
+
+  /// No description provided for @jochenConnectionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection failed. Try again'**
+  String get jochenConnectionFailed;
+
+  /// No description provided for @jochenDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get jochenDisconnected;
+
+  /// No description provided for @jochenConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting'**
+  String get jochenConnecting;
+
+  /// No description provided for @jochenConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Server connection'**
+  String get jochenConnection;
+
+  /// No description provided for @jochenNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Notifications'**
+  String get jochenNotifications;
+
+  /// No description provided for @jochenBackgroundCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Background calls'**
+  String get jochenBackgroundCalls;
+
+  /// No description provided for @jochenEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'On'**
+  String get jochenEnabled;
+
+  /// No description provided for @jochenDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get jochenDisabled;
+
+  /// No description provided for @jochenUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable'**
+  String get jochenUnavailable;
+
+  /// No description provided for @jochenOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Settings'**
+  String get jochenOpenSettings;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

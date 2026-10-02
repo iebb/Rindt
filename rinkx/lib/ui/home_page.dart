@@ -563,7 +563,7 @@ class _VoiceTabState extends State<_VoiceTab> {
               child: Icon(CupertinoIcons.clock, semanticLabel: l10n.callHistory),
             ),
           ),
-          child: voice.loggedIn
+          child: voice.inCall || (voice.loggedIn && !state.currentNeedsJochenSync && state.current?.loginExpired != true)
               ? SafeArea(
                   top: false,
                   child: Padding(
@@ -816,7 +816,19 @@ class _VoiceTabState extends State<_VoiceTab> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (voice.status != 'failed') ...[
+                      if (state.current?.loginExpired == true) ...[
+                        CupertinoButton.filled(
+                          onPressed: () => state.beginRelogin(state.current!),
+                          child: Text(l10n.relogin),
+                        ),
+                      ] else if (state.currentNeedsJochenSync) ...[
+                        CupertinoButton.filled(
+                          onPressed: () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(builder: (_) => JochenSettingsPage(state: state)),
+                          ),
+                          child: Text(l10n.jochenUpload),
+                        ),
+                      ] else if (voice.status == 'connecting') ...[
                         const CupertinoActivityIndicator(radius: 15),
                         const SizedBox(height: 14),
                         Text(
@@ -1047,7 +1059,8 @@ class _AccountsTab extends StatelessWidget {
                       children: [
                         CupertinoListTile(
                           leading: const Icon(CupertinoIcons.cloud),
-                          title: Text(l10n.jochenServer),
+                          title: Text(s.accountsForJochenUpload(s.iosBackend.url).isNotEmpty && s.usesIosBackend
+                              ? l10n.jochenUpload : l10n.jochenServer),
                           trailing: const CupertinoListTileChevron(),
                           onTap: s.busy
                               ? null

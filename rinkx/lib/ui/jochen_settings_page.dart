@@ -6,96 +6,135 @@ import '../app_state.dart';
 import '../voice/ios_backend.dart';
 
 class JochenSettingsPage extends StatefulWidget {
-  const JochenSettingsPage({super.key, required this.state});
+  const JochenSettingsPage({
+    super.key,
+    required this.state,
+    this.signIn = false,
+  });
   final AppState state;
+  final bool signIn;
 
   @override
   State<JochenSettingsPage> createState() => _JochenSettingsPageState();
 }
 
-class _JochenSettingsPageState extends State<JochenSettingsPage> {
+class _JochenSettingsPageState extends State<JochenSettingsPage>
+    with WidgetsBindingObserver {
   final _url = TextEditingController();
   final _token = TextEditingController();
   bool _callkit = true;
   bool _busy = true;
   String? _error;
+  String? _success;
 
   @override
   void initState() {
     super.initState();
-    widget.state.iosBackend.addListener(_statusChanged);
+    WidgetsBinding.instance.addObserver(this);
+    widget.state.iosBackend.addListener(_changed);
+    _url.addListener(_changed);
+    _token.addListener(_changed);
     _load();
   }
 
-  void _statusChanged() {
+  void _changed() {
     if (mounted) setState(() {});
   }
 
-  Future<void> _load() async {
-    await _run(() async {
-      await widget.state.iosBackend.refresh();
-      if (!mounted) return;
-      final backend = widget.state.iosBackend;
-      _url.text = backend.url;
-      _token.text = backend.token;
-      _callkit = backend.callkitEnabled;
-    });
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.state.iosBackend.refresh().catchError((Object _) {});
+    }
+  }
+
+  Future<void> _load() => _run(() async {
+    final backend = widget.state.iosBackend;
+    await backend.refresh();
+    if (!mounted) return;
+    _url.text = backend.url.isEmpty
+        ? widget.state.current?.jochenUrl ?? ''
+        : backend.url;
+    _token.text = backend.token;
+    _callkit = backend.callkitEnabled;
+    if (backend.configured &&
+        backend.notificationAuthorization == 'notDetermined') {
+      await backend.requestNotifications();
+    }
+  });
+
+  String _errorText(String code) {
+    final l = L10n.of(context);
+    return switch (code) {
+      'invalid_url' || 'invalid_configuration' => l.jochenInvalidUrl,
+      'invalid_token' || 'unauthorized' => l.jochenInvalidToken,
+      'no_server_accounts' => l.jochenNoAccounts,
+      'no_accounts_to_upload' => l.jochenNothingToUpload,
+      'credentials_required' || 'invalid_accounts' => l.jochenVerifyAccount,
+      'call_in_progress' => l.jochenInCall,
+      'server_update_required' || 'unsupported_server' => l.jochenUpdateServer,
+      'invalid_response' => l.jochenInvalidResponse,
+      'tls_error' => l.jochenTlsError,
+      _ => l.jochenConnectionFailed,
+    };
   }
 
   Future<void> _run(Future<void> Function() operation) async {
     setState(() {
       _busy = true;
       _error = null;
+      _success = null;
     });
     try {
       await operation();
     } on PlatformException catch (error) {
+      if (mounted) setState(() => _error = _errorText(error.code));
+    } catch (_) {
       if (mounted) {
-        setState(
-          () => _error = error.code == 'notifications_denied'
-              ? L10n.of(context).jochenNotificationsDenied
-              : error.message ?? error.code,
-        );
+        setState(() => _error = L10n.of(context).jochenConnectionFailed);
       }
-    } catch (error) {
-      if (mounted) setState(() => _error = '$error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _save({bool remove = false}) async {
-    final l10n = L10n.of(context);
-    if (widget.state.voice.inCall) {
-      setState(() => _error = l10n.jochenInCall);
-      return;
-    }
-    final normalized = remove || _url.text.trim().isEmpty
-        ? ''
-        : IosBackend.normalizeUrl(_url.text);
+  Future<void> _connect({bool upload = false}) async {
+    final normalized = IosBackend.normalizeUrl(_url.text);
     if (normalized == null) {
-      setState(() => _error = l10n.jochenInvalidUrl);
+      setState(() => _error = L10n.of(context).jochenInvalidUrl);
       return;
     }
-    if (normalized.isNotEmpty && _token.text.trim().isEmpty) {
-      setState(() => _error = l10n.jochenMissingToken);
+    if (_token.text.trim().isEmpty) {
+      setState(() => _error = L10n.of(context).jochenMissingToken);
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     await _run(() async {
-      await widget.state.configureIosBackend(
+      await widget.state.connectJochen(
         url: normalized,
-        token: normalized.isEmpty ? '' : _token.text.trim(),
+        token: _token.text.trim(),
         callkitEnabled: _callkit,
+        upload: upload,
       );
       if (!mounted) return;
       _url.text = widget.state.iosBackend.url;
       _token.text = widget.state.iosBackend.token;
+      if (widget.signIn) {
+        Navigator.of(context).pop();
+      } else {
+        setState(
+          () => _success = upload
+              ? L10n.of(context).jochenSynced
+              : L10n.of(context).jochenConnected,
+        );
+      }
     });
   }
 
   @override
   void dispose() {
-    widget.state.iosBackend.removeListener(_statusChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    widget.state.iosBackend.removeListener(_changed);
     _url.dispose();
     _token.dispose();
     super.dispose();
@@ -103,23 +142,33 @@ class _JochenSettingsPageState extends State<JochenSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
+    final l = L10n.of(context);
     final backend = widget.state.iosBackend;
+    final url = IosBackend.normalizeUrl(_url.text) ?? _url.text.trim();
+    final uploadAccounts = widget.state.accountsForJochenUpload(url);
+    final upload = !widget.signIn && uploadAccounts.isNotEmpty;
+    final changed =
+        url != backend.url ||
+        _token.text.trim() != backend.token ||
+        _callkit != backend.callkitEnabled;
+    final status = switch (backend.connectionState) {
+      'connected' => l.jochenConnected,
+      'connecting' => l.jochenConnecting,
+      'failed' => l.jochenConnectionFailed,
+      _ => l.jochenDisconnected,
+    };
     return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(middle: Text(l10n.jochenServer)),
+      navigationBar: CupertinoNavigationBar(
+        middle: Text(widget.signIn ? l.jochenLogin : l.jochenServer),
+      ),
       child: SafeArea(
         child: ListView(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-              child: Text(l10n.jochenDescription),
-            ),
             CupertinoFormSection.insetGrouped(
-              footer: Text(l10n.jochenCallkitHelp),
               children: [
                 CupertinoTextFormFieldRow(
                   controller: _url,
-                  prefix: Text(l10n.jochenUrl),
+                  prefix: Text(l.jochenUrl),
                   placeholder: 'https://jochen.example.com',
                   keyboardType: TextInputType.url,
                   autocorrect: false,
@@ -127,15 +176,14 @@ class _JochenSettingsPageState extends State<JochenSettingsPage> {
                 ),
                 CupertinoTextFormFieldRow(
                   controller: _token,
-                  prefix: Text(l10n.jochenToken),
-                  placeholder: l10n.jochenTokenHint,
+                  prefix: Text(l.jochenToken),
                   obscureText: true,
                   autocorrect: false,
                   enableSuggestions: false,
                   enabled: !_busy,
                 ),
                 CupertinoListTile(
-                  title: Text(l10n.jochenCallkit),
+                  title: Text(l.jochenCallkit),
                   trailing: CupertinoSwitch(
                     value: _callkit,
                     onChanged: _busy
@@ -145,86 +193,124 @@ class _JochenSettingsPageState extends State<JochenSettingsPage> {
                 ),
               ],
             ),
-            CupertinoFormSection.insetGrouped(
-              header: Text(l10n.jochenAccounts),
-              footer: Text(l10n.jochenAccountsHelp),
-              children: [
-                if (widget.state.accounts.isEmpty)
-                  CupertinoListTile(title: Text(l10n.jochenNoAccounts)),
-                for (final account in widget.state.accounts)
+            if (backend.configured)
+              CupertinoFormSection.insetGrouped(
+                children: [
                   CupertinoListTile(
-                    title: Text(account.display),
-                    subtitle: Text(account.e164),
+                    title: Text(l.jochenConnection),
+                    additionalInfo: Text(status),
                   ),
-              ],
-            ),
-            CupertinoFormSection.insetGrouped(
-              footer: Text(l10n.jochenSimulatorNote),
-              children: [
-                CupertinoListTile(
-                  title: Text(
-                    backend.connected
-                        ? l10n.jochenConnected
-                        : backend.configured
-                        ? l10n.jochenConfigured
-                        : l10n.jochenDirect,
-                  ),
-                  subtitle: backend.status.isEmpty
-                      ? null
-                      : Text(backend.status),
-                  trailing: CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    onPressed: _busy ? null : () => _run(backend.refresh),
-                    child: Icon(
-                      CupertinoIcons.refresh,
-                      semanticLabel: l10n.jochenRefresh,
+                  CupertinoListTile(
+                    title: Text(l.jochenNotifications),
+                    additionalInfo: Text(
+                      backend.notificationsAllowed
+                          ? l.jochenEnabled
+                          : l.jochenDisabled,
                     ),
+                    trailing: backend.notificationsAllowed
+                        ? null
+                        : CupertinoButton(
+                            padding: EdgeInsets.zero,
+                            onPressed: _busy
+                                ? null
+                                : () => _run(backend.openNotificationSettings),
+                            child: Text(l.jochenOpenSettings),
+                          ),
                   ),
-                ),
-                CupertinoListTile(
-                  title: Text(
-                    backend.hasApnsToken
-                        ? l10n.jochenApnsReady
-                        : l10n.jochenApnsPending,
-                  ),
-                ),
-                CupertinoListTile(
-                  title: Text(
-                    backend.hasVoipToken
-                        ? l10n.jochenVoipReady
-                        : l10n.jochenVoipPending,
-                  ),
-                ),
-                CupertinoListTile(
-                  title: Text(l10n.jochenPushPermission),
-                  onTap: _busy
-                      ? null
-                      : () => _run(backend.requestNotifications),
-                ),
-              ],
-            ),
-            if (_error != null)
+                ],
+              ),
+            if (uploadAccounts.isNotEmpty && !widget.signIn)
+              CupertinoFormSection.insetGrouped(
+                header: Text(l.jochenPendingAccounts),
+                children: [
+                  for (final account in uploadAccounts)
+                    CupertinoListTile(
+                      title: Text(account.display),
+                      subtitle: Text(account.e164),
+                      trailing:
+                          account.loginExpired || account.httpToken.isEmpty
+                          ? CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: _busy
+                                  ? null
+                                  : () {
+                                      widget.state.beginRelogin(account);
+                                      Navigator.of(context).pop();
+                                    },
+                              child: Text(l.relogin),
+                            )
+                          : null,
+                    ),
+                ],
+              ),
+            if (backend.configured)
+              CupertinoFormSection.insetGrouped(
+                header: Text(l.jochenAccounts),
+                children: [
+                  for (final account in widget.state.accounts.where(
+                    (a) => a.jochenUrl == backend.url,
+                  ))
+                    CupertinoListTile(
+                      title: Text(account.display),
+                      subtitle: Text(account.e164),
+                    ),
+                ],
+              ),
+            if (_error != null || _success != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Text(
-                  _error!,
-                  style: const TextStyle(color: CupertinoColors.destructiveRed),
+                  _error ?? _success!,
+                  style: TextStyle(
+                    color: _error == null
+                        ? CupertinoColors.secondaryLabel
+                        : CupertinoColors.destructiveRed,
+                  ),
                 ),
               ),
             Padding(
               padding: const EdgeInsets.all(20),
               child: CupertinoButton.filled(
-                onPressed: _busy ? null : _save,
+                onPressed:
+                    _busy ||
+                        (!upload &&
+                            !changed &&
+                            backend.connected &&
+                            !widget.signIn)
+                    ? null
+                    : () => _connect(upload: upload),
                 child: _busy
-                    ? const CupertinoActivityIndicator()
-                    : Text(l10n.jochenSave),
+                    ? const CupertinoActivityIndicator(
+                        color: CupertinoColors.white,
+                      )
+                    : Text(
+                        upload
+                            ? (backend.configured
+                                  ? l.jochenUpload
+                                  : l.jochenUploadAndConnect)
+                            : !backend.configured || widget.signIn
+                            ? l.jochenLogin
+                            : changed
+                            ? l.jochenSave
+                            : l.retry,
+                      ),
               ),
             ),
+            if (!backend.configured && upload)
+              CupertinoButton(
+                onPressed: _busy ? null : () => _connect(),
+                child: Text(l.jochenUseServerAccounts),
+              ),
             if (backend.configured)
               CupertinoButton(
-                onPressed: _busy ? null : () => _save(remove: true),
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                        await widget.state.disconnectJochen();
+                        if (context.mounted) Navigator.of(context).pop();
+                      }),
                 child: Text(
-                  l10n.jochenRemove,
+                  l.jochenRemove,
                   style: const TextStyle(color: CupertinoColors.destructiveRed),
                 ),
               ),

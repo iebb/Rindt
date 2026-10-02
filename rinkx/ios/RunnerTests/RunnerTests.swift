@@ -1,5 +1,6 @@
 import Flutter
 import CallKit
+import UIKit
 import XCTest
 @testable import Runner
 
@@ -22,11 +23,103 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(first.deviceID, second.deviceID)
   }
 
+  func testBackendRejectsUnauthorizedReplacementAndKeepsOriginalConfiguration() {
+    let stub = stubSession(statuses: [401])
+    let session = stub.session
+    let client = JochenClient(configuration: ["url": "https://original.test", "token": "original", "deviceId": "test-device", "accounts": ["+85212345678"]], session: session)
+    let done = expectation(description: "unauthorized replacement rejected")
+    client.configure(["url": "https://replacement.test", "token": "wrong", "accounts": []]) { result in
+      guard case .failure(let error) = result else { XCTFail("Expected failure"); done.fulfill(); return }
+      XCTAssertEqual(JochenClient.code(error), "unauthorized")
+      XCTAssertEqual(client.configuration["url"] as? String, "https://original.test")
+      XCTAssertEqual(client.configuration["token"] as? String, "original")
+      XCTAssertEqual(client.accounts, ["+85212345678"])
+      done.fulfill()
+    }
+    wait(for: [done], timeout: 2)
+    client.disconnect(); session.invalidateAndCancel()
+  }
+
+  func testBackendRetriesReloadButDoesNotRetryRejectedCredentials() {
+    let stub = stubSession(statuses: [503, 503, 401])
+    let session = stub.session
+    let client = JochenClient(configuration: ["deviceId": "test-device"], session: session)
+    let done = expectation(description: "reload retries finish")
+    client.configure(["url": "https://replacement.test", "token": "wrong", "accounts": []]) { result in
+      guard case .failure(let error) = result else { XCTFail("Expected failure"); done.fulfill(); return }
+      XCTAssertEqual(JochenClient.code(error), "unauthorized")
+      XCTAssertEqual(stub.fixture.requestCount, 3)
+      XCTAssertFalse(client.configured)
+      XCTAssertEqual(client.connectionState, "failed")
+      done.fulfill()
+    }
+    wait(for: [done], timeout: 4)
+    session.invalidateAndCancel()
+  }
+
+  func testBackendDoesNotAcceptUnrelatedSuccessfulHTTPPage() {
+    let stub = stubSession(statuses: [200], body: "<html>Login</html>")
+    let session = stub.session
+    let client = JochenClient(configuration: ["deviceId": "test-device"], session: session)
+    let done = expectation(description: "invalid server rejected")
+    client.configure(["url": "https://replacement.test", "token": "token", "accounts": []]) { result in
+      guard case .failure(let error) = result else { XCTFail("Expected failure"); done.fulfill(); return }
+      XCTAssertEqual(JochenClient.code(error), "invalid_response")
+      XCTAssertFalse(client.configured)
+      done.fulfill()
+    }
+    wait(for: [done], timeout: 2)
+    session.invalidateAndCancel()
+  }
+
+  private func stubSession(statuses: [Int], body: String = "{}") -> (session: URLSession, fixture: BackendHTTPFixture) {
+    let id = UUID().uuidString
+    let fixture = BackendHTTPFixture(statuses: statuses, body: body)
+    BackendURLProtocol.register(fixture, id: id)
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [BackendURLProtocol.self]
+    configuration.httpAdditionalHeaders = [BackendURLProtocol.fixtureHeader: id]
+    return (URLSession(configuration: configuration), fixture)
+  }
+
   func testDialWithoutAccountReturnsErrorAndDoesNotStartAudio() {
     let bridge = VoiceBridge()
     var response: Any?
     bridge.handle(FlutterMethodCall(methodName: "dial", arguments: ["number": "+85212345678"])) { response = $0 }
     XCTAssertEqual((response as? FlutterError)?.code, "not_connected")
+  }
+
+  func testBackendAccountSelectionWithoutReadyReturnsImmediatelyOnlyOnce() {
+    let stub = stubSession(statuses: [401])
+    let session = stub.session
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: session)
+    let bridge = VoiceBridge(backend: backend)
+    var responses: [[String: Any]] = []
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": "+85212345678", "accountKey": "saved-account"])) { result in
+      guard let value = result as? [String: Any] else { XCTFail("Expected account state"); return }
+      responses.append(value)
+    }
+    XCTAssertEqual(responses.count, 1)
+    XCTAssertEqual(responses.first?["loggedIn"] as? Bool, false)
+    XCTAssertEqual(responses.first?["status"] as? String, "offline")
+    bridge.event(["type": "ready", "account": "+85212345678"])
+    XCTAssertEqual(responses.count, 1, "Later readiness must use accountStatus, not complete login again")
+    bridge.handle(FlutterMethodCall(methodName: "logout", arguments: nil)) { _ in }
+    XCTAssertEqual(responses.count, 1)
+    backend.disconnect(); session.invalidateAndCancel()
+  }
+
+  func testBackendAccountSelectionReturnsExistingUpstreamReadiness() {
+    let stub = stubSession(statuses: [401])
+    let session = stub.session
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: session)
+    let bridge = VoiceBridge(backend: backend)
+    bridge.event(["type": "ready", "account": "+85212345678"])
+    var response: [String: Any]?
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": "+85212345678", "accountKey": "saved-account"])) { response = $0 as? [String: Any] }
+    XCTAssertEqual(response?["loggedIn"] as? Bool, true)
+    XCTAssertEqual(response?["status"] as? String, "online")
+    backend.disconnect(); session.invalidateAndCancel()
   }
 
   func testRecordingRequiresConnectedCall() {
@@ -96,4 +189,51 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(Int(byteCount), data.count - 44)
     XCTAssertGreaterThanOrEqual(byteCount, 640)
   }
+}
+
+private final class BackendHTTPFixture {
+  private var statuses: [Int]
+  private let body: String
+  private var count = 0
+  private let lock = NSLock()
+  init(statuses: [Int], body: String) { self.statuses = statuses; self.body = body }
+  var requestCount: Int {
+    lock.lock(); defer { lock.unlock() }
+    return count
+  }
+  func nextResponse() -> (status: Int, body: String) {
+    lock.lock(); defer { lock.unlock() }
+    count += 1
+    return (statuses.isEmpty ? 401 : statuses.removeFirst(), body)
+  }
+}
+
+private final class BackendURLProtocol: URLProtocol {
+  static let fixtureHeader = "X-Rindt-Test-Fixture"
+  private static var fixtures: [String: BackendHTTPFixture] = [:]
+  private static let lock = NSLock()
+  static func register(_ fixture: BackendHTTPFixture, id: String) {
+    lock.lock(); defer { lock.unlock() }
+    fixtures[id] = fixture
+  }
+  private static func fixture(for request: URLRequest) -> BackendHTTPFixture? {
+    lock.lock(); defer { lock.unlock() }
+    return fixtures[request.value(forHTTPHeaderField: fixtureHeader) ?? ""]
+  }
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func startLoading() {
+    // Each session owns its response sequence: a cancelled request can still
+    // arrive after the next test starts, but cannot consume that test's reply.
+    guard let fixture = Self.fixture(for: request) else {
+      client?.urlProtocol(self, didFailWithError: NSError(domain: "BackendURLProtocol", code: 1))
+      return
+    }
+    let reply = fixture.nextResponse()
+    let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+  override func stopLoading() {}
 }

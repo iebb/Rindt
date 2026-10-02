@@ -169,6 +169,17 @@ class _LoginPageState extends State<LoginPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
             children: [
+              if (supportsIosBackend && s.loginMobile == null) ...[
+                CupertinoButton.filled(
+                  onPressed: s.busy ? null : () => Navigator.of(context).push(
+                    CupertinoPageRoute<void>(builder: (_) => JochenSettingsPage(state: s, signIn: true)),
+                  ),
+                  child: Text(l10n.jochenLogin),
+                ),
+                const SizedBox(height: 24),
+                Text(l10n.jochenPhoneLogin, style: const TextStyle(color: CupertinoColors.secondaryLabel)),
+                const SizedBox(height: 12),
+              ],
               Text(
                 s.loginMobile == null
                     ? l10n.signInSubtitle
@@ -261,17 +272,6 @@ class _LoginPageState extends State<LoginPage> {
                       )
                     : Text(l10n.continueAction),
               ),
-              if (supportsIosBackend)
-                CupertinoButton(
-                  onPressed: s.busy
-                      ? null
-                      : () => Navigator.of(context).push(
-                          CupertinoPageRoute<void>(
-                            builder: (_) => JochenSettingsPage(state: s),
-                          ),
-                        ),
-                  child: Text(l10n.jochenServer),
-                ),
             ],
           ),
         ),

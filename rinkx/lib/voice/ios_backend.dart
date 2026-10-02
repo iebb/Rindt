@@ -1,5 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+import '../models/account.dart';
 
 bool get supportsIosBackend =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -7,17 +13,32 @@ bool get supportsIosBackend =>
 /// Configuration stays in the native Keychain so PushKit can reconnect before
 /// Flutter starts. No backend credentials are included in account exports.
 class IosBackend extends ChangeNotifier {
+  IosBackend({http.Client? client}) : _client = client ?? http.Client();
+
   static const _channel = MethodChannel('rinkx/voice');
+  final http.Client _client;
   Map<String, dynamic> _value = {};
 
   String get url => '${_value['url'] ?? ''}';
   String get token => '${_value['token'] ?? ''}';
   String get deviceId => '${_value['deviceId'] ?? ''}';
   bool get configured => url.isNotEmpty;
+  List<String> get accountNumbers =>
+      (_value['accounts'] as List? ?? const []).whereType<String>().toList();
   bool get connected => _value['connected'] == true;
   bool get callkitEnabled => _value['callkitEnabled'] != false;
   bool get hasApnsToken => '${_value['apnsToken'] ?? ''}'.isNotEmpty;
   bool get hasVoipToken => '${_value['voipToken'] ?? ''}'.isNotEmpty;
+  String get connectionState =>
+      '${_value['connectionState'] ?? (connected ? 'connected' : 'disconnected')}';
+  String get errorCode => '${_value['errorCode'] ?? ''}';
+  String get notificationAuthorization =>
+      '${_value['notificationAuthorization'] ?? 'notDetermined'}';
+  bool get notificationsAllowed => const {
+    'authorized',
+    'provisional',
+    'ephemeral',
+  }.contains(notificationAuthorization);
   String get status =>
       '${_value['pushError'] ?? _value['callkitError'] ?? _value['status'] ?? ''}';
 
@@ -87,10 +108,96 @@ class IosBackend extends ChangeNotifier {
 
   Future<void> requestNotifications() async {
     if (!supportsIosBackend) return;
-    final granted = await _channel.invokeMethod<bool>('requestPushPermissions');
-    if (granted == false) {
-      throw PlatformException(code: 'notifications_denied');
+    final value = await _channel.invokeMapMethod<String, dynamic>(
+      'requestPushPermissions',
+    );
+    if (value != null) updateStatus(value);
+  }
+
+  Future<void> openNotificationSettings() async {
+    await _channel.invokeMethod<bool>('openNotificationSettings');
+  }
+
+  Future<List<SavedAccount>> fetchAccounts(String url, String token) =>
+      _accountsRequest(url, token, 'GET', '/api/mobile/bootstrap');
+
+  Future<List<SavedAccount>> uploadAccounts(
+    String url,
+    String token,
+    List<SavedAccount> accounts,
+  ) => _accountsRequest(
+    url,
+    token,
+    'POST',
+    '/api/mobile/accounts/import',
+    accounts: accounts,
+  );
+
+  Future<List<SavedAccount>> _accountsRequest(
+    String url,
+    String token,
+    String method,
+    String path, {
+    List<SavedAccount>? accounts,
+  }) async {
+    final normalized = normalizeUrl(url);
+    if (normalized == null) throw PlatformException(code: 'invalid_url');
+    if (token.trim().isEmpty) throw PlatformException(code: 'invalid_token');
+    try {
+      final request = http.Request(method, Uri.parse('$normalized$path'))
+        ..followRedirects = false
+        ..headers.addAll({
+          'Authorization': 'Bearer ${token.trim()}',
+          'Content-Type': 'application/json',
+        });
+      if (accounts != null) {
+        request.body = jsonEncode({
+          'accounts': accounts.map((a) => a.toJson()).toList(),
+        });
+      }
+      final response = await (() async => http.Response.fromStream(
+        await _client.send(request),
+      ))().timeout(const Duration(seconds: 20));
+      if (response.statusCode == 404) {
+        throw PlatformException(code: 'server_update_required');
+      }
+      Map<String, dynamic> value;
+      try {
+        value = Map<String, dynamic>.from(
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map,
+        );
+      } catch (_) {
+        throw PlatformException(code: 'invalid_response');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw PlatformException(
+          code:
+              '${value['code'] ?? (response.statusCode == 401 ? 'invalid_token' : 'server_error')}',
+        );
+      }
+      if (value['accounts'] is! List) {
+        throw PlatformException(code: 'invalid_response');
+      }
+      final result = (value['accounts'] as List)
+          .map(
+            (item) =>
+                SavedAccount.fromJson(Map<String, dynamic>.from(item as Map)),
+          )
+          .toList();
+      if (result.any((a) => a.mobile.isEmpty || a.countryCode.isEmpty)) {
+        throw PlatformException(code: 'invalid_response');
+      }
+      return result;
+    } on PlatformException {
+      rethrow;
+    } catch (_) {
+      throw PlatformException(code: 'connection_failed');
     }
-    await refresh();
+  }
+
+  @override
+  void dispose() {
+    _client.close();
+    super.dispose();
   }
 }

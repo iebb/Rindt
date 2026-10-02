@@ -194,7 +194,7 @@ class RouterSession {
       status = '${result?['status'] ?? (loggedIn ? 'registered' : 'failed')}';
       updateAccountStatus(
         accountKey,
-        loggedIn ? 'online' : 'failed',
+        loggedIn ? 'online' : (status == 'connecting' || status == 'offline') ? status : 'failed',
         detail: loggedIn ? '' : status,
       );
       return loggedIn;

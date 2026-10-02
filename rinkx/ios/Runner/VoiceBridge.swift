@@ -7,7 +7,7 @@ import UserNotifications
 
 final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   static let shared = VoiceBridge()
-  let backend = JochenClient()
+  let backend: JochenClient
   private let audio = VoiceAudio()
   private var channel: FlutterMethodChannel?
   private var dartReady = false
@@ -29,13 +29,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var didActivate = false
   private var seenMessages = Set<String>()
   private var seenMessageOrder: [String] = []
+  private var notificationAuthorization = "notDetermined"
   private var callkitUnavailable = false
   private var observers: [NSObjectProtocol] = []
 
-  override init() {
+  init(backend: JochenClient = JochenClient()) {
+    self.backend = backend
     super.init()
     backend.onEvent = { [weak self] in self?.event($0) }
-    backend.onStatus = { [weak self] in self?.emit("backendStatus", self?.backend.state() ?? [:]) }
+    backend.onStatus = { [weak self] in self?.emitBackendStatus() }
     audio.onPCM = { [weak self] pcm in DispatchQueue.main.async {
       guard let self, self.current?.state == "connected" else { return }
       self.command("call_audio", extra: ["audio": pcm.base64EncodedString()])
@@ -50,7 +52,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       else if self.current?.state == "connected" { self.audio.start(activate: !self.didActivate) }
     })
     observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      guard let self else { return }; self.backend.connect(); self.backend.refreshMessages()
+      guard let self else { return }
+      self.refreshNotificationAuthorization(); self.backend.connect(); self.backend.refreshMessages()
     })
   }
 
@@ -80,27 +83,53 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     }
     channel.invokeMethod(method, arguments: value)
   }
+  private func backendState() -> [String: Any] {
+    backend.state().merging(["notificationAuthorization": notificationAuthorization]) { _, new in new }
+  }
+  private func emitBackendStatus(_ extra: [String: Any] = [:]) {
+    emit("backendStatus", backendState().merging(extra) { _, new in new })
+  }
+  private func refreshNotificationAuthorization(completion: (() -> Void)? = nil) {
+    UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in DispatchQueue.main.async {
+      guard let self else { return }
+      let state: String
+      switch settings.authorizationStatus {
+      case .notDetermined: state = "notDetermined"
+      case .denied: state = "denied"
+      case .authorized: state = "authorized"
+      case .provisional: state = "provisional"
+      case .ephemeral: state = "ephemeral"
+      @unknown default: state = "notDetermined"
+      }
+      self.notificationAuthorization = state
+      self.emitBackendStatus(); completion?()
+    } }
+  }
   func handle(_ method: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = method.arguments as? [String: Any] ?? [:]
     switch method.method {
-    case "getBackend": start(); result(backend.state())
-    case "initialize": dartReady = true; start(); result(backend.state()); replay()
+    case "getBackend": start(); refreshNotificationAuthorization { result(self.backendState()) }
+    case "initialize": dartReady = true; start(); result(backendState()); replay()
     case "configureBackend":
       guard current == nil else { fail(result, "call_in_progress", "通话中不能更改服务器"); return }
-      backend.configure(args) { [weak self] response in
+      backend.configure(args, canCommit: { [weak self] in self?.current == nil }) { [weak self] response in
         guard let self else { return }
         switch response {
-        case .failure(let error): self.fail(result, "backend_configuration", error.localizedDescription)
+        case .failure(let error): self.fail(result, JochenClient.code(error), JochenClient.code(error))
         case .success:
-          self.stopDirect(); self.configureSystemCalling(); result(self.backend.state())
+          self.stopDirect(); self.configureSystemCalling(); result(self.backendState())
         }
       }
-    case "syncBackendAccounts": backend.updateAccounts(args["accounts"] as? [String] ?? []); result(backend.state())
+    case "syncBackendAccounts": backend.updateAccounts(args["accounts"] as? [String] ?? []); result(backendState())
     case "requestPushPermissions":
-      UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in DispatchQueue.main.async {
+      UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, error in DispatchQueue.main.async {
         UIApplication.shared.registerForRemoteNotifications()
-        if let error { self.fail(result, "notifications", error.localizedDescription) } else { result(granted) }
+        if error != nil { self.fail(result, "notification_permission_failed", "notification_permission_failed") }
+        else { self.refreshNotificationAuthorization { result(self.backendState()) } }
       } }
+    case "openNotificationSettings":
+      guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { result(false); return }
+      UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
     case "deviceInfo": result(["model": UIDevice.current.model, "deviceName": UIDevice.current.model, "version": UIDevice.current.systemVersion, "msisdn": "", "imsi": ""])
     case "login": login(args, result: result)
     case "syncSmsAccounts":
@@ -123,9 +152,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
         if self.provider != nil {
           let action = CXStartCallAction(call: call.uuid, handle: CXHandle(type: .phoneNumber, value: number))
           self.calls.request(CXTransaction(action: action)) { error in DispatchQueue.main.async {
-            if let error, self.current?.uuid == call.uuid {
+            if error != nil, self.current?.uuid == call.uuid {
               self.callkitUnavailable = true; call.systemReported = false
-              self.sendDial(call); self.emit("backendStatus", self.backend.state().merging(["callkitError": error.localizedDescription]) { _, new in new })
+              self.sendDial(call); self.emitBackendStatus(["callkitErrorCode": "callkit_unavailable"])
             }
           } }
         } else { self.sendDial(call) }
@@ -170,6 +199,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     case "stopRecording": audio.stopRecording { path in DispatchQueue.main.async { self.current?.recording = false; self.emitCall(); result(path) } }
     case "logout":
       if current != nil { command("hangup_call"); endCall() }
+      loginRequests.removeValue(forKey: selected)
+      loginResults.removeValue(forKey: selected)?(FlutterError(code: "login_cancelled", message: "登录已取消", details: nil))
       if let handle = handles.removeValue(forKey: selected) {
         RindtStop(handle); online.remove(selected)
       }
@@ -180,14 +211,24 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   private func login(_ args: [String: Any], result: @escaping FlutterResult) {
     guard let account = args["e164"] as? String, !account.isEmpty else { fail(result, "invalid_account", "没有账号"); return }
+    loginRequests.removeValue(forKey: account)
+    loginResults.removeValue(forKey: account)?(FlutterError(code: "login_replaced", message: "登录请求已更新", details: nil))
     selected = account
     prepareAccount(args)
+    if usesBackend(account) {
+      backend.connect()
+      // Selecting a Jochen account does not perform an upstream login. Its
+      // readiness comes from account events and may remain offline indefinitely.
+      let ready = online.contains(account)
+      let state = ready ? "online" : "offline"
+      emitStatus(account, state: state)
+      result(["loggedIn": ready, "status": state])
+      return
+    }
     if online.contains(account) { emitStatus(account, state: "online"); result(["loggedIn": true, "status": "online"]); return }
-    if let previous = loginResults.removeValue(forKey: account) { previous(FlutterError(code: "login_replaced", message: "登录请求已更新", details: nil)) }
     let request = UUID()
     loginRequests[account] = request
     loginResults[account] = result
-    if usesBackend(account) { backend.connect() }
     DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
       guard let self, self.loginRequests[account] == request, let callback = self.loginResults.removeValue(forKey: account) else { return }
       self.loginRequests.removeValue(forKey: account)
@@ -385,7 +426,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
           provider.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded)
         }
       }
-      if let error { self.emit("backendStatus", self.backend.state().merging(["callkitError": error.localizedDescription]) { _, new in new }) }
+      if error != nil { self.emitBackendStatus(["callkitErrorCode": "callkit_unavailable"]) }
       self.emitCall(); completion()
     } }
   }
@@ -461,7 +502,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     backend.apnsToken = data.map { String(format: "%02x", $0) }.joined()
     UserDefaults.standard.set(backend.apnsToken, forKey: "rinkx.apns"); backend.refreshRegistration()
   }
-  func apnsFailed(_ error: Error) { emit("backendStatus", backend.state().merging(["pushError": error.localizedDescription]) { _, new in new }) }
+  func apnsFailed(_ error: Error) { emitBackendStatus(["pushErrorCode": "push_registration_failed"]) }
   func notificationReceived(_ value: [AnyHashable: Any]) { backend.connect(); backend.refreshMessages() }
 }
 

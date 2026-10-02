@@ -1,0 +1,335 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:rinkx/app_state.dart';
+import 'package:rinkx/models/account.dart';
+import 'package:rinkx/session/vault.dart';
+import 'package:rinkx/voice/ios_backend.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const serverUrl = 'https://jochen.example';
+const serverAccount = SavedAccount(
+  mobile: '13800000001',
+  countryCode: '86',
+  httpToken: 'server-http-token',
+  accountId: 'account-one',
+  deviceId: 'original-server-device',
+  phoneUuid: 'original-server-device',
+  sipPasswordEnc: 'server-sip-credential',
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('rinkx/voice');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late List<MethodCall> nativeCalls;
+  late Map<String, dynamic> nativeState;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    nativeCalls = [];
+    nativeState = {'deviceId': 'test-device'};
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      nativeCalls.add(call);
+      switch (call.method) {
+        case 'getBackend':
+          return nativeState;
+        case 'configureBackend':
+          nativeState = {
+            ...Map<String, dynamic>.from(call.arguments as Map),
+            'connected': (call.arguments['url'] as String).isNotEmpty,
+            'connectionState': 'connected',
+          };
+          return nativeState;
+        case 'requestPushPermissions':
+          nativeState = {...nativeState, 'notificationAuthorization': 'denied'};
+          return nativeState;
+        case 'claimMessagePresentation':
+          return true;
+        case 'login':
+          return {'loggedIn': true, 'status': 'online'};
+        case 'syncSmsAccounts':
+          return {'capacity': 100};
+        default:
+          return null;
+      }
+    });
+  });
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  test(
+    'Jochen login restores the account without direct login and keeps denied notifications separate',
+    () async {
+      final requests = <http.Request>[];
+      final backend = IosBackend(
+        client: MockClient((request) async {
+          requests.add(request);
+          expect(request.headers['Authorization'], 'Bearer pairing-token');
+          expect(request.url.path, '/api/mobile/bootstrap');
+          return http.Response(
+            jsonEncode({
+              'accounts': [serverAccount.toJson()],
+            }),
+            200,
+          );
+        }),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      await state.connectJochen(
+        url: serverUrl,
+        token: 'pairing-token',
+        callkitEnabled: true,
+      );
+      expect(state.current!.httpToken, serverAccount.httpToken);
+      expect(state.current!.deviceId, serverAccount.deviceId);
+      expect(state.current!.jochenUrl, serverUrl);
+      expect(backend.connected, isTrue);
+      expect(backend.notificationsAllowed, isFalse);
+      expect(requests.length, 1);
+      final logins = nativeCalls.where((c) => c.method == 'login');
+      expect(logins, isNotEmpty);
+      expect(
+        logins.every(
+          (c) => c.arguments['password'] == '' && c.arguments['sipPwd'] == '',
+        ),
+        isTrue,
+      );
+      expect(
+        nativeCalls.any((c) => c.method == 'requestPushPermissions'),
+        isTrue,
+      );
+      expect((await state.vault.loadAll()).single.jochenUrl, serverUrl);
+      await state.disconnectJochen();
+      expect(await state.vault.loadAll(), isEmpty);
+      expect(requests.length, 1);
+      state.dispose();
+    },
+  );
+
+  test(
+    'lost upload response retains new credentials and does not restart competing direct login',
+    () async {
+      final backend = IosBackend(
+        client: MockClient((request) async {
+          if (request.method == 'GET') {
+            return http.Response(
+              jsonEncode({
+                'accounts': [serverAccount.toJson()],
+              }),
+              200,
+            );
+          }
+          final uploaded =
+              (jsonDecode(request.body)['accounts'] as List).single;
+          expect(uploaded['http_token'], 'new-http-token');
+          expect(uploaded['device_id'], serverAccount.deviceId);
+          expect(uploaded.containsKey('jochen_url'), isFalse);
+          throw http.ClientException('lost upload response');
+        }),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      final local = serverAccount.copyWith(
+        httpToken: 'new-http-token',
+        deviceId: 'phone-device',
+      );
+      state.accounts = [local];
+      state.current = local;
+      await state.vault.saveAll(state.accounts);
+      await expectLater(
+        state.connectJochen(
+          url: serverUrl,
+          token: 'pairing-token',
+          callkitEnabled: true,
+          upload: true,
+        ),
+        throwsA(isA<PlatformException>()),
+      );
+      final saved = (await state.vault.loadAll()).single;
+      expect(saved.httpToken, 'new-http-token');
+      expect(saved.pendingJochenSync, isTrue);
+      expect(state.currentNeedsJochenSync, isTrue);
+      expect(nativeCalls.where((c) => c.method == 'login'), isEmpty);
+      state.dispose();
+    },
+  );
+
+  test(
+    'merging server accounts retains unsynced local credentials and unrelated numbers',
+    () {
+      final pending = serverAccount.copyWith(
+        httpToken: 'new-http-token',
+        jochenUrl: serverUrl,
+        pendingJochenSync: true,
+      );
+      const unrelated = SavedAccount(
+        mobile: '13900000002',
+        countryCode: '86',
+        httpToken: 'local-token',
+      );
+      final kept = mergeJochenAccounts(
+        [pending, unrelated],
+        [serverAccount],
+        serverUrl,
+      );
+      expect(
+        kept.firstWhere((a) => a.e164 == pending.e164).httpToken,
+        'new-http-token',
+      );
+      expect(kept.any((a) => a.e164 == unrelated.e164), isTrue);
+      expect(
+        mergeJochenAccounts([pending], [], serverUrl).single.httpToken,
+        'new-http-token',
+      );
+      expect(
+        mergeJochenAccounts(
+          [pending.copyWith(jochenUrl: '')],
+          [serverAccount],
+          serverUrl,
+        ).single.httpToken,
+        'new-http-token',
+      );
+      final synced = mergeJochenAccounts(
+        [pending],
+        [pending],
+        serverUrl,
+        uploaded: {pending.e164},
+      );
+      expect(synced.single.pendingJochenSync, isFalse);
+      expect(
+        mergeJochenAccounts([], [
+          serverAccount.copyWith(httpToken: ''),
+        ], serverUrl).single.loginExpired,
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'source and pending state persist locally but never enter account exports',
+    () async {
+      final vault = Vault();
+      await vault.saveAll([
+        serverAccount.copyWith(jochenUrl: serverUrl, pendingJochenSync: true),
+      ]);
+      final saved = (await vault.loadAll()).single;
+      expect(saved.jochenUrl, serverUrl);
+      expect(saved.pendingJochenSync, isTrue);
+      final exported =
+          jsonDecode(vault.exportJson([saved]))['accounts'][0] as Map;
+      expect(exported.containsKey('jochen_url'), isFalse);
+      expect(exported.containsKey('pending_jochen_sync'), isFalse);
+    },
+  );
+
+  test(
+    'failed upload of a new number preserves confirmed server subscriptions',
+    () async {
+      final backend = IosBackend(
+        client: MockClient(
+          (request) async => request.method == 'GET'
+              ? http.Response(
+                  jsonEncode({
+                    'accounts': [serverAccount.toJson()],
+                  }),
+                  200,
+                )
+              : http.Response(jsonEncode({'code': 'call_in_progress'}), 409),
+        ),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      nativeState = {
+        'url': serverUrl,
+        'token': 'pairing-token',
+        'deviceId': 'test-device',
+        'accounts': [serverAccount.e164],
+        'connected': true,
+      };
+      await backend.refresh();
+      const added = SavedAccount(
+        mobile: '13900000002',
+        countryCode: '86',
+        httpToken: 'new-token',
+        sipPasswordEnc: 'new-sip',
+        pendingJochenSync: true,
+      );
+      state.accounts = [serverAccount.copyWith(jochenUrl: serverUrl), added];
+      state.current = added;
+      await state.vault.saveAll(state.accounts);
+      await expectLater(
+        state.connectJochen(
+          url: serverUrl,
+          token: 'pairing-token',
+          callkitEnabled: true,
+          upload: true,
+        ),
+        throwsA(isA<PlatformException>()),
+      );
+      final sync = nativeCalls.lastWhere(
+        (c) => c.method == 'syncBackendAccounts',
+      );
+      expect(sync.arguments['accounts'], [serverAccount.e164]);
+      expect(state.accounts.last.pendingJochenSync, isTrue);
+      state.dispose();
+    },
+  );
+
+  test(
+    'switching to an account without HTTP credentials still selects voice and updates subscriptions',
+    () async {
+      final backend = IosBackend(
+        client: MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'accounts': [serverAccount.toJson()],
+            }),
+            200,
+          ),
+        ),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      const other = SavedAccount(
+        mobile: '13900000002',
+        countryCode: '86',
+        httpToken: '',
+        jochenUrl: serverUrl,
+        loginExpired: true,
+      );
+      state.accounts = [serverAccount.copyWith(jochenUrl: serverUrl), other];
+      state.current = state.accounts.first;
+      await state.vault.saveAll(state.accounts);
+      nativeState = {
+        'url': serverUrl,
+        'token': 'pairing-token',
+        'deviceId': 'test-device',
+        'accounts': state.accounts.map((a) => a.e164).toList(),
+        'connected': true,
+      };
+      await backend.refresh();
+      await state.switchAccount(other);
+      expect(
+        nativeCalls.lastWhere((c) => c.method == 'login').arguments['e164'],
+        other.e164,
+      );
+      await state.logout();
+      expect(
+        nativeCalls
+            .lastWhere((c) => c.method == 'syncBackendAccounts')
+            .arguments['accounts'],
+        [serverAccount.e164],
+      );
+      state.dispose();
+    },
+  );
+
+}

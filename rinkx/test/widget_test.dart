@@ -32,34 +32,30 @@ void main() {
   });
 
   testWidgets(
-    'iOS starts without accounts and can configure Jochen before sign-in',
+    'iOS offers Jochen login before phone login and validates its fields',
     (tester) async {
       await tester.pumpWidget(const RindtApp());
       await tester.pumpAndSettle();
       expect(find.textContaining('Sign in'), findsWidgets);
-      await tester.tap(find.text('Jochen server'));
+      await tester.tap(find.text('Sign in with Jochen'));
       await tester.pumpAndSettle();
-      expect(find.text('Direct connection'), findsOneWidget);
+      expect(find.text('Phone sign-in'), findsNothing);
+      expect(find.text('Enable notifications'), findsNothing);
+      expect(find.byIcon(CupertinoIcons.refresh), findsNothing);
 
       final fields = find.byType(CupertinoTextFormFieldRow);
       await tester.enterText(fields.at(0), 'https://jochen.example.com');
-      await tester.enterText(fields.at(1), 'test-device-access-token');
       tester.testTextInput.hide();
-      await tester.scrollUntilVisible(
-        find.text('Save and connect'),
-        200,
-        scrollable: find.byType(Scrollable).first,
+      await tester.tap(
+        find.widgetWithText(CupertinoButton, 'Sign in with Jochen'),
       );
-      await tester.tap(find.text('Save and connect'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      final configured = requests.lastWhere(
-        (call) => call.method == 'configureBackend',
+      expect(find.text('Enter the access token'), findsOneWidget);
+      expect(
+        requests.where((call) => call.method == 'configureBackend'),
+        isEmpty,
       );
-      expect(configured.arguments['accounts'], isEmpty);
-      expect(configured.arguments['url'], 'https://jochen.example.com');
-      expect(configured.arguments['deviceId'], 'test-device');
-      expect(find.text('Connected to Jochen'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },

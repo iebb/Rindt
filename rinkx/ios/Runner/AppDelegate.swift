@@ -10,8 +10,8 @@ import UserNotifications
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
     VoiceBridge.shared.start()
-    // Registering does not show a prompt. The settings screen requests alert
-    // permission separately; PushKit registration is tied to Jochen + CallKit.
+    // Registration is silent. Jochen login requests alert permission in context;
+    // PushKit registration is tied to Jochen + CallKit.
     application.registerForRemoteNotifications()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }

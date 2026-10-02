@@ -335,25 +335,25 @@ class L10nEn extends L10n {
   String get jochenUrl => 'Server address';
 
   @override
-  String get jochenToken => 'Device access token';
+  String get jochenToken => 'Access token';
 
   @override
   String get jochenTokenHint => 'Copy from the Jochen web page';
 
   @override
-  String get jochenSave => 'Save and connect';
+  String get jochenSave => 'Save';
 
   @override
-  String get jochenRemove => 'Remove server';
+  String get jochenRemove => 'Sign out of Jochen';
 
   @override
   String get jochenDirect => 'Direct connection';
 
   @override
-  String get jochenConnected => 'Connected to Jochen';
+  String get jochenConnected => 'Connected';
 
   @override
-  String get jochenConfigured => 'Configured; waiting for connection';
+  String get jochenConfigured => 'Disconnected';
 
   @override
   String get jochenPushPermission => 'Enable notifications';
@@ -371,32 +371,30 @@ class L10nEn extends L10n {
   String get jochenVoipPending => 'Incoming call token not available yet';
 
   @override
-  String get jochenCallkit => 'System call interface (CallKit)';
+  String get jochenCallkit => 'System calls (CallKit)';
 
   @override
   String get jochenCallkitHelp =>
       'CallKit may be unavailable in some regions. Calls can still use the in-app interface.';
 
   @override
-  String get jochenAccounts => 'Subscribed numbers';
+  String get jochenAccounts => 'Server accounts';
 
   @override
   String get jochenAccountsHelp =>
       'Your signed-in numbers are registered with Jochen. Import the same accounts on the server first.';
 
   @override
-  String get jochenNoAccounts => 'Sign in to add a number.';
+  String get jochenNoAccounts => 'No accounts on this server';
 
   @override
-  String get jochenInvalidUrl =>
-      'Enter an HTTPS address without a path, query, or password. HTTP is allowed for localhost testing.';
+  String get jochenInvalidUrl => 'Enter a valid HTTPS server address';
 
   @override
-  String get jochenMissingToken => 'Enter the device access token from Jochen.';
+  String get jochenMissingToken => 'Enter the access token';
 
   @override
-  String get jochenInCall =>
-      'Finish the current call before changing the server.';
+  String get jochenInCall => 'Try again after the call';
 
   @override
   String get jochenRefresh => 'Refresh connection status';
@@ -408,4 +406,73 @@ class L10nEn extends L10n {
   @override
   String get jochenNotificationsDenied =>
       'Enable notifications for Rindt in iOS Settings.';
+
+  @override
+  String get jochenLogin => 'Sign in with Jochen';
+
+  @override
+  String get jochenPhoneLogin => 'Phone sign-in';
+
+  @override
+  String get jochenUpload => 'Sync to Jochen';
+
+  @override
+  String get jochenUploadAndConnect => 'Upload accounts and connect';
+
+  @override
+  String get jochenUseServerAccounts => 'Use server accounts';
+
+  @override
+  String get jochenPendingAccounts => 'Accounts to sync';
+
+  @override
+  String get jochenSynced => 'Synced';
+
+  @override
+  String get jochenNothingToUpload => 'No accounts to sync';
+
+  @override
+  String get jochenVerifyAccount => 'Verify the accounts that need syncing';
+
+  @override
+  String get jochenInvalidToken => 'Incorrect access token';
+
+  @override
+  String get jochenUpdateServer => 'Update your Jochen server';
+
+  @override
+  String get jochenInvalidResponse => 'Invalid server response';
+
+  @override
+  String get jochenTlsError => 'Invalid server certificate';
+
+  @override
+  String get jochenConnectionFailed => 'Connection failed. Try again';
+
+  @override
+  String get jochenDisconnected => 'Disconnected';
+
+  @override
+  String get jochenConnecting => 'Connecting';
+
+  @override
+  String get jochenConnection => 'Server connection';
+
+  @override
+  String get jochenNotifications => 'Notifications';
+
+  @override
+  String get jochenBackgroundCalls => 'Background calls';
+
+  @override
+  String get jochenEnabled => 'On';
+
+  @override
+  String get jochenDisabled => 'Off';
+
+  @override
+  String get jochenUnavailable => 'Unavailable';
+
+  @override
+  String get jochenOpenSettings => 'Open Settings';
 }

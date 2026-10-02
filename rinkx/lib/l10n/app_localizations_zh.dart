@@ -328,25 +328,25 @@ class L10nZh extends L10n {
   String get jochenUrl => '服务器地址';
 
   @override
-  String get jochenToken => '设备接入令牌';
+  String get jochenToken => '接入令牌';
 
   @override
   String get jochenTokenHint => '从 Jochen 网页复制';
 
   @override
-  String get jochenSave => '保存并连接';
+  String get jochenSave => '保存';
 
   @override
-  String get jochenRemove => '移除服务器';
+  String get jochenRemove => '退出 Jochen';
 
   @override
   String get jochenDirect => '手机直连';
 
   @override
-  String get jochenConnected => '已连接 Jochen';
+  String get jochenConnected => '已连接';
 
   @override
-  String get jochenConfigured => '已配置，等待连接';
+  String get jochenConfigured => '未连接';
 
   @override
   String get jochenPushPermission => '开启通知权限';
@@ -364,29 +364,28 @@ class L10nZh extends L10n {
   String get jochenVoipPending => '尚未取得来电推送令牌';
 
   @override
-  String get jochenCallkit => '系统通话界面（CallKit）';
+  String get jochenCallkit => '系统来电（CallKit）';
 
   @override
   String get jochenCallkitHelp => '部分地区无法使用 CallKit，仍可使用应用内通话界面。';
 
   @override
-  String get jochenAccounts => '接收通知的号码';
+  String get jochenAccounts => '服务器账户';
 
   @override
   String get jochenAccountsHelp => '已登录号码会与 Jochen 关联。请先在服务器导入相同账号。';
 
   @override
-  String get jochenNoAccounts => '登录后自动关联号码。';
+  String get jochenNoAccounts => '服务器暂无账户';
 
   @override
-  String get jochenInvalidUrl =>
-      '请输入 HTTPS 地址，不包含路径、查询参数或密码。本机测试可使用 localhost 的 HTTP 地址。';
+  String get jochenInvalidUrl => '请输入有效的 HTTPS 服务器地址';
 
   @override
-  String get jochenMissingToken => '请输入 Jochen 提供的设备接入令牌。';
+  String get jochenMissingToken => '请输入接入令牌';
 
   @override
-  String get jochenInCall => '请结束当前通话后再修改服务器。';
+  String get jochenInCall => '通话结束后再操作';
 
   @override
   String get jochenRefresh => '刷新连接状态';
@@ -397,4 +396,73 @@ class L10nZh extends L10n {
 
   @override
   String get jochenNotificationsDenied => '请在 iOS 系统设置中为 Rindt 开启通知权限。';
+
+  @override
+  String get jochenLogin => '使用 Jochen 登录';
+
+  @override
+  String get jochenPhoneLogin => '手机号登录';
+
+  @override
+  String get jochenUpload => '同步到 Jochen';
+
+  @override
+  String get jochenUploadAndConnect => '上传账户并连接';
+
+  @override
+  String get jochenUseServerAccounts => '使用服务器账户';
+
+  @override
+  String get jochenPendingAccounts => '待同步账户';
+
+  @override
+  String get jochenSynced => '已同步';
+
+  @override
+  String get jochenNothingToUpload => '没有待同步账户';
+
+  @override
+  String get jochenVerifyAccount => '请重新验证待同步的号码';
+
+  @override
+  String get jochenInvalidToken => '接入令牌不正确';
+
+  @override
+  String get jochenUpdateServer => '请先更新 Jochen 服务端';
+
+  @override
+  String get jochenInvalidResponse => '服务器响应无效';
+
+  @override
+  String get jochenTlsError => '服务器证书无效';
+
+  @override
+  String get jochenConnectionFailed => '连接失败，请重试';
+
+  @override
+  String get jochenDisconnected => '未连接';
+
+  @override
+  String get jochenConnecting => '连接中';
+
+  @override
+  String get jochenConnection => '服务器连接';
+
+  @override
+  String get jochenNotifications => '通知';
+
+  @override
+  String get jochenBackgroundCalls => '后台来电';
+
+  @override
+  String get jochenEnabled => '已开启';
+
+  @override
+  String get jochenDisabled => '未开启';
+
+  @override
+  String get jochenUnavailable => '暂不可用';
+
+  @override
+  String get jochenOpenSettings => '去设置';
 }

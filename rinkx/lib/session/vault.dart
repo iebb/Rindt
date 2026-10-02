@@ -64,7 +64,9 @@ class Vault {
     final p = await _prefs;
     await p.setString(
       _accountsKey,
-      jsonEncode(accounts.map((a) => a.toJson()).toList()),
+      jsonEncode(
+        accounts.map((a) => a.toJson(includeLocalState: true)).toList(),
+      ),
     );
   }
 
