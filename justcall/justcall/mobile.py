@@ -90,6 +90,7 @@ class MobileBackend:
         self.connections: dict[str, tuple[web.WebSocketResponse, asyncio.Queue]] = {}
         self.disconnects: dict[str, asyncio.Task] = {}
         self.push_tasks: set[asyncio.Task] = set()
+        self.voip_push_tasks: set[asyncio.Task] = set()
         self.pending_pushes: dict[tuple[str, str], asyncio.Task] = {}
         self.writer: asyncio.StreamWriter | None = None
         self.writer_lock = asyncio.Lock()
@@ -220,8 +221,10 @@ class MobileBackend:
                 tokens[field] = token
             previous = self.devices.get(device_id)
             self._require_available()
-            if previous and set(previous["accounts"]) != set(accounts) and any(owner == device_id for owner in self.owners.values()):
-                raise ValueError("Finish the current call before changing accounts")
+            if previous and set(previous["accounts"]) != set(accounts) and (
+                device_id in self.owners.values() or device_id in self.outgoing.values()
+            ):
+                raise web.HTTPConflict(text="请在通话结束后修改关联号码")
             self.devices[device_id] = {
                 "accounts": list(dict.fromkeys(accounts)), "environment": environment,
                 "name": str(value.get("name") or "iPhone")[:80], "last_seen": int(time.time()), **tokens,
@@ -302,6 +305,8 @@ class MobileBackend:
                 command = None
                 try:
                     command = json.loads(message.data)
+                    if self.connections.get(device_id, (None,))[0] is not ws:
+                        break
                     await self.command(device_id, command)
                     if command.get("type") not in {"call_audio", "event_ack"}:
                         await ws.send_json({"type": "command_result", "command": command.get("type"), "request_id": command.get("request_id", ""), "ok": True})
@@ -520,9 +525,12 @@ class MobileBackend:
         task = asyncio.create_task(self._push_after_ack(device_id, dict(device), payload, voip=voip, delivery_id=delivery_id, call_key=call_key))
         self.pending_pushes[key] = task
         self.push_tasks.add(task)
+        if voip:
+            self.voip_push_tasks.add(task)
 
         def finished(completed: asyncio.Task) -> None:
             self.push_tasks.discard(completed)
+            self.voip_push_tasks.discard(completed)
             if self.pending_pushes.get(key) is completed:
                 self.pending_pushes.pop(key, None)
 
@@ -537,6 +545,15 @@ class MobileBackend:
 
     async def _send_push(self, device_id: str, device: dict, payload: dict, *, voip: bool) -> None:
         field = "voip_token" if voip else "apns_token"
+        current = self.devices.get(device_id)
+        if (
+            current is None
+            or payload.get("account") not in current.get("accounts", [])
+            or current.get(field) != device.get(field)
+            or current.get("environment") != device.get("environment")
+            or (voip and self.reloading)
+        ):
+            return
         try:
             await self.provider.send(device[field], device["environment"], payload, voip=voip)
         except APNsError as error:
@@ -559,15 +576,23 @@ class MobileBackend:
         ]}
 
     async def close(self) -> None:
+        self.reloading = True
         self.writer = None
+        # VoIP invitations belong to the bridge that is stopping. SMS already
+        # entered in the delivery store must finish their APNs fallback instead
+        # of being silently cancelled by a settings reload.
+        for task in list(self.voip_push_tasks):
+            task.cancel()
         for ws, _ in list(self.connections.values()):
             await ws.close(code=1001, message=b"server restarting")
         self.connections.clear()
-        tasks = [*self.disconnects.values(), *self.push_tasks]
+        tasks = list(self.disconnects.values())
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self.push_tasks:
+            await asyncio.gather(*list(self.push_tasks), return_exceptions=True)
         self.disconnects.clear()
         self.pending_pushes.clear()
         await self.provider.close()

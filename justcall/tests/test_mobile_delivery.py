@@ -1,10 +1,12 @@
 import asyncio
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
 import justcall.mobile as mobile_module
 from justcall.mobile import MobileBackend
+from justcall.daemon import DeliveryStore, _dispatch
 from test_mobile import ACCOUNT, configuration, device, ringing
 
 
@@ -95,13 +97,82 @@ def test_ringing_snapshot_can_ack_and_ended_call_never_pushes_late(tmp_path, mon
     asyncio.run(exercise())
 
 
-def test_close_cancels_pending_notification_fallbacks(tmp_path, monkeypatch):
+def test_close_drains_saved_sms_but_cancels_voip_fallbacks(tmp_path, monkeypatch):
     async def exercise():
         backend, sent = backend_with_push(tmp_path, monkeypatch)
+        store = DeliveryStore(tmp_path / "events.sqlite3")
+
+        async def sms(_event):
+            pass
+
+        try:
+            await _dispatch(SMS, SimpleNamespace(sms=sms), store, mobile=backend)
+            assert store.contains(SMS["event_id"])
+            await backend.handle_event(ringing())
+            backend.connections.clear()
+            await backend.close()
+            assert not backend.pending_pushes
+            assert not backend.push_tasks
+            assert len(sent) == 2
+            assert all(not voip for _, _, voip in sent)
+        finally:
+            store.close()
+    asyncio.run(exercise())
+
+
+def test_close_waits_for_sms_already_being_sent(tmp_path, monkeypatch):
+    async def exercise():
+        backend, sent = backend_with_push(tmp_path, monkeypatch)
+        started, release = asyncio.Event(), asyncio.Event()
+        provider_closed = False
+
+        async def send(token, environment, payload, *, voip):
+            started.set()
+            await release.wait()
+            assert not provider_closed
+            sent.append((token, payload, voip))
+
+        async def close_provider():
+            nonlocal provider_closed
+            provider_closed = True
+
+        backend.provider.send = send
+        backend.provider.close = close_provider
         await backend.handle_event(SMS)
+        await asyncio.wait_for(started.wait(), 1)
         backend.connections.clear()
-        await backend.close()
-        assert not backend.pending_pushes
-        assert not backend.push_tasks
-        assert sent == []
+        closing = asyncio.create_task(backend.close())
+        await asyncio.sleep(0)
+        assert not closing.done()
+        release.set()
+        await asyncio.wait_for(closing, 1)
+        assert provider_closed
+        assert len(sent) == 2
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("event", [SMS, ringing()])
+@pytest.mark.parametrize("change", ["unregister", "unsubscribe", "token", "environment", "disable"])
+def test_queued_push_rechecks_current_registration(tmp_path, monkeypatch, event, change):
+    async def exercise():
+        backend, sent = backend_with_push(tmp_path, monkeypatch)
+        try:
+            await backend.handle_event(event)
+            field = "voip_token" if event["type"] == "call" else "apns_token"
+            if change == "unregister":
+                backend.devices.pop("one")
+            elif change == "unsubscribe":
+                backend.devices["one"]["accounts"] = []
+            elif change == "token":
+                backend.devices["one"][field] = "34" * 32
+            elif change == "environment":
+                backend.devices["one"]["environment"] = "production"
+            else:
+                backend.devices["one"][field] = ""
+            await asyncio.gather(*backend.push_tasks)
+            assert len(sent) == 1
+            assert sent[0][0] == backend.devices["two"][field]
+        finally:
+            backend.connections.clear()
+            await backend.close()
     asyncio.run(exercise())
