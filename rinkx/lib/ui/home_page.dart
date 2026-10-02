@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -85,9 +87,9 @@ class _HomePageState extends State<HomePage> {
         ),
         ListenableBuilder(
           listenable: s,
-          builder: (context, _) => s.toast == null
+          builder: (context, _) => s.toast == null || supportsIosBackend
               ? const SizedBox.shrink()
-              : _IncomingToast(state: s),
+              : IncomingToast(state: s),
         ),
         ListenableBuilder(
           listenable: s,
@@ -134,13 +136,18 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _IncomingToast extends StatelessWidget {
-  const _IncomingToast({required this.state});
+class IncomingToast extends StatelessWidget {
+  const IncomingToast({super.key, required this.state});
   final AppState state;
 
   @override
   Widget build(BuildContext context) {
     final toast = state.toast!;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted && identical(state.toast, toast)) {
+        unawaited(state.iosBackend.acknowledgeMessage(toast));
+      }
+    });
     return SafeArea(
       child: Align(
         alignment: Alignment.topCenter,

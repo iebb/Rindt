@@ -37,11 +37,12 @@ import UserNotifications
   }
   override func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
     VoiceBridge.shared.notificationReceived(notification.request.content.userInfo)
+    guard VoiceBridge.shared.shouldPresentNotification(notification.request.content.userInfo) else { completionHandler([]); return }
     if #available(iOS 14.0, *) { completionHandler([.banner, .list, .sound]) }
     else { completionHandler([.alert, .sound]) }
   }
   override func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-    VoiceBridge.shared.notificationReceived(response.notification.request.content.userInfo)
+    VoiceBridge.shared.notificationOpened(response.notification.request.content.userInfo)
     completionHandler()
   }
 }

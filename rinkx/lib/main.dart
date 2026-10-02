@@ -7,6 +7,7 @@ import 'package:rinkx/l10n/app_localizations.dart';
 import 'app_state.dart';
 import 'ui/home_page.dart';
 import 'ui/login_page.dart';
+import 'voice/ios_backend.dart';
 
 const overlayStyle = SystemUiOverlayStyle(
   statusBarColor: Color(0xFFFFFFFF),
@@ -77,6 +78,16 @@ class _RindtAppState extends State<RindtApp> {
         ],
         supportedLocales: L10n.supportedLocales,
         locale: _localeCode == null ? null : Locale(_localeCode!),
+        builder: supportsIosBackend ? (context, child) => ListenableBuilder(
+          listenable: state,
+          builder: (context, _) => Stack(children: [
+            child!,
+            if (state.toast != null) DefaultTextStyle(
+              style: CupertinoTheme.of(context).textTheme.textStyle,
+              child: IncomingToast(state: state),
+            ),
+          ]),
+        ) : null,
         theme: const CupertinoThemeData(
           brightness: Brightness.light,
           primaryColor: CupertinoColors.activeBlue,

@@ -118,6 +118,26 @@ class IosBackend extends ChangeNotifier {
     await _channel.invokeMethod<bool>('openNotificationSettings');
   }
 
+  Future<void> acknowledgeMessage(Map<String, dynamic> message) async {
+    final id = '${message['deliveryId'] ?? ''}';
+    if (!supportsIosBackend || id.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('acknowledgeMessage', {
+        'deliveryId': id,
+      });
+    } on PlatformException {
+      /* Push remains the fallback when acknowledgement fails. */
+    }
+  }
+
+  Future<bool> claimMessagePresentation(String messageId) async {
+    if (!supportsIosBackend) return true;
+    return await _channel.invokeMethod<bool>('claimMessagePresentation', {
+          'messageId': messageId,
+        }) ??
+        false;
+  }
+
   Future<List<SavedAccount>> fetchAccounts(String url, String token) =>
       _accountsRequest(url, token, 'GET', '/api/mobile/bootstrap');
 

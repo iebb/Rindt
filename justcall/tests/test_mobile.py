@@ -184,6 +184,7 @@ def test_foreground_push_is_kept_and_voip_is_ringing_only(tmp_path):
         backend.provider.send = send
         await backend.handle_event(ringing())
         await backend.handle_event(ringing())
+        await asyncio.gather(*backend.push_tasks)
         await backend.handle_event({**ringing(), "state": "ended"})
         await backend.handle_event({"type": "sms", "account": ACCOUNT, "account_index": 0, "event_id": "sms-1", "sender": "10086", "text": "test"})
         await asyncio.gather(*backend.push_tasks)

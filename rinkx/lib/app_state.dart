@@ -106,6 +106,9 @@ class AppState extends ChangeNotifier {
   bool _changingBackend = false;
   final List<Map<String, dynamic>> _deferredMessages = [];
   final List<Map<String, dynamic>> _deferredCalls = [];
+  final List<Map<String, dynamic>> _pendingToasts = [];
+  Timer? _toastTimer;
+  bool _preparingToast = false;
 
   bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
   bool get currentNeedsJochenSync =>
@@ -449,14 +452,26 @@ class AppState extends ChangeNotifier {
       'source': message['source'] ?? 'live',
     });
     if (_messageAccountKey(selected) == accountKey) records = saved;
-    if (duplicate || message['source'] == 'history') {
+    if (duplicate ||
+        message['source'] == 'history' ||
+        message['notificationPresented'] == true) {
+      if (duplicate || message['notificationPresented'] == true) {
+        await iosBackend.claimMessagePresentation(id);
+        await iosBackend.acknowledgeMessage(message);
+      }
       notifyListeners();
+      return;
+    }
+    if (supportsIosBackend) {
+      _pendingToasts.add({...message, 'accountKey': accountKey});
+      await _showNextToast();
       return;
     }
     toast = {...message, 'accountKey': accountKey};
     final shownToast = toast;
     notifyListeners();
-    Future<void>.delayed(const Duration(seconds: 4), () {
+    _toastTimer?.cancel();
+    _toastTimer = Timer(const Duration(seconds: 4), () {
       if (identical(toast, shownToast)) {
         toast = null;
         notifyListeners();
@@ -482,8 +497,34 @@ class AppState extends ChangeNotifier {
   }
 
   void dismissToast() {
+    _toastTimer?.cancel();
     toast = null;
     notifyListeners();
+    if (supportsIosBackend) unawaited(_showNextToast());
+  }
+
+  Future<void> _showNextToast() async {
+    if (toast != null || _preparingToast) return;
+    _preparingToast = true;
+    try {
+      while (_pendingToasts.isNotEmpty) {
+        final message = _pendingToasts.removeAt(0);
+        if (!await iosBackend.claimMessagePresentation(
+          '${message['messageId']}',
+        )) {
+          await iosBackend.acknowledgeMessage(message);
+          continue;
+        }
+        toast = message;
+        notifyListeners();
+        _toastTimer = Timer(const Duration(seconds: 4), () {
+          if (identical(toast, message)) dismissToast();
+        });
+        break;
+      }
+    } finally {
+      _preparingToast = false;
+    }
   }
 
   void flash(String? msg) {
@@ -1205,6 +1246,8 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _toastTimer?.cancel();
+    _pendingToasts.clear();
     _messageSubscription.cancel();
     _voiceSubscription.cancel();
     _callRecordSubscription.cancel();

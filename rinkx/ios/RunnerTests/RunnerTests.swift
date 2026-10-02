@@ -145,6 +145,82 @@ final class RunnerTests: XCTestCase {
     XCTAssertNil(bridge.current)
   }
 
+  func testRepeatedIncomingEventKeepsCallIdentityAndAnsweredState() {
+    let bridge = VoiceBridge()
+    let event: [String: Any] = ["type": "call", "account": "+85212345678", "call_id": "incoming-1", "call_uuid": UUID().uuidString, "state": "ringing"]
+    bridge.event(event)
+    let first = bridge.current
+    XCTAssertNotNil(first)
+    first?.state = "connecting"
+    bridge.event(event)
+    XCTAssertTrue(bridge.current === first)
+    XCTAssertEqual(bridge.current?.state, "connecting")
+  }
+
+  func testLateIncomingEventDoesNotRecreateEndedCall() {
+    let bridge = VoiceBridge()
+    var event: [String: Any] = ["type": "call", "account": "+85212345678", "call_id": "incoming-2", "call_uuid": UUID().uuidString, "state": "ringing"]
+    bridge.event(event)
+    XCTAssertNotNil(bridge.current)
+    event["state"] = "ended"
+    bridge.event(event)
+    XCTAssertNil(bridge.current)
+    event["state"] = "ringing"
+    bridge.event(event)
+    XCTAssertNil(bridge.current)
+  }
+
+  func testEndEventBeforeRingingStillPreventsLateIncomingCall() {
+    let bridge = VoiceBridge()
+    var event: [String: Any] = ["type": "call", "account": "+85212345678", "call_id": "incoming-3", "call_uuid": UUID().uuidString, "state": "ended"]
+    bridge.event(event)
+    event["state"] = "ringing"
+    bridge.event(event)
+    XCTAssertNil(bridge.current)
+  }
+
+  func testRepeatedAPNsMessageIsPresentedOnce() {
+    let bridge = VoiceBridge()
+    let message: [String: Any] = ["type": "sms", "event_id": "notification-1"]
+    XCTAssertTrue(bridge.shouldPresentNotification(message))
+    XCTAssertFalse(bridge.shouldPresentNotification(message))
+  }
+
+  func testReceivedWebSocketMessageWithoutFlutterPresentationKeepsAPNsFallback() {
+    let bridge = VoiceBridge()
+    let message: [String: Any] = ["type": "sms", "event_id": "unpresented-message", "account": "+85212345678", "sender": "+85287654321", "text": "Hello", "delivery_id": "delivery-1"]
+    bridge.event(message)
+    bridge.event(message)
+    XCTAssertTrue(bridge.shouldPresentNotification(message), "Receiving even duplicate WS messages must not count as displaying them")
+    XCTAssertFalse(bridge.shouldPresentNotification(message))
+  }
+
+  func testFlutterPresentationClaimSuppressesLaterAPNsOnlyWhileActive() {
+    let bridge = VoiceBridge()
+    let message: [String: Any] = ["type": "sms", "event_id": "claimed-message", "sender": "+85287654321", "text": "Hello"]
+    bridge.event(message)
+    var claimed: Bool?
+    bridge.handle(FlutterMethodCall(methodName: "claimMessagePresentation", arguments: ["messageId": "claimed-message"])) { claimed = $0 as? Bool }
+    let active = UIApplication.shared.applicationState == .active
+    XCTAssertEqual(claimed, active)
+    XCTAssertEqual(bridge.shouldPresentNotification(message), !active)
+  }
+
+  func testAPNsPresentationPreventsFlutterFromClaimingSameMessage() {
+    let bridge = VoiceBridge()
+    XCTAssertTrue(bridge.shouldPresentNotification(["type": "sms", "event_id": "apns-first-message"]))
+    var claimed: Bool?
+    bridge.handle(FlutterMethodCall(methodName: "claimMessagePresentation", arguments: ["messageId": "apns-first-message"])) { claimed = $0 as? Bool }
+    XCTAssertEqual(claimed, false)
+  }
+
+  func testOpeningNotificationDoesNotPresentItAgain() {
+    let bridge = VoiceBridge()
+    let message: [String: Any] = ["type": "sms", "event_id": "notification-2"]
+    bridge.notificationOpened(message)
+    XCTAssertFalse(bridge.shouldPresentNotification(message))
+  }
+
   func testBackendSnapshotDoesNotEndDirectCall() {
     let bridge = VoiceBridge()
     let call = VoiceCall(account: "temporary-account", number: "+85287654321", incoming: false)

@@ -31,6 +31,7 @@ from .config import Config
 
 log = logging.getLogger(__name__)
 TERMINAL_STATES = {"ended", "dial_rejected", "prepare_dial", "prepare_answer", "media_connect", "media_closed"}
+PUSH_ACK_TIMEOUT = 1.0
 
 
 def _account_number(account: dict[str, Any]) -> str:
@@ -89,6 +90,7 @@ class MobileBackend:
         self.connections: dict[str, tuple[web.WebSocketResponse, asyncio.Queue]] = {}
         self.disconnects: dict[str, asyncio.Task] = {}
         self.push_tasks: set[asyncio.Task] = set()
+        self.pending_pushes: dict[tuple[str, str], asyncio.Task] = {}
         self.writer: asyncio.StreamWriter | None = None
         self.writer_lock = asyncio.Lock()
 
@@ -301,7 +303,7 @@ class MobileBackend:
                 try:
                     command = json.loads(message.data)
                     await self.command(device_id, command)
-                    if command.get("type") != "call_audio":
+                    if command.get("type") not in {"call_audio", "event_ack"}:
                         await ws.send_json({"type": "command_result", "command": command.get("type"), "request_id": command.get("request_id", ""), "ok": True})
                 except (ValueError, TypeError, AttributeError, RuntimeError) as error:
                     await ws.send_json({"type": "error", "request_id": command.get("request_id", "") if isinstance(command, dict) else "", "error": str(error)})
@@ -336,6 +338,16 @@ class MobileBackend:
                     await self._write({"type": "hangup_call", "account_index": index, "request_id": request_id})
 
     async def command(self, device_id: str, value: dict) -> None:
+        if value.get("type") == "event_ack":
+            if device_id not in self.devices:
+                raise ValueError("Device is no longer registered")
+            delivery_id = value.get("delivery_id")
+            if not isinstance(delivery_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", delivery_id):
+                raise ValueError("Invalid delivery acknowledgement")
+            pending = self.pending_pushes.pop((device_id, delivery_id), None)
+            if pending is not None:
+                pending.cancel()
+            return
         if self.reloading:
             raise RuntimeError("账户正在更新，请稍后重试")
         if not self.config.notifications.call_ios:
@@ -419,6 +431,8 @@ class MobileBackend:
             await self.writer.drain()
 
     def _for_device(self, event: dict, device_id: str) -> dict:
+        if event.get("delivery_id"):
+            event = {**event, "delivery_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"jochen:delivery:{device_id}:{event['delivery_id']}"))}
         key = (int(event.get("account_index", -1)), str(event.get("call_id") or ""))
         owner = self.owners.get(key)
         if owner and owner != device_id and event.get("type") == "call" and event.get("state") in {"answering", "connected"}:
@@ -444,6 +458,8 @@ class MobileBackend:
         kind = event.get("type")
         if self.reloading and kind in {"call", "call_audio"}:
             return True
+        if kind == "sms":
+            event["delivery_id"] = str(uuid.uuid4())
         account = str(event.get("account") or "")
         index = int(event.get("account_index", -1))
         key = (index, str(event.get("call_id") or ""))
@@ -456,6 +472,7 @@ class MobileBackend:
         if kind == "call":
             event["call_uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"jochen:{account}:{key[1]}"))
             previous = self.calls.get(key)
+            event["delivery_id"] = (previous or {}).get("delivery_id") or str(uuid.uuid4())
             if previous and not event.get("peer"):
                 event["peer"] = previous.get("peer", "")
             fresh_call = previous is None and event.get("state") == "ringing" and event.get("direction") != "outgoing"
@@ -481,13 +498,14 @@ class MobileBackend:
             if kind in {"call", "call_audio"} and not mobile_call:
                 continue
             self._enqueue(device_id, event)
+            delivery_id = self._for_device(event, device_id).get("delivery_id", "")
             if kind == "sms" and device.get("apns_token"):
                 payload = {"aps": {"alert": {"title": str(event.get("sender") or "新短信"), "body": str(event.get("text") or "")[:350]}, "sound": "default"}, "type": "sms", "event_id": str(event.get("event_id") or ""), "account": account, "sender": str(event.get("sender") or ""), "text": str(event.get("text") or "")[:350]}
-                self._push(device_id, device, payload, voip=False)
+                self._push(device_id, device, payload, voip=False, delivery_id=delivery_id)
             elif fresh_call and mobile_call and device.get("voip_token"):
                 payload = {key: event[key] for key in ("call_uuid", "call_id", "account", "account_index", "peer") if key in event}
                 payload.update(aps={}, type="call", state="ringing")
-                self._push(device_id, device, payload, voip=True)
+                self._push(device_id, device, payload, voip=True, delivery_id=delivery_id, call_key=key)
         if kind == "call" and event.get("state") in TERMINAL_STATES:
             self.calls.pop(key, None)
             self.owners.pop(key, None)
@@ -495,12 +513,27 @@ class MobileBackend:
             self.outgoing.pop((index, str(event.get("request_id") or "")), None)
         return mobile_call or (self.config.notifications.call_ios and kind in {"call", "call_audio"})
 
-    def _push(self, device_id: str, device: dict, payload: dict, *, voip: bool) -> None:
+    def _push(self, device_id: str, device: dict, payload: dict, *, voip: bool, delivery_id: str, call_key: tuple[int, str] | None = None) -> None:
         if not self.config.apns.enabled:
             return
-        task = asyncio.create_task(self._send_push(device_id, dict(device), payload, voip=voip))
+        key = (device_id, delivery_id)
+        task = asyncio.create_task(self._push_after_ack(device_id, dict(device), payload, voip=voip, delivery_id=delivery_id, call_key=call_key))
+        self.pending_pushes[key] = task
         self.push_tasks.add(task)
-        task.add_done_callback(self.push_tasks.discard)
+
+        def finished(completed: asyncio.Task) -> None:
+            self.push_tasks.discard(completed)
+            if self.pending_pushes.get(key) is completed:
+                self.pending_pushes.pop(key, None)
+
+        task.add_done_callback(finished)
+
+    async def _push_after_ack(self, device_id: str, device: dict, payload: dict, *, voip: bool, delivery_id: str, call_key: tuple[int, str] | None) -> None:
+        await asyncio.sleep(PUSH_ACK_TIMEOUT)
+        self.pending_pushes.pop((device_id, delivery_id), None)
+        if voip and (self.calls.get(call_key, {}).get("state") != "ringing" or call_key in self.owners):
+            return
+        await self._send_push(device_id, device, payload, voip=voip)
 
     async def _send_push(self, device_id: str, device: dict, payload: dict, *, voip: bool) -> None:
         field = "voip_token" if voip else "apns_token"
@@ -536,4 +569,5 @@ class MobileBackend:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.disconnects.clear()
+        self.pending_pushes.clear()
         await self.provider.close()

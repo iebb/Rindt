@@ -331,5 +331,39 @@ void main() {
       state.dispose();
     },
   );
-
+  test(
+    'iOS message bursts claim banners only as each becomes visible',
+    () async {
+      final state = AppState();
+      await state.ready;
+      state.accounts = [serverAccount];
+      state.current = serverAccount;
+      for (final id in ['first', 'second']) {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('smsMessage', {
+              'messageId': id,
+              'text': id,
+              'accountKey': serverAccount.e164,
+              'deliveryId': 'delivery-$id',
+            }),
+          ),
+          (_) {},
+        );
+      }
+      await Future<void>.delayed(Duration.zero);
+      List<String> claims() => nativeCalls
+          .where((c) => c.method == 'claimMessagePresentation')
+          .map((c) => c.arguments['messageId'] as String)
+          .toList();
+      expect(state.toast?['messageId'], 'first');
+      expect(claims(), ['first']);
+      state.dismissToast();
+      await Future<void>.delayed(Duration.zero);
+      expect(state.toast?['messageId'], 'second');
+      expect(claims(), ['first', 'second']);
+      state.dispose();
+    },
+  );
 }

@@ -29,6 +29,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var didActivate = false
   private var seenMessages = Set<String>()
   private var seenMessageOrder: [String] = []
+  private var presentedMessages = Set<String>()
+  private var presentedMessageOrder: [String] = []
+  private var endedCalls: [(uuid: UUID, account: String, id: String, time: Date)] = []
   private var notificationAuthorization = "notDetermined"
   private var callkitUnavailable = false
   private var observers: [NSObjectProtocol] = []
@@ -130,6 +133,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     case "openNotificationSettings":
       guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { result(false); return }
       UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
+    case "acknowledgeMessage":
+      if UIApplication.shared.applicationState == .active { acknowledgeDelivery(args["deliveryId"] as? String ?? "") }
+      result(nil)
+    case "claimMessagePresentation":
+      let id = args["messageId"] as? String ?? ""
+      result(UIApplication.shared.applicationState == .active && !id.isEmpty && claimMessagePresentation(id))
     case "deviceInfo": result(["model": UIDevice.current.model, "deviceName": UIDevice.current.model, "version": UIDevice.current.systemVersion, "msisdn": "", "imsi": ""])
     case "login": login(args, result: result)
     case "syncSmsAccounts":
@@ -295,14 +304,23 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     case "sms":
       guard let text = event["text"] as? String, let sender = event["sender"] as? String, !text.isEmpty else { return }
       let id = event["event_id"] as? String ?? UUID().uuidString
-      guard seenMessages.insert(id).inserted else { return }
+      guard seenMessages.insert(id).inserted else {
+        if UIApplication.shared.applicationState == .active, presentedMessages.contains(id) {
+          acknowledgeDelivery(event["delivery_id"] as? String ?? "")
+        }
+        return
+      }
       seenMessageOrder.append(id)
       if seenMessageOrder.count > 1000 { seenMessages.remove(seenMessageOrder.removeFirst()) }
+      let source = event["source"] as? String ?? "live"
+      // Receipt/storage is not presentation: Flutter claims this only when it
+      // can actually show the toast. Until then, APNs remains the fallback.
+      let notificationPresented = presentedMessages.contains(id)
       let now = Int64(Date().timeIntervalSince1970 * 1000)
       let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
       let received = (event["received_at"] as? String).flatMap(formatter.date(from:))
       let time = received.map { Int64($0.timeIntervalSince1970 * 1000) } ?? now
-      emit("smsMessage", ["accountKey": accountKeys[account] ?? account, "messageId": id, "userId": sender, "text": text, "time": time, "sentTime": time, "read": false, "source": event["source"] ?? "live"])
+      emit("smsMessage", ["accountKey": accountKeys[account] ?? account, "messageId": id, "userId": sender, "text": text, "time": time, "sentTime": time, "read": false, "source": source, "notificationPresented": notificationPresented, "deliveryId": event["delivery_id"] as? String ?? ""])
     case "call_audio":
       guard let call = current, call.account == account, call.id == event["call_id"] as? String,
             let encoded = event["audio"] as? String, let data = Data(base64Encoded: encoded) else { return }
@@ -317,6 +335,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     let id = event["call_id"] as? String ?? ""
     let state = event["state"] as? String ?? ""
     let incoming = event["direction"] as? String != "outgoing"
+    let uuid = (event["call_uuid"] as? String).flatMap(UUID.init(uuidString:))
+    if state == "ringing", incoming, hasEndedCall(uuid: uuid, account: account, id: id) { return }
+    if current == nil, ["ended", "dial_rejected", "prepare_dial", "prepare_answer", "media_connect", "media_closed"].contains(state) {
+      let ended = VoiceCall(account: account, number: "", incoming: incoming, uuid: uuid)
+      ended.id = id; rememberEndedCall(ended); return
+    }
     if let active = current, state == "ringing", incoming,
        active.account != account || (!active.id.isEmpty && !id.isEmpty && active.id != id) {
       let rejection: [String: Any] = ["type": "hangup_call", "account": account, "call_id": id]
@@ -325,12 +349,16 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       return
     }
     if current == nil && state == "ringing" && incoming {
-      let call = VoiceCall(account: account, number: Self.peerNumber(event["peer"] as? String ?? ""), incoming: true, uuid: (event["call_uuid"] as? String).flatMap(UUID.init(uuidString:)))
+      let call = VoiceCall(account: account, number: Self.peerNumber(event["peer"] as? String ?? ""), incoming: true, uuid: uuid)
+      if let delivery = event["delivery_id"] as? String { call.deliveryIDs.insert(delivery) }
       call.id = id; current = call; reportIncoming(call, completion: {})
     }
     guard let call = current, call.account == account else { return }
     if !call.id.isEmpty, !id.isEmpty, call.id != id { return }
+    if let delivery = event["delivery_id"] as? String { call.deliveryIDs.insert(delivery) }
+    if call.systemReported { acknowledgeCallDelivery(call) }
     if !id.isEmpty { call.id = id }
+    if incoming, state == "ringing", ["connecting", "connected"].contains(call.state) { return }
     if let number = event["peer"] as? String, !number.isEmpty { call.number = Self.peerNumber(number) }
     switch state {
     case "ringing": call.state = call.incoming ? "incoming" : "ringing"
@@ -375,11 +403,21 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   private func endCall(reason: String? = nil, report: Bool = true) {
     guard let call = current else { return }
+    rememberEndedCall(call)
     call.state = "ended"; emitCall(reason ?? "")
     if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded) }
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
     audio.stop(deactivate: !call.systemReported); audio.setMuted(false); current = nil
+  }
+  private func rememberEndedCall(_ call: VoiceCall) {
+    endedCalls.removeAll { Date().timeIntervalSince($0.time) > 120 || $0.uuid == call.uuid }
+    endedCalls.append((call.uuid, call.account, call.id, Date()))
+    if endedCalls.count > 100 { endedCalls.removeFirst() }
+  }
+  private func hasEndedCall(uuid: UUID?, account: String, id: String) -> Bool {
+    endedCalls.removeAll { Date().timeIntervalSince($0.time) > 120 }
+    return endedCalls.contains { $0.uuid == uuid || (!id.isEmpty && id != "0" && $0.account == account && $0.id == id) }
   }
   private static func peerNumber(_ value: String) -> String {
     var number = value
@@ -413,21 +451,31 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     }
   }
   func reportIncoming(_ call: VoiceCall, completion: @escaping () -> Void) {
-    guard let provider else { emitCall(); completion(); return }
+    guard let provider else {
+      emitCall()
+      if dartReady, UIApplication.shared.applicationState == .active { acknowledgeCallDelivery(call) }
+      completion(); return
+    }
     let update = CXCallUpdate(); update.remoteHandle = CXHandle(type: .phoneNumber, value: call.number.isEmpty ? "Rindt" : call.number)
     update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false; update.hasVideo = false
     provider.reportNewIncomingCall(with: call.uuid, update: update) { [weak self] error in DispatchQueue.main.async {
       guard let self else { completion(); return }
       if error == nil {
         call.systemReported = true
+        self.acknowledgeCallDelivery(call)
         // A remote hangup or local decline can arrive before CallKit finishes
         // reporting. Close that late system call instead of leaving it ringing.
         if self.current?.uuid != call.uuid || call.state == "ended" {
           provider.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded)
         }
       }
-      if error != nil { self.emitBackendStatus(["callkitErrorCode": "callkit_unavailable"]) }
-      self.emitCall(); completion()
+      // Reporting the same UUID again is intentional for a duplicate PushKit
+      // delivery. CallKit rejects the duplicate without creating another call.
+      if let error, (error as NSError).domain != CXErrorDomainIncomingCall || (error as NSError).code != CXErrorCodeIncomingCallError.callUUIDAlreadyExists.rawValue {
+        self.emitBackendStatus(["callkitErrorCode": "callkit_unavailable"])
+      }
+      if call.systemReported { self.acknowledgeCallDelivery(call) }
+      if self.current?.uuid == call.uuid { self.emitCall() }; completion()
     } }
   }
   func providerDidReset(_ provider: CXProvider) {
@@ -484,14 +532,21 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     let value = payload.dictionaryPayload
     let id = value["call_id"] as? String ?? ""
     let uuid = (value["call_uuid"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+    let account = value["account"] as? String ?? ""
     // Report synchronously before any network work; PushKit requires every
     // delivered VoIP invitation to be reported to CallKit, including cold starts.
-    if let call = current, call.uuid == uuid {
+    if let call = current, call.uuid == uuid || (!id.isEmpty && call.id == id && call.account == account) {
       reportIncoming(call) { completion() }; backend.connect(); return
     }
-    let call = VoiceCall(account: value["account"] as? String ?? "", number: Self.peerNumber(value["peer"] as? String ?? ""), incoming: true, uuid: uuid)
+    let call = VoiceCall(account: account, number: Self.peerNumber(value["peer"] as? String ?? ""), incoming: true, uuid: uuid)
     call.id = id
-    if current != nil {
+    if hasEndedCall(uuid: uuid, account: account, id: id) {
+      // A delayed VoIP push must still be reported, but it must not become a
+      // new app call or produce another history entry after the call ended.
+      call.state = "ended"
+      reportIncoming(call) { [weak self] in self?.provider?.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded); completion() }
+    } else if current != nil {
+      rememberEndedCall(call)
       reportIncoming(call) { [weak self] in self?.provider?.reportCall(with: uuid, endedAt: Date(), reason: .unanswered); completion() }
     } else {
       current = call; reportIncoming(call) { completion() }; callTimeout(uuid, seconds: 60)
@@ -504,6 +559,30 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   func apnsFailed(_ error: Error) { emitBackendStatus(["pushErrorCode": "push_registration_failed"]) }
   func notificationReceived(_ value: [AnyHashable: Any]) { backend.connect(); backend.refreshMessages() }
+  private func claimMessagePresentation(_ id: String) -> Bool {
+    guard !id.isEmpty else { return true }
+    guard presentedMessages.insert(id).inserted else { return false }
+    presentedMessageOrder.append(id)
+    if presentedMessageOrder.count > 1000 { presentedMessages.remove(presentedMessageOrder.removeFirst()) }
+    return true
+  }
+  func shouldPresentNotification(_ value: [AnyHashable: Any]) -> Bool {
+    guard value["type"] as? String == "sms" else { return true }
+    return claimMessagePresentation(value["event_id"] as? String ?? "")
+  }
+  func notificationOpened(_ value: [AnyHashable: Any]) {
+    if value["type"] as? String == "sms" { _ = claimMessagePresentation(value["event_id"] as? String ?? "") }
+    notificationReceived(value)
+  }
+  private func acknowledgeDelivery(_ deliveryID: String) {
+    guard !deliveryID.isEmpty, backend.connected else { return }
+    backend.send(["type": "event_ack", "delivery_id": deliveryID])
+  }
+  private func acknowledgeCallDelivery(_ call: VoiceCall) {
+    guard backend.connected else { return }
+    for deliveryID in call.deliveryIDs { acknowledgeDelivery(deliveryID) }
+    call.deliveryIDs.removeAll()
+  }
 }
 
 final class VoiceCall {
@@ -516,6 +595,7 @@ final class VoiceCall {
   var number: String
   var state: String
   var systemReported = false
+  var deliveryIDs = Set<String>()
   var dialSent = false
   var muted = false
   var speaker = false
