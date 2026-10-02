@@ -12,7 +12,6 @@ import pathlib
 import re
 import secrets
 import sqlite3
-import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
@@ -38,6 +37,14 @@ from .config import (
     validate_runtime,
 )
 from .notifications import send_bark
+from .accounts import (
+    MAX_ACCOUNT_IMPORT_BYTES,
+    account_key as _account_key,
+    load_account_document,
+    load_account_document_from_value,
+    merge_account_document,
+    save_account_document,
+)
 from .web_help import SETUP_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
 
@@ -45,7 +52,6 @@ from .web_sessions import AdminSessions, SESSION_SECONDS
 log = logging.getLogger(__name__)
 
 COOKIE_NAME = "justcall_admin"
-MAX_ACCOUNT_IMPORT_BYTES = 512 * 1024
 
 
 @dataclasses.dataclass
@@ -69,30 +75,6 @@ def _set_security_headers(response: web.StreamResponse) -> None:
     response.headers["X-Frame-Options"] = "DENY"
 
 
-def load_account_document(path: pathlib.Path) -> tuple[dict, list[dict]]:
-    try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("无法读取账户文件") from error
-    return load_account_document_from_value(parsed)
-
-
-def load_account_document_from_value(parsed: object) -> tuple[dict, list[dict]]:
-    if isinstance(parsed, list):
-        document = {"app": "rindt", "accounts": parsed}
-    elif isinstance(parsed, dict) and isinstance(parsed.get("accounts"), list):
-        document = parsed
-    else:
-        raise ValueError("账户文件必须包含 accounts 数组")
-    accounts = document["accounts"]
-    if not accounts or any(not isinstance(account, dict) for account in accounts):
-        raise ValueError("账户文件中没有有效账户")
-    for account in accounts:
-        if not str(account.get("mobile", "")).strip():
-            raise ValueError("每个账户都必须包含 mobile")
-    return document, accounts
-
-
 def _parse_account_import(raw: str) -> tuple[dict, list[dict]]:
     try:
         return load_account_document_from_value(json.loads(raw))
@@ -100,39 +82,11 @@ def _parse_account_import(raw: str) -> tuple[dict, list[dict]]:
         raise ValueError("账户 JSON 格式无效") from error
 
 
-def _account_key(account: dict) -> str:
-    e164 = str(account.get("e164") or account.get("user_id") or "").strip()
-    if e164:
-        return e164
-    country = str(account.get("country_code", "")).strip().lstrip("+")
-    mobile = str(account.get("mobile", "")).strip()
-    return f"+{country}{mobile}"
-
-
 def _safe_accounts(path: pathlib.Path) -> list[dict]:
     try:
         return load_account_document(path)[1]
     except ValueError:
         return []
-
-
-def save_account_document(path: pathlib.Path, document: dict) -> None:
-    content = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary_name = ""
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent, delete=False
-        ) as temporary:
-            temporary_name = temporary.name
-            os.chmod(temporary_name, 0o600)
-            temporary.write(content)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.replace(temporary_name, path)
-    finally:
-        if temporary_name:
-            pathlib.Path(temporary_name).unlink(missing_ok=True)
 
 
 class WebAdmin:
@@ -295,10 +249,7 @@ class WebAdmin:
                     document, existing = load_account_document(self.config.accounts)
                 except ValueError:
                     document, existing = {"app": "rindt", "accounts": []}, []
-                merged = {_account_key(account): account for account in existing}
-                for account in incoming:
-                    merged[_account_key(account)] = account
-                document["accounts"] = list(merged.values())
+                document = merge_account_document(document, incoming)
             else:
                 raise ValueError("导入模式无效")
             load_account_document_from_value(document)
@@ -515,14 +466,14 @@ class WebAdmin:
           </section>
           <section class="card guide"><h2>在手机上连接</h2>
             <ol>
-              <li>在<a href="/accounts">账户</a>页导入 Rindt 导出的账户，确保手机与服务器使用相同号码。</li>
               <li>启用上方设备接入并保存，再显示并复制设备接入令牌。</li>
               <li>为 Jochen 配置 HTTPS 域名，反向代理到本服务，并允许 <code>/api/mobile/ws</code> 的 WebSocket 升级。手机填写根地址，例如 <code>https://jochen.example.com</code>。</li>
-              <li>在 iOS Rindt 的设置中打开「Jochen 服务器」，填写服务器地址和设备接入令牌，确认关联号码，然后点「保存并连接」。手机会自动关联所有已登录号码；可以先添加服务器再登录，但服务器必须导入对应账户。</li>
+              <li>服务器已有账户：在 iOS Rindt 选择「使用 Jochen 登录」，填写服务器地址和设备接入令牌。</li>
+              <li>手机已验证码登录：打开「Jochen 服务器」，填写地址和令牌，上传账户。也可继续在<a href="/accounts">账户</a>页手动导入导出文件。</li>
               <li>如需通过 Rindt 接听，在<a href="/">设置</a>中将通话方式选择为「iOS Rindt 通话」。Telegram 通话与 iOS Rindt 通话只能选择一个，短信通知和 Bark 来电提醒可独立使用。</li>
-              <li>在手机开启通知权限。如需系统来电界面与后台来电唤醒，开启「系统通话界面（CallKit）」。刷新本页确认通知和来电令牌状态。</li>
+              <li>连接时允许系统通知权限。如需后台接听，启用「系统通话界面（CallKit）」。曾拒绝通知权限时，在 iPhone 系统设置中重新开启。</li>
             </ol>
-            <p>不添加服务器时，Rindt 保持手机直连。移除服务器后恢复直连。直连依赖应用运行；后台接听需要服务器、有效推送配置和 CallKit。</p>
+            <p>退出 Jochen 只移除手机上的服务器登录，服务器账户保留。手机号登录仍可独立使用；后台接听需要服务器、有效推送配置和 CallKit。</p>
             <p>CallKit 在部分地区不可用；关闭时使用应用内通话界面和普通通知，不能依靠 VoIP 推送唤醒接听。TestFlight 使用生产推送环境，开发签名使用开发环境，客户端会自动上报。</p>
             <p>本地模拟器可测试登录、设置、页面和前台连接；实际后台来电、推送送达、麦克风通话与锁屏接听需签名后在 iPhone 验证。</p>
           </section>

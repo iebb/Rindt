@@ -12,6 +12,7 @@ import secrets
 import struct
 import time
 import wave
+from collections.abc import Callable
 from typing import Any
 
 from telethon import TelegramClient
@@ -71,6 +72,7 @@ class TelegramSink:
     def __init__(self, config: Config, deliveries: Any) -> None:
         self.config = config
         self.deliveries = deliveries
+        self.can_start_calls: Callable[[], bool] = lambda: True
         self.bot = TelegramBot(config.bot_token, config.allowed_user_ids)
         self.client = TelegramClient(
             str(config.session),
@@ -99,6 +101,10 @@ class TelegramSink:
         self._playback_task: asyncio.Task[None] | None = None
         self._pstn_connected = False
         self._reset_audio_diagnostics()
+
+    @property
+    def call_in_progress(self) -> bool:
+        return self._active_call_id is not None or any(not task.done() for task in self._call_tasks)
 
     async def start(self) -> None:
         await self.client.connect()
@@ -176,6 +182,8 @@ class TelegramSink:
             self._pstn_connected = True
             return
         if state != "ringing":
+            return
+        if not self.can_start_calls():
             return
         key = (account_index, peer)
         now = time.monotonic()
@@ -300,6 +308,8 @@ class TelegramSink:
         if data.startswith("messages:"):
             return self._messages_response(data.split(":", 1)[1], 10)
         if data.startswith("dial:"):
+            if not self.can_start_calls():
+                return self._response("Jochen is updating accounts. Try again shortly.")
             parts = data.split(":")
             if len(parts) != 3:
                 return self._response("This dial request is invalid.")
@@ -427,7 +437,7 @@ class TelegramSink:
 
     async def _dial_outgoing(self, user_id: int, account_index: int, number: str) -> None:
         async with self._call_lock:
-            if not self.config.notifications.call_telegram_user:
+            if not self.config.notifications.call_telegram_user or not self.can_start_calls():
                 return
             target = self.config.target_user_id
             request_id = secrets.token_urlsafe(12)

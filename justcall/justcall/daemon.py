@@ -25,7 +25,7 @@ async def serve(config_path: pathlib.Path) -> None:
     while True:
         config = load_config(config_path)
         reload_requested = asyncio.Event()
-        mobile = MobileBackend(config) if getattr(getattr(config, "mobile", None), "enabled", False) else None
+        mobile = MobileBackend(config, on_accounts_saved=reload_requested.set) if getattr(getattr(config, "mobile", None), "enabled", False) else None
         admin = WebAdmin(config, reload_requested.set, mobile) if config.web.enabled else None
         bridge: asyncio.Task[None] | None = None
         reloader: asyncio.Task[bool] | None = None
@@ -172,6 +172,9 @@ async def run(config: Config, mobile: MobileBackend | None = None) -> None:
     validate_runtime(config)
     deliveries = DeliveryStore(config.session.parent / "events.sqlite3")
     sink = TelegramSink(config, deliveries) if telegram_enabled(config) else _NoTelegramSink()
+    if mobile is not None and isinstance(sink, TelegramSink):
+        mobile.other_calls_active = lambda: sink.call_in_progress
+        sink.can_start_calls = lambda: not mobile.reloading
     notifications = NotificationManager(config.bark, config.notifications)
     process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[None] | None = None
@@ -260,6 +263,8 @@ async def _dispatch(
     mobile: MobileBackend | None = None,
 ) -> None:
     event_type = event.get("type")
+    if mobile is not None and mobile.reloading and event_type in {"call", "call_audio"}:
+        return
     if event_type == "sms":
         event_id = str(event.get("event_id") or "")
         if event_id and deliveries.contains(event_id):

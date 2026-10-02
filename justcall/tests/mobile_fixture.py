@@ -65,7 +65,13 @@ def main():
     args = parser.parse_args()
     temporary = tempfile.TemporaryDirectory(prefix="rindt-jochen-fixture-")
     directory = pathlib.Path(temporary.name)
-    (directory / "accounts.json").write_text(json.dumps({"accounts": [{"e164": args.account, "mobile": args.account.lstrip("+"), "country_code": ""}]}))
+    country = "86" if args.account.startswith("+86") else "1"
+    (directory / "accounts.json").write_text(json.dumps({"accounts": [{
+        "e164": args.account, "user_id": args.account,
+        "mobile": args.account.removeprefix("+" + country), "country_code": country,
+        "accountid": "fixture-account", "http_token": "fixture-http-token",
+        "sip_password_enc": "fixture-sip-credential", "device_id": "fixture-original-device",
+    }]}))
     (directory / "config.toml").write_text(f'''[jochen]
 accounts="accounts.json"
 [web]
@@ -80,7 +86,14 @@ call_telegram_user=false
 call_ios=true
 ''')
     config = load_config(directory / "config.toml")
-    backend = MobileBackend(config)
+    def accounts_saved():
+        # The synthetic monitor has no upstream session to restart. Re-read the
+        # saved accounts so the real import/register routes can be exercised.
+        updated = MobileBackend(config)
+        backend.accounts = {number: {**account, "state": "online"} for number, account in updated.accounts.items()}
+        backend.reloading = False
+
+    backend = MobileBackend(config, on_accounts_saved=accounts_saved)
     monitor = FixtureMonitor(backend)
     backend.attach_monitor(monitor)
     store = DeliveryStore(config.session.parent / "events.sqlite3")

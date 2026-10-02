@@ -13,11 +13,20 @@ import sqlite3
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from aiohttp import WSMsgType, web
 
 from .apns import APNsError, APNsProvider
+from .accounts import (
+    MAX_ACCOUNT_IMPORT_BYTES,
+    load_account_document,
+    load_account_document_from_value,
+    merge_account_document,
+    save_account_document,
+    validate_mobile_import,
+)
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -48,8 +57,11 @@ def _atomic_json(path: pathlib.Path, value: object) -> None:
 
 
 class MobileBackend:
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, on_accounts_saved: Callable[[], None] | None = None) -> None:
         self.config = config
+        self.on_accounts_saved = on_accounts_saved
+        self.reloading = False
+        self.other_calls_active: Callable[[], bool] = lambda: False
         self.provider = APNsProvider(config.apns)
         self.devices: dict[str, dict[str, Any]] = {}
         try:
@@ -84,6 +96,8 @@ class MobileBackend:
         if self.config.mobile.enabled:
             app.middlewares.append(self._api_errors)
             app.add_routes([
+                web.get("/api/mobile/bootstrap", self.bootstrap),
+                web.post("/api/mobile/accounts/import", self.import_accounts),
                 web.post("/api/mobile/register", self.register),
                 web.delete("/api/mobile/register", self.unregister),
                 web.get("/api/mobile/accounts", self.account_list),
@@ -97,7 +111,10 @@ class MobileBackend:
             return await handler(request)
         except web.HTTPException as error:
             if request.path.startswith("/api/mobile/"):
-                return web.json_response({"error": error.text}, status=error.status)
+                code = {401: "invalid_token", 409: "call_in_progress", 503: "reloading"}.get(error.status, "invalid_request")
+                if error.status == 400 and request.path == "/api/mobile/accounts/import":
+                    code = "invalid_accounts"
+                return web.json_response({"error": error.text, "code": code}, status=error.status, headers={"Cache-Control": "no-store"})
             raise
 
     async def start(self) -> None:
@@ -123,8 +140,65 @@ class MobileBackend:
     def _visible_accounts(self, device: dict[str, Any]) -> list[dict[str, Any]]:
         return [dict(value) for key, value in self.accounts.items() if key in device["accounts"]]
 
+    def _require_available(self) -> None:
+        if self.reloading:
+            raise web.HTTPServiceUnavailable(text="账户正在更新，请稍后重试")
+
+    async def bootstrap(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        self._require_available()
+        if not self.config.accounts.is_file():
+            accounts = []
+        else:
+            try:
+                _, accounts = load_account_document(self.config.accounts, allow_empty=True)
+            except ValueError as error:
+                raise web.HTTPBadRequest(text=str(error)) from error
+        # Bootstrap does not register a device or alter its existing subscriptions.
+        return web.json_response({"accounts": accounts}, headers={"Cache-Control": "no-store"})
+
+    async def import_accounts(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        self._require_available()
+        if self.on_accounts_saved is None:
+            raise web.HTTPServiceUnavailable(text="服务器暂时无法更新账户")
+        try:
+            raw = await request.read()
+            if len(raw) > MAX_ACCOUNT_IMPORT_BYTES:
+                raise ValueError("账户文件不能超过 512 KB")
+            _, incoming = load_account_document_from_value(json.loads(raw))
+            validate_mobile_import(incoming)
+            if self.config.accounts.is_file():
+                document, _ = load_account_document(self.config.accounts, allow_empty=True)
+            else:
+                document = {"app": "rindt", "accounts": []}
+            document = merge_account_document(document, incoming, preserve_display_metadata=True)
+        except (UnicodeDecodeError, ValueError, TypeError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        # No await between checking calls and committing. The gate remains closed
+        # until this instance stops, including while the response is being sent.
+        self._require_available()
+        if self.calls or self.outgoing or self.other_calls_active():
+            raise web.HTTPConflict(text="请在通话结束后重试")
+        self.reloading = True
+        try:
+            save_account_document(self.config.accounts, document)
+        except OSError as error:
+            self.reloading = False
+            raise web.HTTPInternalServerError(text="无法保存账户，请重试") from error
+        response = web.json_response({"accounts": document["accounts"]}, headers={"Cache-Control": "no-store"})
+        try:
+            await response.prepare(request)
+            await response.write_eof()
+        finally:
+            # Flush the successful result before closing the web server. Even a
+            # disconnect must reload credentials that have already been saved.
+            self.on_accounts_saved()
+        return response
+
     async def register(self, request: web.Request) -> web.Response:
         self._authorize(request)
+        self._require_available()
         try:
             value = await request.json()
             device_id = str(value.get("device_id") or "")
@@ -143,6 +217,7 @@ class MobileBackend:
                     raise ValueError(f"{field} is invalid")
                 tokens[field] = token
             previous = self.devices.get(device_id)
+            self._require_available()
             if previous and set(previous["accounts"]) != set(accounts) and any(owner == device_id for owner in self.owners.values()):
                 raise ValueError("Finish the current call before changing accounts")
             self.devices[device_id] = {
@@ -198,6 +273,7 @@ class MobileBackend:
 
     async def websocket(self, request: web.Request) -> web.WebSocketResponse:
         device_id, device = self._device(request)
+        self._require_available()
         # URLSession's compressed client frames can fail RSV validation on
         # current iOS. Keep the small signaling/PCM frames uncompressed.
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
@@ -260,6 +336,8 @@ class MobileBackend:
                     await self._write({"type": "hangup_call", "account_index": index, "request_id": request_id})
 
     async def command(self, device_id: str, value: dict) -> None:
+        if self.reloading:
+            raise RuntimeError("账户正在更新，请稍后重试")
         if not self.config.notifications.call_ios:
             raise ValueError("Select iOS Rindt as the call destination in Jochen first")
         device = self.devices.get(device_id)
@@ -364,6 +442,8 @@ class MobileBackend:
         """Publish monitor events, returning whether the call belongs to mobile."""
         event = dict(source)
         kind = event.get("type")
+        if self.reloading and kind in {"call", "call_audio"}:
+            return True
         account = str(event.get("account") or "")
         index = int(event.get("account_index", -1))
         key = (index, str(event.get("call_id") or ""))
