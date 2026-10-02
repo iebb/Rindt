@@ -147,6 +147,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   func handle(_ method: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = method.arguments as? [String: Any] ?? [:]
     switch method.method {
+    case "appVersion":
+      result([
+        "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+      ])
     case "getBackend": start(); refreshNotificationAuthorization { result(self.backendState()) }
     case "initialize": dartReady = true; start(); result(backendState()); replay()
     case "configureBackend":

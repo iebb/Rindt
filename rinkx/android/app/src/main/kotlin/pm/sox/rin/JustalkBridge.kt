@@ -72,6 +72,7 @@ class JustalkBridge(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "appVersion" -> result.success(appVersion())
             "login" -> startLogin(call, result)
             "logout" -> main.post { logout(result) }
             "syncSmsAccounts" -> syncSmsAccounts(call, result)
@@ -86,6 +87,24 @@ class JustalkBridge(
             "deviceInfo" -> result.success(deviceInfo())
             else -> result.notImplemented()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun appVersion(): Map<String, String> {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.packageManager.getPackageInfo(
+                appContext.packageName,
+                PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        }
+        val build = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+        return mapOf("version" to info.versionName.orEmpty(), "build" to build.toString())
     }
 
     private fun startLogin(call: MethodCall, result: MethodChannel.Result) {

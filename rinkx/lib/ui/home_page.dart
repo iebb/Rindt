@@ -9,6 +9,7 @@ import '../app_state.dart';
 import '../models/account.dart';
 import '../voice/ios_backend.dart';
 import '../voice/router_session.dart';
+import 'app_version_label.dart';
 import 'call_history_page.dart';
 import 'call_page.dart';
 import 'language_picker.dart';
@@ -1249,6 +1250,7 @@ class _AccountsTab extends StatelessWidget {
                         ),
                       ),
                     ),
+                  const AppVersionLabel(),
                 ],
               ),
             ),
