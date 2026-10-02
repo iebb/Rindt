@@ -157,5 +157,8 @@
   "jochenEnabled": "On",
   "jochenDisabled": "Off",
   "jochenUnavailable": "Unavailable",
-  "jochenOpenSettings": "Open Settings"
+  "jochenOpenSettings": "Open Settings",
+  "jochenSyncServerAccounts": "Sync server accounts",
+  "jochenNotificationPermission": "Notification permission",
+  "jochenPushService": "Push service"
 }

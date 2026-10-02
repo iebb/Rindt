@@ -1066,8 +1066,7 @@ class _AccountsTab extends StatelessWidget {
                       children: [
                         CupertinoListTile(
                           leading: const Icon(CupertinoIcons.cloud),
-                          title: Text(s.accountsForJochenUpload(s.iosBackend.url).isNotEmpty && s.usesIosBackend
-                              ? l10n.jochenUpload : l10n.jochenServer),
+                          title: Text(l10n.jochenServer),
                           trailing: const CupertinoListTileChevron(),
                           onTap: s.busy
                               ? null

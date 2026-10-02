@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
 
 import '../app_state.dart';
+import '../models/account.dart';
 import '../voice/ios_backend.dart';
 
 class JochenSettingsPage extends StatefulWidget {
@@ -31,6 +32,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.state.addListener(_changed);
     widget.state.iosBackend.addListener(_changed);
     _url.addListener(_changed);
     _token.addListener(_changed);
@@ -98,7 +100,10 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     }
   }
 
-  Future<void> _connect({bool upload = false}) async {
+  Future<void> _connect({
+    bool upload = false,
+    bool syncAccounts = false,
+  }) async {
     final normalized = IosBackend.normalizeUrl(_url.text);
     if (normalized == null) {
       setState(() => _error = L10n.of(context).jochenInvalidUrl);
@@ -123,7 +128,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
         Navigator.of(context).pop();
       } else {
         setState(
-          () => _success = upload
+          () => _success = upload || syncAccounts
               ? L10n.of(context).jochenSynced
               : L10n.of(context).jochenConnected,
         );
@@ -131,9 +136,24 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     });
   }
 
+  Widget? _accountAction(SavedAccount account) {
+    if (!account.loginExpired && account.httpToken.isNotEmpty) return null;
+    return CupertinoButton(
+      padding: EdgeInsets.zero,
+      onPressed: _busy
+          ? null
+          : () {
+              widget.state.beginRelogin(account);
+              Navigator.of(context).pop();
+            },
+      child: Text(L10n.of(context).relogin),
+    );
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.state.removeListener(_changed);
     widget.state.iosBackend.removeListener(_changed);
     _url.dispose();
     _token.dispose();
@@ -146,7 +166,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     final backend = widget.state.iosBackend;
     final url = IosBackend.normalizeUrl(_url.text) ?? _url.text.trim();
     final uploadAccounts = widget.state.accountsForJochenUpload(url);
-    final upload = !widget.signIn && uploadAccounts.isNotEmpty;
+    final canUpload = !widget.signIn && uploadAccounts.isNotEmpty;
     final changed =
         url != backend.url ||
         _token.text.trim() != backend.token ||
@@ -227,19 +247,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                     CupertinoListTile(
                       title: Text(account.display),
                       subtitle: Text(account.e164),
-                      trailing:
-                          account.loginExpired || account.httpToken.isEmpty
-                          ? CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              onPressed: _busy
-                                  ? null
-                                  : () {
-                                      widget.state.beginRelogin(account);
-                                      Navigator.of(context).pop();
-                                    },
-                              child: Text(l.relogin),
-                            )
-                          : null,
+                      trailing: _accountAction(account),
                     ),
                 ],
               ),
@@ -248,11 +256,12 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                 header: Text(l.jochenAccounts),
                 children: [
                   for (final account in widget.state.accounts.where(
-                    (a) => a.jochenUrl == backend.url,
+                    (a) => a.jochenUrl == backend.url && !a.pendingJochenSync,
                   ))
                     CupertinoListTile(
                       title: Text(account.display),
                       subtitle: Text(account.e164),
+                      trailing: _accountAction(account),
                     ),
                 ],
               ),
@@ -271,35 +280,33 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
             Padding(
               padding: const EdgeInsets.all(20),
               child: CupertinoButton.filled(
-                onPressed:
-                    _busy ||
-                        (!upload &&
-                            !changed &&
-                            backend.connected &&
-                            !widget.signIn)
+                onPressed: _busy
                     ? null
-                    : () => _connect(upload: upload),
+                    : () => _connect(
+                        syncAccounts:
+                            backend.configured && !changed && !widget.signIn,
+                      ),
                 child: _busy
                     ? const CupertinoActivityIndicator(
                         color: CupertinoColors.white,
                       )
                     : Text(
-                        upload
-                            ? (backend.configured
-                                  ? l.jochenUpload
-                                  : l.jochenUploadAndConnect)
-                            : !backend.configured || widget.signIn
+                        !backend.configured || widget.signIn
                             ? l.jochenLogin
                             : changed
                             ? l.jochenSave
-                            : l.retry,
+                            : l.jochenSyncServerAccounts,
                       ),
               ),
             ),
-            if (!backend.configured && upload)
+            if (canUpload)
               CupertinoButton(
-                onPressed: _busy ? null : () => _connect(),
-                child: Text(l.jochenUseServerAccounts),
+                onPressed: _busy ? null : () => _connect(upload: true),
+                child: Text(
+                  backend.configured && url == backend.url
+                      ? l.jochenUpload
+                      : l.jochenUploadAndConnect,
+                ),
               ),
             if (backend.configured)
               CupertinoButton(

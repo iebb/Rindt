@@ -465,4 +465,13 @@ class L10nZh extends L10n {
 
   @override
   String get jochenOpenSettings => '去设置';
+
+  @override
+  String get jochenSyncServerAccounts => '同步服务器账户';
+
+  @override
+  String get jochenNotificationPermission => '通知权限';
+
+  @override
+  String get jochenPushService => '推送服务';
 }

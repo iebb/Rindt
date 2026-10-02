@@ -1,0 +1,238 @@
+import 'dart:convert';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:rinkx/app_state.dart';
+import 'package:rinkx/l10n/app_localizations.dart';
+import 'package:rinkx/models/account.dart';
+import 'package:rinkx/ui/jochen_settings_page.dart';
+import 'package:rinkx/voice/ios_backend.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _url = 'https://jochen.example';
+const _account = SavedAccount(
+  mobile: '13800000001',
+  countryCode: '86',
+  httpToken: 'server-token',
+  accountId: 'account-one',
+  sipPasswordEnc: 'server-sip',
+  jochenUrl: _url,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('rinkx/voice');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Map<String, dynamic> nativeState;
+  late List<MethodCall> nativeCalls;
+  late List<http.Request> requests;
+  late List<SavedAccount> remoteAccounts;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    rootBundle.clear();
+    requests = [];
+    nativeCalls = [];
+    remoteAccounts = [_account];
+    nativeState = {
+      'url': _url,
+      'token': 'pairing-token',
+      'deviceId': 'test-device',
+      'accounts': [_account.e164],
+      'connected': true,
+      'connectionState': 'connected',
+      'callkitEnabled': true,
+      'notificationAuthorization': 'authorized',
+      'apnsToken': 'test-apns-token',
+      'voipToken': 'test-voip-token',
+    };
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      nativeCalls.add(call);
+      switch (call.method) {
+        case 'getBackend':
+        case 'requestPushPermissions':
+          return nativeState;
+        case 'configureBackend':
+          nativeState = {
+            ...nativeState,
+            ...Map<String, dynamic>.from(call.arguments as Map),
+          };
+          return nativeState;
+        case 'login':
+          return {'loggedIn': true, 'status': 'online'};
+        case 'syncSmsAccounts':
+          return {'capacity': 100};
+        default:
+          return null;
+      }
+    });
+  });
+
+  tearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  Future<AppState> stateWith(List<SavedAccount> accounts) async {
+    final backend = IosBackend(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'accounts': remoteAccounts.map((a) => a.toJson()).toList(),
+          }),
+          200,
+        );
+      }),
+    );
+    final state = AppState(iosBackend: backend);
+    await state.ready;
+    state.accounts = accounts;
+    state.current = accounts.first;
+    await state.vault.saveAll(accounts);
+    return state;
+  }
+
+  Future<void> openSettings(WidgetTester tester, AppState state) async {
+    await tester.pumpWidget(
+      CupertinoApp(
+        locale: const Locale('en'),
+        localizationsDelegates: const [
+          L10n.delegate,
+          GlobalCupertinoLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+        ],
+        supportedLocales: L10n.supportedLocales,
+        home: Builder(
+          builder: (context) => CupertinoPageScaffold(
+            child: Center(
+              child: CupertinoButton(
+                onPressed: () => Navigator.of(context).push(
+                  CupertinoPageRoute<void>(
+                    builder: (_) => JochenSettingsPage(state: state),
+                  ),
+                ),
+                child: const Text('Open settings'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open settings'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapAction(WidgetTester tester, String text) async {
+    final action = find.widgetWithText(CupertinoButton, text);
+    await tester.scrollUntilVisible(
+      action,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> closeSettings(WidgetTester tester, AppState state) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    state.dispose();
+  }
+
+  testWidgets(
+    'CallKit can be saved without uploading an expired pending account',
+    (tester) async {
+      const pending = SavedAccount(
+        mobile: '13900000002',
+        countryCode: '86',
+        httpToken: '',
+        loginExpired: true,
+        pendingJochenSync: true,
+      );
+      final state = await stateWith([_account, pending]);
+      await openSettings(tester, state);
+      await tester.tap(find.byType(CupertinoSwitch));
+      await tester.pumpAndSettle();
+      await tapAction(tester, 'Save');
+      expect(requests, hasLength(1));
+      expect(requests.single.method, 'GET');
+      expect(requests.single.url.path, '/api/mobile/bootstrap');
+      expect(
+        nativeCalls
+            .lastWhere((call) => call.method == 'configureBackend')
+            .arguments['callkitEnabled'],
+        false,
+      );
+      expect(
+        state.accounts
+            .firstWhere((account) => account.mobile == pending.mobile)
+            .pendingJochenSync,
+        true,
+      );
+      expect(find.text('Verify the accounts that need syncing'), findsNothing);
+      await tapAction(tester, 'Sync to Jochen');
+      expect(
+        find.text('Verify the accounts that need syncing'),
+        findsOneWidget,
+      );
+      expect(requests.every((request) => request.method == 'GET'), true);
+      expect(state.iosBackend.callkitEnabled, false);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'connected unchanged settings can fetch newly added server accounts',
+    (tester) async {
+      final state = await stateWith([_account]);
+      remoteAccounts = [
+        _account,
+        const SavedAccount(
+          mobile: '13900000002',
+          countryCode: '86',
+          httpToken: 'second-token',
+        ),
+      ];
+      await openSettings(tester, state);
+      await tapAction(tester, 'Sync server accounts');
+      expect(requests, hasLength(1));
+      expect(requests.single.method, 'GET');
+      expect(state.accounts.map((account) => account.mobile), [
+        '13800000001',
+        '13900000002',
+      ]);
+      expect(find.text('Synced'), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.refresh), findsNothing);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'server accounts expose reauthentication when their state expires',
+    (tester) async {
+      final state = await stateWith([_account]);
+      await openSettings(tester, state);
+      expect(find.text('Sign in again'), findsNothing);
+      final expired = _account.copyWith(loginExpired: true);
+      state.accounts = [expired];
+      state.current = expired;
+      state.flash(null);
+      await tester.pumpAndSettle();
+      await tapAction(tester, 'Sign in again');
+      expect(state.addingAccount, true);
+      expect(state.loginMobile, _account.mobile);
+      expect(find.text('Open settings'), findsOneWidget);
+      expect(requests, isEmpty);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+}

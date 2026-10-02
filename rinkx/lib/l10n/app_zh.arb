@@ -157,5 +157,8 @@
   "jochenEnabled": "已开启",
   "jochenDisabled": "未开启",
   "jochenUnavailable": "暂不可用",
-  "jochenOpenSettings": "去设置"
+  "jochenOpenSettings": "去设置",
+  "jochenSyncServerAccounts": "同步服务器账户",
+  "jochenNotificationPermission": "通知权限",
+  "jochenPushService": "推送服务"
 }

@@ -475,4 +475,13 @@ class L10nEn extends L10n {
 
   @override
   String get jochenOpenSettings => 'Open Settings';
+
+  @override
+  String get jochenSyncServerAccounts => 'Sync server accounts';
+
+  @override
+  String get jochenNotificationPermission => 'Notification permission';
+
+  @override
+  String get jochenPushService => 'Push service';
 }

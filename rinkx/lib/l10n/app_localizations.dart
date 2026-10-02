@@ -1002,6 +1002,24 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Open Settings'**
   String get jochenOpenSettings;
+
+  /// No description provided for @jochenSyncServerAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync server accounts'**
+  String get jochenSyncServerAccounts;
+
+  /// No description provided for @jochenNotificationPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Notification permission'**
+  String get jochenNotificationPermission;
+
+  /// No description provided for @jochenPushService.
+  ///
+  /// In en, this message translates to:
+  /// **'Push service'**
+  String get jochenPushService;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {
