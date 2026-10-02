@@ -51,7 +51,7 @@ class APNsConfig:
     enabled: bool = False
     team_id: str = ""
     key_id: str = ""
-    bundle_id: str = "com.rinkx.rinkx"
+    bundle_id: str = "pm.sox.rin"
     key_path: pathlib.Path = pathlib.Path("certs/apns/AuthKey.p8")
 
 
@@ -129,7 +129,7 @@ def load_config(path: str | pathlib.Path) -> Config:
             enabled=bool(apns.get("enabled", False)),
             team_id=str(apns.get("team_id", "")).strip(),
             key_id=str(apns.get("key_id", "")).strip(),
-            bundle_id=str(apns.get("bundle_id", "com.rinkx.rinkx")).strip(),
+            bundle_id=str(apns.get("bundle_id", "pm.sox.rin")).strip(),
             key_path=_resolved(base, str(apns.get("key_path", "certs/apns/AuthKey.p8"))),
         ),
         web=WebConfig(

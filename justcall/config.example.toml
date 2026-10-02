@@ -52,5 +52,5 @@ devices = ".local/mobile-devices.json"
 enabled = false
 team_id = ""
 key_id = ""
-bundle_id = "com.rinkx.rinkx"
+bundle_id = "pm.sox.rin"
 key_path = "certs/apns/AuthKey.p8"
