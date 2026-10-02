@@ -5,16 +5,16 @@ SETUP_GUIDE = """
 <section class="page-intro"><h1>部署与构建</h1><p>在 Ubuntu 构建 Jochen，并连接 iOS Rindt。</p></section>
 <div class="settings guide">
   <section class="card"><h2>Ubuntu 源码运行</h2>
-    <p>以下命令在 Ubuntu 24.04 的终端执行。先进入仓库的 <code>justcall</code> 目录，使用 Python 3.11 或以上和 Go 1.26 或以上。</p>
+    <p>先进入 Ubuntu 上的 <code>justcall</code> 目录。使用 uv 安装 Python 3.12，并准备 Go 1.26 或以上。</p>
     <pre><code>cd /你的路径/Rindt/justcall
 sudo apt update
-sudo apt install -y python3 python3-venv python3-dev build-essential binutils pkg-config libffi-dev libssl-dev
-python3 --version
+sudo apt install -y build-essential binutils pkg-config libffi-dev libssl-dev ca-certificates
+uv --version
 go version</code></pre>
     <p>如果没有 Go 或版本不足，按 <a href="https://go.dev/doc/install" target="_blank" rel="noreferrer">Go 官方安装说明</a>安装适合服务器 CPU 的版本，然后重新打开终端。</p>
-    <pre><code>python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install . pytest pyinstaller
+    <pre><code>uv python install 3.12
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python . pytest pyinstaller
 .venv/bin/python -m pytest -q
 go test ./...
 go vet ./...
@@ -24,7 +24,7 @@ test -f config.toml || cp config.example.toml config.toml
 .venv/bin/jochen --config config.toml run</code></pre>
     <p>首次启动会为 <code>config.toml</code> 的 <code>[web]</code> 生成密码。打开 <code>http://127.0.0.1:8080</code>，使用该密码登录。配置尚未完成时，网页仍可访问。</p>
     <p>远程管理可先在自己的电脑运行 <code>ssh -L 8080:127.0.0.1:8080 用户名@服务器</code>，再访问本机的 8080 端口。手机正式接入需使用后文的 HTTPS 地址。</p>
-    <p>在<a href="/accounts">账户</a>页导入手机导出的账户，在<a href="/">设置</a>选择通知与通话方式，在<a href="/mobile">iOS 接入</a>开启设备接入。只使用 iOS 时，可关闭 Telegram 通知并选择「iOS Rindt 通话」；使用 Telegram 通话时，填写 API 信息并完成网页中的 Telegram 用户登录。</p>
+    <p>在<a href="/">设置</a>选择通知与通话方式，在<a href="/mobile">iOS 接入</a>开启设备接入。已有账户可在手机选择「使用 Jochen 登录」；首次配置可在手机验证码登录后上传账户，也可在<a href="/accounts">账户</a>页手动导入。只使用 iOS 时，关闭 Telegram 通知并选择「iOS Rindt 通话」。</p>
     <p>前台运行检查完成后按 Ctrl+C 停止，再安装系统服务：</p>
     <pre><code>sudo .venv/bin/jochen --config config.toml install
 .venv/bin/jochen --config config.toml status
@@ -66,7 +66,8 @@ open ios/Runner.xcworkspace</code></pre>
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
 }</code></pre>
-    <p>按<a href="/mobile">iOS 接入</a>页连接手机。先验证网页显示设备在线和对应号码，再检查短信、拨出、接听、挂断、扬声器和 DTMF。后台/锁屏来电需有效的 APNs 配置、CallKit 和已签名的 iPhone。</p>
+    <p>服务器已有账户时，在手机选择「使用 Jochen 登录」，填写 HTTPS 地址和设备接入令牌。手机验证码登录后，可在「Jochen 服务器」上传账户。连接时允许通知权限，首次拨打或接听时允许麦克风权限。</p>
+    <p>在<a href="/mobile">iOS 接入</a>页检查设备在线和对应号码，再检查短信、拨出、接听、挂断、扬声器和 DTMF。后台/锁屏来电需有效的 APNs 配置、CallKit 和已签名的 iPhone。</p>
     <p>普通通知注册与 VoIP 来电注册是两个状态；用户关闭系统通话界面时，应用保留前台通话和普通通知。Apple 要求 VoIP 来电推送报告给 CallKit，详见 <a href="https://developer.apple.com/documentation/pushkit/responding-to-voip-notifications-from-pushkit" target="_blank" rel="noreferrer">Apple PushKit 说明</a>。</p>
   </section>
 </div>
