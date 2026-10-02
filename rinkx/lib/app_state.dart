@@ -48,6 +48,7 @@ List<SavedAccount> mergeJochenAccounts(
         account,
     for (final account in remote)
       (() {
+        final previous = local.where((a) => a.e164 == account.e164).firstOrNull;
         final pending = local
             .where((a) => a.e164 == account.e164 && a.pendingJochenSync)
             .firstOrNull;
@@ -57,7 +58,12 @@ List<SavedAccount> mergeJochenAccounts(
         return account.copyWith(
           jochenUrl: url,
           pendingJochenSync: false,
-          loginExpired: account.loginExpired || account.httpToken.isEmpty,
+          loginExpired:
+              account.loginExpired ||
+              account.httpToken.isEmpty ||
+              (previous != null &&
+                  previous.loginExpired &&
+                  previous.httpToken == account.httpToken),
         );
       })(),
   ];
@@ -111,6 +117,8 @@ class AppState extends ChangeNotifier {
   bool _preparingToast = false;
 
   bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
+  bool get accountOperationPending => busy || _changingBackend;
+  bool get accountActionsBlocked => accountOperationPending || voice.inCall;
   bool get currentNeedsJochenSync =>
       supportsIosBackend &&
       current != null &&
@@ -213,20 +221,72 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  Future<void> saveJochenSettings({
+    required String url,
+    required String token,
+    required bool callkitEnabled,
+  }) async {
+    final normalized = IosBackend.normalizeUrl(url);
+    if (normalized == null) throw PlatformException(code: 'invalid_url');
+    if (!usesIosBackend || normalized != iosBackend.url) {
+      return connectJochen(
+        url: normalized,
+        token: token,
+        callkitEnabled: callkitEnabled,
+      );
+    }
+    _checkBackendChange();
+    _changingBackend = true;
+    notifyListeners();
+    try {
+      await iosBackend.configure(
+        url: normalized,
+        token: token,
+        deviceId: iosBackend.deviceId,
+        accounts: _backendNumbers,
+        callkitEnabled: callkitEnabled,
+      );
+      await _connectCachedVoice();
+      await _syncSmsAccounts();
+    } finally {
+      await _finishBackendChange();
+    }
+  }
+
+  void _checkBackendChange() {
+    if (voice.inCall) throw PlatformException(code: 'call_in_progress');
+    if (accountOperationPending) {
+      throw PlatformException(code: 'configuration_in_progress');
+    }
+  }
+
+  Future<void> _finishBackendChange() async {
+    _changingBackend = false;
+    final messages = List<Map<String, dynamic>>.of(_deferredMessages);
+    final calls = List<Map<String, dynamic>>.of(_deferredCalls);
+    _deferredMessages.clear();
+    _deferredCalls.clear();
+    for (final message in messages) {
+      await _storeIncomingMessage(message);
+    }
+    for (final call in calls) {
+      await _storeCallRecord(call);
+    }
+    notifyListeners();
+  }
+
   Future<void> connectJochen({
     required String url,
     required String token,
     required bool callkitEnabled,
     bool upload = false,
   }) async {
-    if (voice.inCall) throw PlatformException(code: 'call_in_progress');
-    if (_changingBackend) {
-      throw PlatformException(code: 'configuration_in_progress');
-    }
+    _checkBackendChange();
     final normalized = IosBackend.normalizeUrl(url);
     if (normalized == null) throw PlatformException(code: 'invalid_url');
     final uploaded = <String>{};
     _changingBackend = true;
+    notifyListeners();
     try {
       // Authenticate and discover accounts before changing any local login.
       var remote = await iosBackend.fetchAccounts(normalized, token);
@@ -346,49 +406,43 @@ class AppState extends ChangeNotifier {
       await _syncSmsAccounts();
       rethrow;
     } finally {
-      _changingBackend = false;
-      final messages = List<Map<String, dynamic>>.of(_deferredMessages);
-      final calls = List<Map<String, dynamic>>.of(_deferredCalls);
-      _deferredMessages.clear();
-      _deferredCalls.clear();
-      for (final message in messages) {
-        await _storeIncomingMessage(message);
-      }
-      for (final call in calls) {
-        await _storeCallRecord(call);
-      }
-      notifyListeners();
+      await _finishBackendChange();
     }
   }
 
   Future<void> disconnectJochen() async {
-    if (voice.inCall) throw PlatformException(code: 'call_in_progress');
-    final oldUrl = iosBackend.url;
-    await iosBackend.configure(
-      url: '',
-      token: '',
-      deviceId: iosBackend.deviceId,
-      accounts: [],
-      callkitEnabled: iosBackend.callkitEnabled,
-    );
-    await voice.logout();
-    // A Jochen logout removes the local server login, not server-side accounts.
-    accounts = accounts.where((a) => a.jochenUrl != oldUrl).toList();
-    await vault.saveAll(accounts);
-    current = await vault.active();
-    api.token = current?.httpToken;
-    records = current == null
-        ? []
-        : await vault.loadMessages(_messageAccountKey(current!));
-    callHistory = current == null
-        ? []
-        : await vault.loadCalls(_messageAccountKey(current!));
-    callStatus = {};
-    showPhone = {};
-    voipStatus = {};
-    await _connectCachedVoice();
-    await _syncSmsAccounts();
+    _checkBackendChange();
+    _changingBackend = true;
     notifyListeners();
+    try {
+      final oldUrl = iosBackend.url;
+      await iosBackend.configure(
+        url: '',
+        token: '',
+        deviceId: iosBackend.deviceId,
+        accounts: [],
+        callkitEnabled: iosBackend.callkitEnabled,
+      );
+      await voice.logout();
+      // A Jochen logout removes the local server login, not server-side accounts.
+      accounts = accounts.where((a) => a.jochenUrl != oldUrl).toList();
+      await vault.saveAll(accounts);
+      current = await vault.active();
+      api.token = current?.httpToken;
+      records = current == null
+          ? []
+          : await vault.loadMessages(_messageAccountKey(current!));
+      callHistory = current == null
+          ? []
+          : await vault.loadCalls(_messageAccountKey(current!));
+      callStatus = {};
+      showPhone = {};
+      voipStatus = {};
+      await _connectCachedVoice();
+      await _syncSmsAccounts();
+    } finally {
+      await _finishBackendChange();
+    }
   }
 
   String _messageAccountKey(SavedAccount account) =>
@@ -542,6 +596,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<T?> _guard<T>(Future<T> Function() fn) async {
+    final wasBusy = busy;
     busy = true;
     notice = null;
     notifyListeners();
@@ -554,7 +609,7 @@ class AppState extends ChangeNotifier {
       _flash('$e');
       return null;
     } finally {
-      busy = false;
+      busy = wasBusy;
       notifyListeners();
     }
   }
@@ -584,6 +639,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> loginCode(String country, String mobile, String code) async {
+    if (accountActionsBlocked) return false;
     final ok = await _guard(() async {
       final body = await api.loginByCode(country, mobile, code);
       await _persistLogin(country, mobile, body);
@@ -597,6 +653,7 @@ class AppState extends ChangeNotifier {
     String mobile,
     String password,
   ) async {
+    if (accountActionsBlocked) return false;
     final ok = await _guard(() async {
       final body = await api.loginByPassword(
         country: country,
@@ -648,10 +705,11 @@ class AppState extends ChangeNotifier {
     callHistory = await vault.loadCalls(_messageAccountKey(account));
     await _importHistory();
     await _connectCachedVoice();
-    await refreshStatus();
+    await _refreshStatus();
   }
 
   void beginAddAccount() {
+    if (accountActionsBlocked) return;
     addingAccount = true;
     loginMobile = null;
     api.token = null;
@@ -660,6 +718,7 @@ class AppState extends ChangeNotifier {
   }
 
   void beginRelogin(SavedAccount account) {
+    if (accountActionsBlocked) return;
     addingAccount = true;
     loginMobile = account.mobile;
     api.token = null;
@@ -668,6 +727,7 @@ class AppState extends ChangeNotifier {
   }
 
   void cancelAddAccount() {
+    if (accountOperationPending) return;
     addingAccount = false;
     loginMobile = null;
     api.token = current?.httpToken;
@@ -676,108 +736,157 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> switchAccount(SavedAccount account) async {
-    await voice.logout();
-    await vault.setActive(account.mobile);
-    current = account;
-    api.token = account.httpToken;
-    callStatus = {};
-    showPhone = {};
-    voipStatus = {};
-    records = await vault.loadMessages(_messageAccountKey(account));
-    callHistory = await vault.loadCalls(_messageAccountKey(account));
-    await _importHistory();
-    if (usesIosBackend) {
-      await _syncSmsAccounts();
-      await _connectCachedVoice();
-    } else {
-      await refreshStatus();
-    }
-    notifyListeners();
-  }
-
-  Future<void> logout() async {
-    if (current != null) await vault.remove(current!.mobile);
-    accounts = await vault.loadAll();
-    current = accounts.isEmpty ? null : accounts.first;
-    api.token = current?.httpToken;
-    callStatus = {};
-    showPhone = {};
-    voipStatus = {};
-    records = [];
-    callHistory = [];
-    await voice.logout();
-    if (current != null) {
-      records = await vault.loadMessages(_messageAccountKey(current!));
-      callHistory = await vault.loadCalls(_messageAccountKey(current!));
+    if (accountActionsBlocked || current?.e164 == account.e164) return;
+    await _guard(() async {
+      await voice.logout();
+      await vault.setActive(account.mobile);
+      current = account;
+      api.token = account.httpToken;
+      callStatus = {};
+      showPhone = {};
+      voipStatus = {};
+      records = await vault.loadMessages(_messageAccountKey(account));
+      callHistory = await vault.loadCalls(_messageAccountKey(account));
       await _importHistory();
       if (usesIosBackend) {
         await _syncSmsAccounts();
         await _connectCachedVoice();
       } else {
-        await refreshStatus();
+        await _refreshStatus();
       }
-    } else {
-      await _syncSmsAccounts();
-    }
-    notifyListeners();
+      notifyListeners();
+    });
+  }
+
+  Future<void> logout() async {
+    if (accountActionsBlocked) return;
+    await _guard(() async {
+      if (current != null) await vault.remove(current!.mobile);
+      accounts = await vault.loadAll();
+      current = accounts.isEmpty ? null : accounts.first;
+      api.token = current?.httpToken;
+      callStatus = {};
+      showPhone = {};
+      voipStatus = {};
+      records = [];
+      callHistory = [];
+      await voice.logout();
+      if (current != null) {
+        records = await vault.loadMessages(_messageAccountKey(current!));
+        callHistory = await vault.loadCalls(_messageAccountKey(current!));
+        await _importHistory();
+        if (usesIosBackend) {
+          await _syncSmsAccounts();
+          await _connectCachedVoice();
+        } else {
+          await _refreshStatus();
+        }
+      } else {
+        await _syncSmsAccounts();
+      }
+      notifyListeners();
+    });
   }
 
   Future<void> refreshStatus() async {
-    if (current == null || api.token == null) return;
-    if (current!.httpToken.isEmpty) {
-      await _setLoginExpired(current!.mobile, true);
+    if (accountActionsBlocked) return;
+    await _guard(_refreshStatus);
+  }
+
+  @visibleForTesting
+  CloudClient createAccountClient(SavedAccount account) =>
+      CloudClient(token: account.httpToken);
+
+  Future<void> _refreshStatus() async {
+    final target = current;
+    if (target == null) return;
+    final client = createAccountClient(target);
+    bool stillSelected() =>
+        current?.e164 == target.e164 &&
+        current?.httpToken == target.httpToken &&
+        current?.jochenUrl == target.jochenUrl;
+    if (target.httpToken.isEmpty) {
+      await _setLoginExpired(target.mobile, true);
+      if (!stillSelected()) return;
       await _syncSmsAccounts();
       await _connectCachedVoice();
       notifyListeners();
       return;
     }
     await _guard(() async {
+      var refreshed = target;
       try {
-        final user = await api.getUser();
-        final mobile = '${user['mobile'] ?? current!.mobile}';
-        final country = '${user['country_code'] ?? current!.countryCode}';
-        current = current!.copyWith(
-          accountId: '${user['accountid'] ?? current!.accountId}',
+        final user = await client.getUser();
+        if (!stillSelected()) return;
+        final mobile = '${user['mobile'] ?? target.mobile}';
+        final country = '${user['country_code'] ?? target.countryCode}';
+        if (mobile != target.mobile ||
+            country.replaceAll('+', '') !=
+                target.countryCode.replaceAll('+', '')) {
+          await _setLoginExpired(target.mobile, true);
+          return;
+        }
+        refreshed = target.copyWith(
+          accountId: '${user['accountid'] ?? target.accountId}',
           userId: '+${country.replaceAll('+', '')}$mobile',
-          avatarUrl: '${user['icon'] ?? user['imgUrl'] ?? current!.avatarUrl}',
+          avatarUrl: '${user['icon'] ?? user['imgUrl'] ?? target.avatarUrl}',
           loginExpired: false,
         );
-        await vault.upsert(current!);
-        accounts = await vault.loadAll();
       } on ApiException catch (error) {
+        if (!stillSelected()) return;
         if (error.isAuthenticationFailure) {
-          await _setLoginExpired(current!.mobile, true);
+          await _setLoginExpired(target.mobile, true);
           return;
         }
       } catch (_) {}
-      var device = current!.deviceId;
+      if (!stillSelected()) return;
+      var device = refreshed.deviceId;
       if (device.isEmpty) {
         device = vault.newDeviceId();
-        current = current!.copyWith(deviceId: device, phoneUuid: device);
+        refreshed = refreshed.copyWith(deviceId: device, phoneUuid: device);
       }
+      var nextCallStatus = Map<String, dynamic>.of(callStatus);
+      var nextShowPhone = Map<String, dynamic>.of(showPhone);
+      var nextVoipStatus = Map<String, dynamic>.of(voipStatus);
+      var nextDialProfile = Map<String, dynamic>.of(dialProfile);
       try {
-        callStatus = await api.getCallStatus(device);
+        nextCallStatus = await client.getCallStatus(device);
       } catch (_) {}
+      if (!stillSelected()) return;
       try {
-        showPhone = await api.getShowPhoneInfo();
+        nextShowPhone = await client.getShowPhoneInfo();
       } catch (_) {}
+      if (!stillSelected()) return;
       try {
-        voipStatus = await api.openVoipStatus();
+        nextVoipStatus = await client.openVoipStatus();
       } catch (_) {}
+      if (!stillSelected()) return;
       try {
-        dialProfile = await api.getProfile();
+        nextDialProfile = await client.getProfile();
       } catch (_) {}
-      current = current!.copyWith(
+      if (!stillSelected()) return;
+      final saved = refreshed.copyWith(
         sipPasswordEnc:
-            '${voipStatus['sip_password'] ?? current!.sipPasswordEnc}',
+            '${nextVoipStatus['sip_password'] ?? refreshed.sipPasswordEnc}',
         csForward:
-            '${callStatus['cs_forward'] ?? showPhone['cs_forward'] ?? current!.csForward}',
+            '${nextCallStatus['cs_forward'] ?? nextShowPhone['cs_forward'] ?? refreshed.csForward}',
         authenticationCode:
-            '${callStatus['authentication_code'] ?? current!.authenticationCode}',
+            '${nextCallStatus['authentication_code'] ?? refreshed.authenticationCode}',
       );
-      await _saveCurrent();
+      final updated = accounts
+          .map((a) => a.e164 == target.e164 ? saved : a)
+          .toList();
+      await vault.saveAll(updated);
+      if (!stillSelected()) return;
+      accounts = updated;
+      current = saved;
+      callStatus = nextCallStatus;
+      showPhone = nextShowPhone;
+      voipStatus = nextVoipStatus;
+      dialProfile = nextDialProfile;
       if (records.isEmpty) await _importHistory();
     });
+    if (!stillSelected()) return;
     await _syncSmsAccounts();
     if (current != null &&
         !voice.loggedIn &&
@@ -796,10 +905,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> setForward(bool on, {SavedAccount? account}) async {
+    if (accountActionsBlocked) return false;
     final target = account ?? current;
     if (target == null) return false;
     if (current?.mobile != target.mobile) {
       await switchAccount(target);
+      if (current?.e164 != target.e164) return false;
     }
     final changed = await _guard(() async {
       var device = current!.deviceId;
@@ -902,7 +1013,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> connectVoice() async {
-    if (current == null) return;
+    if (current == null || accountActionsBlocked) return;
     await _guard(() async {
       await _syncSmsAccounts();
       await _connectVoiceSession();
@@ -911,6 +1022,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> dial(String number) async {
+    if (accountActionsBlocked) return false;
+    return await _guard(() => _dial(number)) ?? false;
+  }
+
+  Future<bool> _dial(String number) async {
     final account = current;
     final normalized = normalizeDialNumber(
       number,
@@ -932,6 +1048,7 @@ class AppState extends ChangeNotifier {
         }
       }
       if (!authenticated && freeNumbers.contains(normalized)) {
+        if (voice.inCall || current?.e164 != account.e164) return false;
         started = await _dialWithFreeAccount(normalized, account);
       } else {
         if (!authenticated) {
@@ -956,6 +1073,7 @@ class AppState extends ChangeNotifier {
             'Cloud calling is not enabled for this account.',
           );
         }
+        if (voice.inCall || current?.e164 != account.e164) return false;
         if (!await _connectVoiceSession(force: true)) return false;
         started = await voice.dial(normalized, displayName: account.e164);
       }
@@ -1230,16 +1348,30 @@ class AppState extends ChangeNotifier {
   String export() => vault.exportJson(accounts);
 
   Future<int> importRaw(String raw) async {
+    if (accountActionsBlocked) return 0;
+    return await _guard(() => _importRaw(raw)) ?? 0;
+  }
+
+  Future<int> _importRaw(String raw) async {
     final n = await vault.importJson(raw);
+    if (n == 0) return 0;
+    await voice.logout();
     accounts = await vault.loadAll();
     current = await vault.active();
+    api.token = current?.httpToken;
+    callStatus = {};
+    showPhone = {};
+    voipStatus = {};
+    dialProfile = {};
     if (current != null) {
-      api.token = current!.httpToken;
+      records = await vault.loadMessages(_messageAccountKey(current!));
       callHistory = await vault.loadCalls(_messageAccountKey(current!));
     } else {
+      records = [];
       callHistory = [];
     }
     await _syncSmsAccounts();
+    await _connectCachedVoice();
     notifyListeners();
     return n;
   }

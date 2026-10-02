@@ -34,13 +34,21 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     WidgetsBinding.instance.addObserver(this);
     widget.state.addListener(_changed);
     widget.state.iosBackend.addListener(_changed);
-    _url.addListener(_changed);
-    _token.addListener(_changed);
+    _url.addListener(_formChanged);
+    _token.addListener(_formChanged);
     _load();
   }
 
   void _changed() {
     if (mounted) setState(() {});
+  }
+
+  void _formChanged() {
+    if (!mounted) return;
+    setState(() {
+      _error = null;
+      _success = null;
+    });
   }
 
   @override
@@ -74,6 +82,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
       'no_accounts_to_upload' => l.jochenNothingToUpload,
       'credentials_required' || 'invalid_accounts' => l.jochenVerifyAccount,
       'call_in_progress' => l.jochenInCall,
+      'configuration_in_progress' => l.accountOperationInProgress,
       'server_update_required' || 'unsupported_server' => l.jochenUpdateServer,
       'invalid_response' => l.jochenInvalidResponse,
       'tls_error' => l.jochenTlsError,
@@ -103,6 +112,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
   Future<void> _connect({
     bool upload = false,
     bool syncAccounts = false,
+    bool saveSettings = false,
   }) async {
     final normalized = IosBackend.normalizeUrl(_url.text);
     if (normalized == null) {
@@ -113,14 +123,26 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
       setState(() => _error = L10n.of(context).jochenMissingToken);
       return;
     }
+    final savedSettings =
+        saveSettings &&
+        widget.state.iosBackend.configured &&
+        normalized == widget.state.iosBackend.url;
     FocusManager.instance.primaryFocus?.unfocus();
     await _run(() async {
-      await widget.state.connectJochen(
-        url: normalized,
-        token: _token.text.trim(),
-        callkitEnabled: _callkit,
-        upload: upload,
-      );
+      if (saveSettings) {
+        await widget.state.saveJochenSettings(
+          url: normalized,
+          token: _token.text.trim(),
+          callkitEnabled: _callkit,
+        );
+      } else {
+        await widget.state.connectJochen(
+          url: normalized,
+          token: _token.text.trim(),
+          callkitEnabled: _callkit,
+          upload: upload,
+        );
+      }
       if (!mounted) return;
       _url.text = widget.state.iosBackend.url;
       _token.text = widget.state.iosBackend.token;
@@ -128,7 +150,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
         Navigator.of(context).pop();
       } else {
         setState(
-          () => _success = upload || syncAccounts
+          () => _success = savedSettings
+              ? L10n.of(context).jochenSaved
+              : upload || syncAccounts
               ? L10n.of(context).jochenSynced
               : L10n.of(context).jochenConnected,
         );
@@ -140,7 +164,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     if (!account.loginExpired && account.httpToken.isNotEmpty) return null;
     return CupertinoButton(
       padding: EdgeInsets.zero,
-      onPressed: _busy
+      onPressed: _busy || widget.state.accountActionsBlocked
           ? null
           : () {
               widget.state.beginRelogin(account);
@@ -164,6 +188,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
   Widget build(BuildContext context) {
     final l = L10n.of(context);
     final backend = widget.state.iosBackend;
+    final actionBlocked = _busy || widget.state.accountActionsBlocked;
     final url = IosBackend.normalizeUrl(_url.text) ?? _url.text.trim();
     final uploadAccounts = widget.state.accountsForJochenUpload(url);
     final canUpload = !widget.signIn && uploadAccounts.isNotEmpty;
@@ -208,7 +233,11 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                     value: _callkit,
                     onChanged: _busy
                         ? null
-                        : (value) => setState(() => _callkit = value),
+                        : (value) => setState(() {
+                            _callkit = value;
+                            _error = null;
+                            _success = null;
+                          }),
                   ),
                 ),
               ],
@@ -291,11 +320,13 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
             Padding(
               padding: const EdgeInsets.all(20),
               child: CupertinoButton.filled(
-                onPressed: _busy
+                onPressed: actionBlocked
                     ? null
                     : () => _connect(
                         syncAccounts:
                             backend.configured && !changed && !widget.signIn,
+                        saveSettings:
+                            backend.configured && changed && !widget.signIn,
                       ),
                 child: _busy
                     ? const CupertinoActivityIndicator(
@@ -312,7 +343,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
             ),
             if (canUpload)
               CupertinoButton(
-                onPressed: _busy ? null : () => _connect(upload: true),
+                onPressed: actionBlocked ? null : () => _connect(upload: true),
                 child: Text(
                   backend.configured && url == backend.url
                       ? l.jochenUpload
@@ -321,7 +352,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
               ),
             if (backend.configured)
               CupertinoButton(
-                onPressed: _busy
+                onPressed: actionBlocked
                     ? null
                     : () => _run(() async {
                         await widget.state.disconnectJochen();

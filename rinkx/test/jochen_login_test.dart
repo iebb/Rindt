@@ -214,6 +214,81 @@ void main() {
   );
 
   test(
+    'saving same-server settings keeps removed accounts and active selection unchanged',
+    () async {
+      final requests = <http.Request>[];
+      final backend = IosBackend(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            jsonEncode({
+              'accounts': [serverAccount.toJson()],
+            }),
+            200,
+          );
+        }),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      nativeState = {
+        'url': serverUrl,
+        'token': 'pairing-token',
+        'deviceId': 'test-device',
+        'accounts': [serverAccount.e164, '+8613900000002'],
+        'connected': true,
+        'callkitEnabled': true,
+      };
+      await backend.refresh();
+      final kept = serverAccount.copyWith(jochenUrl: serverUrl);
+      state.accounts = [kept];
+      state.current = kept;
+      await state.vault.saveAll(state.accounts);
+      await state.saveJochenSettings(
+        url: serverUrl,
+        token: 'new-pairing-token',
+        callkitEnabled: false,
+      );
+      expect(requests, isEmpty);
+      expect(state.accounts.map((a) => a.e164), [kept.e164]);
+      expect(state.current, same(kept));
+      final configured = nativeCalls.lastWhere(
+        (call) => call.method == 'configureBackend',
+      );
+      expect(configured.arguments['accounts'], [kept.e164]);
+      expect(configured.arguments['token'], 'new-pairing-token');
+      expect(configured.arguments['callkitEnabled'], false);
+      expect((await state.vault.loadAll()).single.e164, kept.e164);
+      state.dispose();
+    },
+  );
+
+  test(
+    'server sync preserves known expiration until the credential changes',
+    () {
+      final expired = serverAccount.copyWith(
+        jochenUrl: serverUrl,
+        loginExpired: true,
+      );
+      expect(
+        mergeJochenAccounts(
+          [expired],
+          [serverAccount],
+          serverUrl,
+        ).single.loginExpired,
+        true,
+      );
+      expect(
+        mergeJochenAccounts(
+          [expired],
+          [serverAccount.copyWith(httpToken: 'new-token')],
+          serverUrl,
+        ).single.loginExpired,
+        false,
+      );
+    },
+  );
+
+  test(
     'source and pending state persist locally but never enter account exports',
     () async {
       final vault = Vault();

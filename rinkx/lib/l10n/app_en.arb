@@ -160,5 +160,7 @@
   "jochenOpenSettings": "Open Settings",
   "jochenSyncServerAccounts": "Sync server accounts",
   "jochenNotificationPermission": "Notification permission",
-  "jochenPushService": "Push service"
+  "jochenPushService": "Push service",
+  "jochenSaved": "Saved",
+  "accountOperationInProgress": "Wait for the current operation to finish"
 }

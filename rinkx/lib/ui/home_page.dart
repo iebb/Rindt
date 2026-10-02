@@ -205,7 +205,9 @@ class _AccountSwitcher extends StatelessWidget {
     final current = state.current;
     return CupertinoButton(
       padding: EdgeInsets.zero,
-      onPressed: () => _showAccounts(context),
+      onPressed: state.accountActionsBlocked
+          ? null
+          : () => _showAccounts(context),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -232,6 +234,7 @@ class _AccountSwitcher extends StatelessWidget {
   }
 
   void _showAccounts(BuildContext context) {
+    if (state.accountActionsBlocked) return;
     final l10n = L10n.of(context);
     showCupertinoModalPopup<void>(
       context: context,
@@ -531,10 +534,8 @@ class _VoiceTabState extends State<_VoiceTab> {
     FocusScope.of(context).unfocus();
     Navigator.of(context).push(
       CupertinoPageRoute<void>(
-        builder: (_) => CallHistoryPage(
-          state: widget.state,
-          onSelectNumber: _useHistory,
-        ),
+        builder: (_) =>
+            CallHistoryPage(state: widget.state, onSelectNumber: _useHistory),
       ),
     );
   }
@@ -567,10 +568,17 @@ class _VoiceTabState extends State<_VoiceTab> {
             trailing: CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: _showHistory,
-              child: Icon(CupertinoIcons.clock, semanticLabel: l10n.callHistory),
+              child: Icon(
+                CupertinoIcons.clock,
+                semanticLabel: l10n.callHistory,
+              ),
             ),
           ),
-          child: voice.inCall || (voice.loggedIn && !state.currentNeedsJochenSync && state.current?.loginExpired != true)
+          child:
+              voice.inCall ||
+                  (voice.loggedIn &&
+                      !state.currentNeedsJochenSync &&
+                      state.current?.loginExpired != true)
               ? SafeArea(
                   top: false,
                   child: Padding(
@@ -583,31 +591,34 @@ class _VoiceTabState extends State<_VoiceTab> {
                             child: Text(
                               voice.callNumber,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w500),
+                              style: const TextStyle(
+                                fontSize: 30,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
                           )
                         else
                           CupertinoTextField(
-                          controller: number,
-                          placeholder: l10n.enterNumber,
-                          readOnly: true,
-                          showCursor: true,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.w500,
-                          ),
-                          decoration: null,
-                          suffix: Semantics(
-                            label: l10n.deleteDigit,
-                            button: true,
-                            child: CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              onPressed: voice.inCall ? null : _backspace,
-                              child: const Icon(CupertinoIcons.delete_left),
+                            controller: number,
+                            placeholder: l10n.enterNumber,
+                            readOnly: true,
+                            showCursor: true,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 30,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            decoration: null,
+                            suffix: Semantics(
+                              label: l10n.deleteDigit,
+                              button: true,
+                              child: CupertinoButton(
+                                padding: EdgeInsets.zero,
+                                onPressed: voice.inCall ? null : _backspace,
+                                child: const Icon(CupertinoIcons.delete_left),
+                              ),
                             ),
                           ),
-                        ),
                         const SizedBox(height: 8),
                         SizedBox(
                           height: 22,
@@ -793,6 +804,8 @@ class _VoiceTabState extends State<_VoiceTab> {
                           padding: EdgeInsets.zero,
                           onPressed: voice.inCall
                               ? voice.hangup
+                              : state.accountOperationPending
+                              ? null
                               : () async {
                                   FocusScope.of(context).unfocus();
                                   await state.dial(number.text);
@@ -831,7 +844,9 @@ class _VoiceTabState extends State<_VoiceTab> {
                       ] else if (state.currentNeedsJochenSync) ...[
                         CupertinoButton.filled(
                           onPressed: () => Navigator.of(context).push(
-                            CupertinoPageRoute<void>(builder: (_) => JochenSettingsPage(state: state)),
+                            CupertinoPageRoute<void>(
+                              builder: (_) => JochenSettingsPage(state: state),
+                            ),
                           ),
                           child: Text(l10n.jochenUpload),
                         ),
@@ -985,7 +1000,7 @@ class _AccountsTab extends StatelessWidget {
                 middle: Text(l10n.accounts),
                 trailing: CupertinoButton(
                   padding: EdgeInsets.zero,
-                  onPressed: s.busy ? null : s.refreshStatus,
+                  onPressed: s.accountActionsBlocked ? null : s.refreshStatus,
                   child: const Icon(CupertinoIcons.refresh),
                 ),
               ),
@@ -1033,14 +1048,14 @@ class _AccountsTab extends StatelessWidget {
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
                                   ),
-                                  onPressed: s.busy
+                                  onPressed: s.accountActionsBlocked
                                       ? null
                                       : () => s.beginRelogin(account),
                                   child: Text(l10n.relogin),
                                 )
                               : CupertinoSwitch(
                                   value: account.parkingOn,
-                                  onChanged: s.busy
+                                  onChanged: s.accountActionsBlocked
                                       ? null
                                       : (on) => _setParking(
                                           context,
@@ -1050,14 +1065,18 @@ class _AccountsTab extends StatelessWidget {
                                           l10n,
                                         ),
                                 ),
-                          onTap: s.busy || account.mobile == a?.mobile
+                          onTap:
+                              s.accountActionsBlocked ||
+                                  account.mobile == a?.mobile
                               ? null
                               : () => s.switchAccount(account),
                         ),
                       CupertinoListTile(
                         leading: const Icon(CupertinoIcons.person_add),
                         title: Text(l10n.addAccount),
-                        onTap: s.busy ? null : s.beginAddAccount,
+                        onTap: s.accountActionsBlocked
+                            ? null
+                            : s.beginAddAccount,
                       ),
                     ],
                   ),
@@ -1068,7 +1087,7 @@ class _AccountsTab extends StatelessWidget {
                           leading: const Icon(CupertinoIcons.cloud),
                           title: Text(l10n.jochenServer),
                           trailing: const CupertinoListTileChevron(),
-                          onTap: s.busy
+                          onTap: s.accountActionsBlocked
                               ? null
                               : () => Navigator.of(context).push(
                                   CupertinoPageRoute<void>(
@@ -1119,13 +1138,17 @@ class _AccountsTab extends StatelessWidget {
                       ),
                       CupertinoListTile(
                         title: Text(l10n.importJson),
-                        onTap: () async {
-                          final data = await Clipboard.getData('text/plain');
-                          final raw = data?.text ?? '';
-                          if (raw.isEmpty) return;
-                          final n = await s.importRaw(raw);
-                          s.flash('Imported $n');
-                        },
+                        onTap: s.accountActionsBlocked
+                            ? null
+                            : () async {
+                                final data = await Clipboard.getData(
+                                  'text/plain',
+                                );
+                                final raw = data?.text ?? '';
+                                if (raw.isEmpty) return;
+                                final n = await s.importRaw(raw);
+                                if (n > 0) s.flash('Imported $n');
+                              },
                       ),
                       CupertinoListTile(
                         title: Text(
@@ -1134,7 +1157,7 @@ class _AccountsTab extends StatelessWidget {
                             color: CupertinoColors.destructiveRed,
                           ),
                         ),
-                        onTap: s.busy ? null : s.logout,
+                        onTap: s.accountActionsBlocked ? null : s.logout,
                       ),
                     ],
                   ),
@@ -1151,7 +1174,7 @@ class _AccountsTab extends StatelessWidget {
                 ],
               ),
             ),
-            if (s.busy)
+            if (s.accountOperationPending)
               Positioned.fill(
                 child: AbsorbPointer(
                   child: ColoredBox(

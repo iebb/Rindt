@@ -182,9 +182,13 @@ void main() {
       await tester.tap(find.byType(CupertinoSwitch));
       await tester.pumpAndSettle();
       await tapAction(tester, 'Save');
-      expect(requests, hasLength(1));
-      expect(requests.single.method, 'GET');
-      expect(requests.single.url.path, '/api/mobile/bootstrap');
+      expect(
+        requests,
+        isEmpty,
+        reason:
+            'Saving settings must not fetch or restore removed server accounts',
+      );
+      expect(find.text('Saved'), findsOneWidget);
       expect(
         nativeCalls
             .lastWhere((call) => call.method == 'configureBackend')
@@ -232,6 +236,31 @@ void main() {
       ]);
       expect(find.text('Synced'), findsOneWidget);
       expect(find.byIcon(CupertinoIcons.refresh), findsNothing);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'editing a saved form clears feedback while backend status updates do not',
+    (tester) async {
+      final state = await stateWith([_account]);
+      await openSettings(tester, state);
+      await tester.tap(find.byType(CupertinoSwitch));
+      await tester.pumpAndSettle();
+      await tapAction(tester, 'Save');
+      expect(find.text('Saved'), findsOneWidget);
+      state.iosBackend.updateStatus(nativeState);
+      await tester.pumpAndSettle();
+      expect(find.text('Saved'), findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, 1500));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(CupertinoTextFormFieldRow).at(1),
+        'changed-token',
+      );
+      await tester.pump();
+      expect(find.text('Saved'), findsNothing);
       await closeSettings(tester, state);
     },
     variant: TargetPlatformVariant({TargetPlatform.iOS}),

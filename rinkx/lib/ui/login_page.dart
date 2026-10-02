@@ -146,7 +146,9 @@ class _LoginPageState extends State<LoginPage> {
         leading: s.addingAccount
             ? CupertinoButton(
                 padding: EdgeInsets.zero,
-                onPressed: s.cancelAddAccount,
+                onPressed: s.accountOperationPending
+                    ? null
+                    : s.cancelAddAccount,
                 child: const Icon(CupertinoIcons.back),
               )
             : null,
@@ -171,13 +173,21 @@ class _LoginPageState extends State<LoginPage> {
             children: [
               if (supportsIosBackend && s.loginMobile == null) ...[
                 CupertinoButton.filled(
-                  onPressed: s.busy ? null : () => Navigator.of(context).push(
-                    CupertinoPageRoute<void>(builder: (_) => JochenSettingsPage(state: s, signIn: true)),
-                  ),
+                  onPressed: s.busy
+                      ? null
+                      : () => Navigator.of(context).push(
+                          CupertinoPageRoute<void>(
+                            builder: (_) =>
+                                JochenSettingsPage(state: s, signIn: true),
+                          ),
+                        ),
                   child: Text(l10n.jochenLogin),
                 ),
                 const SizedBox(height: 24),
-                Text(l10n.jochenPhoneLogin, style: const TextStyle(color: CupertinoColors.secondaryLabel)),
+                Text(
+                  l10n.jochenPhoneLogin,
+                  style: const TextStyle(color: CupertinoColors.secondaryLabel),
+                ),
                 const SizedBox(height: 12),
               ],
               Text(

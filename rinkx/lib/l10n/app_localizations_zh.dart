@@ -474,4 +474,10 @@ class L10nZh extends L10n {
 
   @override
   String get jochenPushService => '推送服务';
+
+  @override
+  String get jochenSaved => '已保存';
+
+  @override
+  String get accountOperationInProgress => '请等待当前操作完成';
 }

@@ -1020,6 +1020,18 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Push service'**
   String get jochenPushService;
+
+  /// No description provided for @jochenSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved'**
+  String get jochenSaved;
+
+  /// No description provided for @accountOperationInProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait for the current operation to finish'**
+  String get accountOperationInProgress;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {
