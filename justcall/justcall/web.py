@@ -55,6 +55,11 @@ from .web_sessions import AdminSessions, SESSION_SECONDS
 log = logging.getLogger(__name__)
 
 COOKIE_NAME = "justcall_admin"
+_FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect width="64" height="64" rx="18" fill="#137a4b"/>
+<text x="32" y="43" fill="#fff" text-anchor="middle"
+ font-family="Arial,Helvetica,sans-serif" font-size="32" font-weight="600">JC</text>
+</svg>"""
 
 
 @dataclasses.dataclass
@@ -71,7 +76,7 @@ class TelegramLogin:
 def _set_security_headers(response: web.StreamResponse) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; "
+        "default-src 'none'; img-src 'self' https: data:; style-src 'unsafe-inline'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -123,6 +128,7 @@ class WebAdmin:
         app.add_routes(
             [
                 web.get("/", self.index),
+                web.get("/favicon.svg", self.favicon),
                 web.get("/accounts", self.accounts_page),
                 web.get("/accounts/delete", self.delete_account_page),
                 web.post("/accounts/import", self.import_accounts),
@@ -183,6 +189,9 @@ class WebAdmin:
 
     async def health(self, _request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
+
+    async def favicon(self, _request: web.Request) -> web.Response:
+        return web.Response(text=_FAVICON_SVG, content_type="image/svg+xml")
 
     async def login_page(self, request: web.Request) -> web.Response:
         if self._session(request) is not None:
@@ -1082,6 +1091,7 @@ class WebAdmin:
     def _page(self, title: str, body: str, status: int = 200) -> web.Response:
         document = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} · Jochen</title>
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
         <style>{_CSS}</style></head><body><main>{body}
         <footer class="site-footer">Jochen {_h(__version__)}</footer></main></body></html>"""
         return web.Response(text=document, content_type="text/html", status=status)
