@@ -74,6 +74,7 @@ class AppState extends ChangeNotifier {
     : iosBackend = iosBackend ?? IosBackend(),
       vault = vault ?? Vault() {
     voice.onBackendStatus = this.iosBackend.updateStatus;
+    this.iosBackend.addListener(_backendChanged);
     _messageSubscription = voice.messages
         .asyncMap(_storeIncomingMessage)
         .listen(null);
@@ -112,6 +113,7 @@ class AppState extends ChangeNotifier {
   Map<String, String>? _freeCallSession;
   bool _restoringFreeCall = false;
   bool _changingBackend = false;
+  bool _disposed = false;
   final List<Map<String, dynamic>> _deferredMessages = [];
   final List<Map<String, dynamic>> _deferredCalls = [];
   final List<Map<String, dynamic>> _pendingToasts = [];
@@ -121,6 +123,13 @@ class AppState extends ChangeNotifier {
   bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
   bool get accountOperationPending => busy || _changingBackend;
   bool get accountActionsBlocked => accountOperationPending || voice.inCall;
+  bool get canDial =>
+      current != null &&
+      !accountActionsBlocked &&
+      !current!.loginExpired &&
+      !currentNeedsJochenSync &&
+      voice.loggedIn &&
+      routerStatusFor(current!).online;
   bool get currentNeedsJochenSync =>
       supportsIosBackend &&
       current != null &&
@@ -473,6 +482,20 @@ class AppState extends ChangeNotifier {
   }
 
   RouterAccountStatus routerStatusFor(SavedAccount account) {
+    if (usesIosBackend &&
+        account.jochenUrl == iosBackend.url &&
+        !account.pendingJochenSync &&
+        !iosBackend.connected) {
+      switch (iosBackend.connectionState) {
+        case 'connecting':
+        case 'reconnecting':
+          return const RouterAccountStatus('connecting');
+        case 'failed':
+          return RouterAccountStatus('failed', detail: iosBackend.errorCode);
+        default:
+          return const RouterAccountStatus('offline');
+      }
+    }
     final status = voice.accountStatuses[_messageAccountKey(account)];
     if (status != null) return status;
     if (account.mobile == current?.mobile) {
@@ -808,6 +831,10 @@ class AppState extends ChangeNotifier {
     await _guard(_refreshStatus);
   }
 
+  void _backendChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
   @visibleForTesting
   CloudClient createAccountClient(SavedAccount account) =>
       CloudClient(token: account.httpToken);
@@ -1037,7 +1064,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> dial(String number) async {
-    if (accountActionsBlocked) return false;
+    if (!canDial) return false;
     return await _guard(() => _dial(number)) ?? false;
   }
 
@@ -1089,7 +1116,7 @@ class AppState extends ChangeNotifier {
           );
         }
         if (voice.inCall || current?.e164 != account.e164) return false;
-        if (!await _connectVoiceSession(force: true)) return false;
+        if (!voice.loggedIn || !routerStatusFor(account).online) return false;
         started = await voice.dial(normalized, displayName: account.e164);
       }
     } on ApiException catch (error) {
@@ -1172,10 +1199,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<bool> _connectVoiceSession({bool force = false}) async {
+  Future<bool> _connectVoiceSession() async {
     final account = current;
     if (account == null) return false;
-    if (force && voice.loggedIn) await voice.logout();
     if (voice.loggedIn) return true;
     final e164 = account.e164;
     if (account.jochenUrl.isNotEmpty &&
@@ -1393,6 +1419,8 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    iosBackend.removeListener(_backendChanged);
     _toastTimer?.cancel();
     _pendingToasts.clear();
     _messageSubscription.cancel();

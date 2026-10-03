@@ -12,6 +12,12 @@ class RouterAccountStatus {
   final String detail;
 
   bool get online => state == 'online';
+  bool get connecting =>
+      state == 'connecting' ||
+      state == 'registering' ||
+      state == 'reconnecting';
+  bool get failed =>
+      state == 'failed' || (state == 'offline' && detail.isNotEmpty);
 }
 
 /// Voice session over Justalk Router (not IETF SIP on :10900).
@@ -53,6 +59,7 @@ class RouterSession {
   Duration get callDuration => _callClock.elapsed;
   bool answering = false;
   int _callRevision = 0;
+  int _accountRevision = 0;
   void Function(Map<String, dynamic>)? onBackendStatus;
 
   Future<dynamic> _onNativeMethod(MethodCall call) async {
@@ -66,9 +73,16 @@ class RouterSession {
       final state = '${event['state'] ?? 'offline'}';
       final detail = '${event['detail'] ?? ''}';
       if (accountKey == _activeAccountKey) {
+        if (state == 'online' || state == 'offline' || state == 'failed') {
+          _accountRevision++;
+        }
         loggedIn = state == 'online';
         status = state;
-        if (!loggedIn && detail.isNotEmpty) lastError = detail;
+        if (loggedIn) {
+          lastError = null;
+        } else if (detail.isNotEmpty) {
+          lastError = detail;
+        }
       }
       updateAccountStatus(accountKey, state, detail: detail);
     } else if (call.method == 'callState' && call.arguments is Map) {
@@ -179,37 +193,58 @@ class RouterSession {
   }) async {
     _activeAccountKey = accountKey;
     _historyAccountKey = historyAccountKey ?? accountKey;
+    loggedIn = false;
     status = 'connecting';
     lastError = null;
     updateAccountStatus(accountKey, 'connecting');
+    var accountRevision = _accountRevision;
     try {
+      final rootDer = await _rootDer();
+      accountRevision = _accountRevision;
       final result = await _native.invokeMapMethod<String, dynamic>('login', {
         'e164': e164,
         'password': csbToken,
         'sipPwd': sipPwd,
-        'rootDer': await _rootDer(),
+        'rootDer': rootDer,
         'accountKey': accountKey,
         'registerGateway': registerGateway,
       });
+      if (_activeAccountKey != accountKey) return false;
+      // A native account event can arrive before this older method reply.
+      // Keep its terminal state, including a disconnect after login succeeded.
+      if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = result?['loggedIn'] == true;
       status = '${result?['status'] ?? (loggedIn ? 'registered' : 'failed')}';
+      final detail = loggedIn
+          ? ''
+          : '${result?['detail'] ?? result?['error'] ?? ''}';
+      if (detail.isNotEmpty) lastError = detail;
       updateAccountStatus(
         accountKey,
         loggedIn
             ? 'online'
-            : (status == 'connecting' || status == 'offline')
+            : const {
+                'connecting',
+                'registering',
+                'reconnecting',
+                'offline',
+              }.contains(status)
             ? status
             : 'failed',
-        detail: loggedIn ? '' : status,
+        detail: detail,
       );
       return loggedIn;
     } on PlatformException catch (error) {
+      if (_activeAccountKey != accountKey) return false;
+      if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = false;
       status = 'failed';
       lastError = error.message ?? error.code;
       updateAccountStatus(accountKey, 'failed', detail: lastError ?? '');
       return false;
     } catch (error) {
+      if (_activeAccountKey != accountKey) return false;
+      if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = false;
       status = 'failed';
       lastError = '$error';

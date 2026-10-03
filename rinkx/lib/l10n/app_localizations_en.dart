@@ -292,13 +292,19 @@ class L10nEn extends L10n {
   String get routerOnline => 'Router online';
 
   @override
-  String get routerConnecting => 'Router connecting…';
+  String get routerConnecting => 'Router offline · Connecting…';
 
   @override
   String get routerOffline => 'Router offline';
 
   @override
-  String get routerFailed => 'Router failed';
+  String get callAvailable => 'Calls available';
+
+  @override
+  String get callUnavailable => 'Calls unavailable';
+
+  @override
+  String get routerFailed => 'Router offline · Connection failed';
 
   @override
   String get useAccount => 'Use';

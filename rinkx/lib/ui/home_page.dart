@@ -563,7 +563,16 @@ class _VoiceTabState extends State<_VoiceTab> {
   final number = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    number.addListener(_numberChanged);
+  }
+
+  void _numberChanged() => setState(() {});
+
+  @override
   void dispose() {
+    number.removeListener(_numberChanged);
     number.dispose();
     super.dispose();
   }
@@ -637,6 +646,17 @@ class _VoiceTabState extends State<_VoiceTab> {
       builder: (context, _) {
         final state = widget.state;
         final voice = state.voice;
+        final account = state.current;
+        final router = account == null
+            ? const RouterAccountStatus('offline')
+            : state.routerStatusFor(account);
+        final canCall =
+            account != null &&
+            voice.loggedIn &&
+            router.online &&
+            !account.loginExpired &&
+            !state.currentNeedsJochenSync;
+        final canDial = state.canDial && number.text.trim().isNotEmpty;
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
             backgroundColor: const Color(0xFFFFFFFF),
@@ -653,308 +673,331 @@ class _VoiceTabState extends State<_VoiceTab> {
               ),
             ),
           ),
-          child:
-              voice.inCall ||
-                  (voice.loggedIn &&
-                      !state.currentNeedsJochenSync &&
-                      state.current?.loginExpired != true)
-              ? SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
-                    child: Column(
-                      children: [
-                        if (voice.inCall)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              voice.callNumber,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 30,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          )
-                        else
-                          CupertinoTextField(
-                            controller: number,
-                            placeholder: l10n.enterNumber,
-                            readOnly: true,
-                            showCursor: true,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 30,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            decoration: null,
-                            suffix: Semantics(
-                              label: l10n.deleteDigit,
-                              button: true,
-                              child: CupertinoButton(
-                                padding: EdgeInsets.zero,
-                                onPressed: voice.inCall ? null : _backspace,
-                                child: const Icon(CupertinoIcons.delete_left),
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          height: 22,
-                          child: Text(
-                            _callStatus(l10n, voice.callState),
-                            style: TextStyle(
-                              color: voice.connectedCall
-                                  ? CupertinoColors.activeGreen
-                                  : CupertinoColors.secondaryLabel,
-                            ),
-                          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
+              child: Column(
+                children: [
+                  if (voice.inCall)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        voice.callNumber,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 30,
+                          fontWeight: FontWeight.w500,
                         ),
-                        if (voice.lastError != null && !voice.inCall)
+                      ),
+                    )
+                  else
+                    CupertinoTextField(
+                      controller: number,
+                      placeholder: l10n.enterNumber,
+                      readOnly: true,
+                      showCursor: true,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 30,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      decoration: null,
+                      suffix: Semantics(
+                        label: l10n.deleteDigit,
+                        button: true,
+                        child: CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: voice.inCall ? null : _backspace,
+                          child: const Icon(CupertinoIcons.delete_left),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  if (voice.inCall)
+                    SizedBox(
+                      height: 22,
+                      child: Text(
+                        _callStatus(l10n, voice.callState),
+                        style: TextStyle(
+                          color: voice.connectedCall
+                              ? CupertinoColors.activeGreen
+                              : CupertinoColors.secondaryLabel,
+                        ),
+                      ),
+                    )
+                  else
+                    _DialConnectionStatus(
+                      state: state,
+                      status: router,
+                      canCall: canCall,
+                    ),
+                  if (voice.lastError != null &&
+                      !voice.inCall &&
+                      !router.connecting)
+                    Text(
+                      voice.lastError!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: CupertinoColors.destructiveRed,
+                      ),
+                    ),
+                  if (!voice.inCall)
+                    SizedBox(
+                      height: 58,
+                      child: Row(
+                        children: [
                           Text(
-                            voice.lastError!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
+                            l10n.recentCalls,
                             style: const TextStyle(
                               fontSize: 13,
-                              color: CupertinoColors.destructiveRed,
+                              color: CupertinoColors.secondaryLabel,
                             ),
                           ),
-                        if (!voice.inCall)
-                          SizedBox(
-                            height: 58,
-                            child: Row(
-                              children: [
-                                Text(
-                                  l10n.recentCalls,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    color: CupertinoColors.secondaryLabel,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: state.callHistory.isEmpty
-                                      ? Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: Text(
-                                            l10n.noRecentCalls,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              color: CupertinoColors.systemGrey,
-                                            ),
-                                          ),
-                                        )
-                                      : ListView.separated(
-                                          scrollDirection: Axis.horizontal,
-                                          itemCount: state.callHistory.length,
-                                          separatorBuilder: (_, _) =>
-                                              const SizedBox(width: 7),
-                                          itemBuilder: (context, index) {
-                                            final call =
-                                                state.callHistory[index];
-                                            final value =
-                                                '${call['number'] ?? ''}';
-                                            final rawTime = call['time'];
-                                            final time = rawTime is int
-                                                ? rawTime
-                                                : int.tryParse('$rawTime') ?? 0;
-                                            return CupertinoButton(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 10,
-                                                    vertical: 5,
-                                                  ),
-                                              color:
-                                                  CupertinoColors.systemGrey6,
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                              onPressed: () =>
-                                                  _useHistory(value),
-                                              child: Column(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment.center,
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    value,
-                                                    style: const TextStyle(
-                                                      fontSize: 14,
-                                                      color:
-                                                          CupertinoColors.label,
-                                                    ),
-                                                  ),
-                                                  Text(
-                                                    _shortTime(context, time),
-                                                    style: const TextStyle(
-                                                      fontSize: 11,
-                                                      color: CupertinoColors
-                                                          .secondaryLabel,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            );
-                                          },
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: state.callHistory.isEmpty
+                                ? Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      l10n.noRecentCalls,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        color: CupertinoColors.systemGrey,
+                                      ),
+                                    ),
+                                  )
+                                : ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: state.callHistory.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: 7),
+                                    itemBuilder: (context, index) {
+                                      final call = state.callHistory[index];
+                                      final value = '${call['number'] ?? ''}';
+                                      final rawTime = call['time'];
+                                      final time = rawTime is int
+                                          ? rawTime
+                                          : int.tryParse('$rawTime') ?? 0;
+                                      return CupertinoButton(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 5,
                                         ),
-                                ),
-                              ],
-                            ),
+                                        color: CupertinoColors.systemGrey6,
+                                        borderRadius: BorderRadius.circular(12),
+                                        onPressed: () => _useHistory(value),
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              value,
+                                              style: const TextStyle(
+                                                fontSize: 14,
+                                                color: CupertinoColors.label,
+                                              ),
+                                            ),
+                                            Text(
+                                              _shortTime(context, time),
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: CupertinoColors
+                                                    .secondaryLabel,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
                           ),
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                            children: [
-                              _DialRow(
-                                keys: const [
-                                  ('1', ''),
-                                  ('2', 'ABC'),
-                                  ('3', 'DEF'),
-                                ],
-                                onPressed: _digit,
-                              ),
-                              _DialRow(
-                                keys: const [
-                                  ('4', 'GHI'),
-                                  ('5', 'JKL'),
-                                  ('6', 'MNO'),
-                                ],
-                                onPressed: _digit,
-                              ),
-                              _DialRow(
-                                keys: const [
-                                  ('7', 'PQRS'),
-                                  ('8', 'TUV'),
-                                  ('9', 'WXYZ'),
-                                ],
-                                onPressed: _digit,
-                              ),
-                              _DialRow(
-                                keys: const [('*', ''), ('0', '+'), ('#', '')],
-                                onPressed: _digit,
-                                onLongPressZero: () => _digit('+'),
-                              ),
-                            ],
-                          ),
+                        ],
+                      ),
+                    ),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _DialRow(
+                          keys: const [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
+                          onPressed: _digit,
                         ),
-                        if (voice.inCall)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 18),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                _CallControl(
-                                  icon: voice.muted
-                                      ? CupertinoIcons.mic_slash_fill
-                                      : CupertinoIcons.mic_fill,
-                                  label: l10n.mute,
-                                  selected: voice.muted,
-                                  onPressed: () => voice.setMuted(!voice.muted),
-                                ),
-                                _CallControl(
-                                  icon: voice.recording
-                                      ? CupertinoIcons.stop_circle_fill
-                                      : CupertinoIcons.recordingtape,
-                                  label: voice.recording
-                                      ? l10n.recording
-                                      : l10n.record,
-                                  selected: voice.recording,
-                                  onPressed: voice.connectedCall
-                                      ? () => voice.recording
-                                            ? voice.stopRecording()
-                                            : voice.startRecording()
-                                      : null,
-                                ),
-                                _CallControl(
-                                  icon: voice.speaker
-                                      ? CupertinoIcons.speaker_3_fill
-                                      : CupertinoIcons.speaker_2_fill,
-                                  label: l10n.speaker,
-                                  selected: voice.speaker,
-                                  onPressed: () =>
-                                      voice.setSpeaker(!voice.speaker),
-                                ),
-                              ],
-                            ),
-                          ),
-                        CupertinoButton(
-                          padding: EdgeInsets.zero,
-                          onPressed: voice.inCall
-                              ? voice.hangup
-                              : state.accountOperationPending
-                              ? null
-                              : () async {
-                                  FocusScope.of(context).unfocus();
-                                  await state.dial(number.text);
-                                },
-                          child: Container(
-                            width: 68,
-                            height: 68,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: voice.inCall
-                                  ? CupertinoColors.destructiveRed
-                                  : CupertinoColors.activeGreen,
-                            ),
-                            child: Icon(
-                              voice.inCall
-                                  ? CupertinoIcons.phone_down_fill
-                                  : CupertinoIcons.phone_fill,
-                              color: CupertinoColors.white,
-                              size: 31,
-                            ),
-                          ),
+                        _DialRow(
+                          keys: const [
+                            ('4', 'GHI'),
+                            ('5', 'JKL'),
+                            ('6', 'MNO'),
+                          ],
+                          onPressed: _digit,
+                        ),
+                        _DialRow(
+                          keys: const [
+                            ('7', 'PQRS'),
+                            ('8', 'TUV'),
+                            ('9', 'WXYZ'),
+                          ],
+                          onPressed: _digit,
+                        ),
+                        _DialRow(
+                          keys: const [('*', ''), ('0', '+'), ('#', '')],
+                          onPressed: _digit,
+                          onLongPressZero: () => _digit('+'),
                         ),
                       ],
                     ),
                   ),
-                )
-              : Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (state.current?.loginExpired == true) ...[
-                        CupertinoButton.filled(
-                          onPressed: () => state.beginRelogin(state.current!),
-                          child: Text(l10n.relogin),
-                        ),
-                      ] else if (state.currentNeedsJochenSync) ...[
-                        CupertinoButton.filled(
-                          onPressed: () => Navigator.of(context).push(
-                            CupertinoPageRoute<void>(
-                              builder: (_) => JochenSettingsPage(state: state),
-                            ),
+                  if (voice.inCall)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 18),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          _CallControl(
+                            icon: voice.muted
+                                ? CupertinoIcons.mic_slash_fill
+                                : CupertinoIcons.mic_fill,
+                            label: l10n.mute,
+                            selected: voice.muted,
+                            onPressed: () => voice.setMuted(!voice.muted),
                           ),
-                          child: Text(l10n.jochenUpload),
-                        ),
-                      ] else if (voice.status == 'connecting') ...[
-                        const CupertinoActivityIndicator(radius: 15),
-                        const SizedBox(height: 14),
-                        Text(
-                          l10n.voiceConnecting,
-                          style: const TextStyle(
-                            color: CupertinoColors.secondaryLabel,
+                          _CallControl(
+                            icon: voice.recording
+                                ? CupertinoIcons.stop_circle_fill
+                                : CupertinoIcons.recordingtape,
+                            label: voice.recording
+                                ? l10n.recording
+                                : l10n.record,
+                            selected: voice.recording,
+                            onPressed: voice.connectedCall
+                                ? () => voice.recording
+                                      ? voice.stopRecording()
+                                      : voice.startRecording()
+                                : null,
                           ),
-                        ),
-                      ] else ...[
-                        const Icon(
-                          CupertinoIcons.phone_down,
-                          color: CupertinoColors.secondaryLabel,
-                          size: 36,
-                        ),
-                        const SizedBox(height: 12),
-                        CupertinoButton(
-                          onPressed: state.busy ? null : state.connectVoice,
-                          child: Text(l10n.retry),
-                        ),
-                      ],
-                    ],
+                          _CallControl(
+                            icon: voice.speaker
+                                ? CupertinoIcons.speaker_3_fill
+                                : CupertinoIcons.speaker_2_fill,
+                            label: l10n.speaker,
+                            selected: voice.speaker,
+                            onPressed: () => voice.setSpeaker(!voice.speaker),
+                          ),
+                        ],
+                      ),
+                    ),
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: voice.inCall
+                        ? voice.hangup
+                        : !canDial
+                        ? null
+                        : () async {
+                            FocusScope.of(context).unfocus();
+                            await state.dial(number.text);
+                          },
+                    child: Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: voice.inCall
+                            ? CupertinoColors.destructiveRed
+                            : canDial
+                            ? CupertinoColors.activeGreen
+                            : CupertinoColors.systemGrey3,
+                      ),
+                      child: Icon(
+                        voice.inCall
+                            ? CupertinoIcons.phone_down_fill
+                            : CupertinoIcons.phone_fill,
+                        color: CupertinoColors.white,
+                        size: 31,
+                      ),
+                    ),
                   ),
-                ),
+                ],
+              ),
+            ),
+          ),
         );
       },
+    );
+  }
+}
+
+String _routerStatusLabel(L10n l10n, RouterAccountStatus status) {
+  if (status.online) return l10n.routerOnline;
+  if (status.connecting) return l10n.routerConnecting;
+  if (status.failed) return l10n.routerFailed;
+  return l10n.routerOffline;
+}
+
+class _DialConnectionStatus extends StatelessWidget {
+  const _DialConnectionStatus({
+    required this.state,
+    required this.status,
+    required this.canCall,
+  });
+
+  final AppState state;
+  final RouterAccountStatus status;
+  final bool canCall;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final expired = state.current?.loginExpired == true;
+    final needsSync = state.currentNeedsJochenSync;
+    final availability = expired
+        ? l10n.loginExpired
+        : needsSync
+        ? l10n.jochenPendingAccounts
+        : canCall
+        ? l10n.callAvailable
+        : l10n.callUnavailable;
+    final action = expired
+        ? l10n.relogin
+        : needsSync
+        ? l10n.jochenUpload
+        : l10n.retry;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            '${_routerStatusLabel(l10n, status)} · $availability',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              color: canCall
+                  ? CupertinoColors.activeGreen
+                  : CupertinoColors.secondaryLabel,
+            ),
+          ),
+        ),
+        if (!canCall && (!status.connecting || expired || needsSync))
+          CupertinoButton(
+            padding: const EdgeInsets.only(left: 12),
+            onPressed: state.accountActionsBlocked
+                ? null
+                : expired
+                ? () => state.beginRelogin(state.current!)
+                : needsSync
+                ? () => Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => JochenSettingsPage(state: state),
+                    ),
+                  )
+                : state.connectVoice,
+            child: Text(action, style: const TextStyle(fontSize: 13)),
+          ),
+      ],
     );
   }
 }
@@ -1296,20 +1339,15 @@ class _AccountConnectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    var label = switch (status.state) {
-      'online' => l10n.routerOnline,
-      'connecting' || 'registering' || 'reconnecting' => l10n.routerConnecting,
-      'failed' => l10n.routerFailed,
-      _ => l10n.routerOffline,
-    };
-    if (status.state == 'failed' && status.detail.isNotEmpty) {
+    var label = _routerStatusLabel(l10n, status);
+    if (status.failed && status.detail.isNotEmpty) {
       label = '$label: ${status.detail}';
     }
     final color = expired
         ? CupertinoColors.destructiveRed
         : status.online
         ? CupertinoColors.activeGreen
-        : status.state == 'failed'
+        : status.failed
         ? CupertinoColors.destructiveRed
         : CupertinoColors.secondaryLabel;
     return Row(

@@ -286,13 +286,19 @@ class L10nZh extends L10n {
   String get routerOnline => '路由已连接';
 
   @override
-  String get routerConnecting => '路由连接中…';
+  String get routerConnecting => '路由未连接 · 正在连接…';
 
   @override
   String get routerOffline => '路由未连接';
 
   @override
-  String get routerFailed => '路由连接失败';
+  String get callAvailable => '可通话';
+
+  @override
+  String get callUnavailable => '暂不可通话';
+
+  @override
+  String get routerFailed => '路由未连接 · 连接失败';
 
   @override
   String get useAccount => '切换';

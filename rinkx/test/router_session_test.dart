@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,17 +11,165 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
-  Future<void> event(Map<String, dynamic> value) async {
+  Future<void> event(
+    Map<String, dynamic> value, {
+    String method = 'callState',
+  }) async {
     final done = Completer<void>();
     await messenger.handlePlatformMessage(
       channel.name,
-      const StandardMethodCodec().encodeMethodCall(
-        MethodCall('callState', value),
-      ),
+      const StandardMethodCodec().encodeMethodCall(MethodCall(method, value)),
       (_) => done.complete(),
     );
     await done.future;
   }
+
+  setUp(() {
+    rootBundle.clear();
+    messenger.setMockMessageHandler(
+      'flutter/assets',
+      (_) async => ByteData.sublistView(
+        Uint8List.fromList(
+          utf8.encode(
+            '-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----',
+          ),
+        ),
+      ),
+    );
+  });
+  tearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    messenger.setMockMessageHandler('flutter/assets', null);
+    rootBundle.clear();
+  });
+
+  test('login waiting states do not become connection failures', () async {
+    final voice = RouterSession();
+    for (final state in [
+      'offline',
+      'connecting',
+      'registering',
+      'reconnecting',
+    ]) {
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => {'loggedIn': false, 'status': state},
+      );
+      expect(
+        await voice.login(
+          e164: '+8613800000001',
+          csbToken: '',
+          sipPwd: '',
+          accountKey: 'account',
+        ),
+        isFalse,
+      );
+      final status = voice.accountStatuses['account']!;
+      expect(status.state, state);
+      expect(status.detail, isEmpty);
+      expect(status.failed, isFalse);
+      expect(voice.lastError, isNull);
+    }
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'loggedIn': false,
+        'status': 'offline',
+        'detail': 'Connection lost',
+      },
+    );
+    await voice.login(
+      e164: '+8613800000001',
+      csbToken: '',
+      sipPwd: '',
+      accountKey: 'account',
+    );
+    expect(voice.accountStatuses['account']!.failed, isTrue);
+    expect(voice.lastError, 'Connection lost');
+    await messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('accountStatus', {
+          'accountKey': 'account',
+          'state': 'online',
+        }),
+      ),
+      (_) {},
+    );
+    expect(voice.loggedIn, isTrue);
+    expect(voice.lastError, isNull);
+    await voice.dispose();
+  });
+
+  test('late login replies retain newer terminal account events', () async {
+    for (final latestState in ['online', 'offline']) {
+      for (final failReply in [false, true]) {
+        final voice = RouterSession();
+        final entered = Completer<void>();
+        final response = Completer<Map<String, dynamic>>();
+        messenger.setMockMethodCallHandler(channel, (_) {
+          entered.complete();
+          return response.future;
+        });
+        final pending = voice.login(
+          e164: '+8613800000001',
+          csbToken: '',
+          sipPwd: '',
+          accountKey: 'account',
+        );
+        await entered.future;
+        await event({
+          'accountKey': 'account',
+          'state': latestState,
+          'detail': latestState == 'offline' ? 'Connection lost' : '',
+        }, method: 'accountStatus');
+        if (failReply) {
+          response.completeError(PlatformException(code: 'stale_login_error'));
+        } else {
+          response.complete({
+            'loggedIn': latestState != 'online',
+            'status': latestState == 'online' ? 'offline' : 'online',
+          });
+        }
+        expect(await pending, latestState == 'online');
+        expect(voice.status, latestState);
+        expect(voice.accountStatuses['account']!.state, latestState);
+        expect(
+          voice.lastError,
+          latestState == 'offline' ? 'Connection lost' : null,
+        );
+        await voice.dispose();
+      }
+    }
+  });
+
+  test(
+    'registration progress does not discard a successful login reply',
+    () async {
+      final voice = RouterSession();
+      final entered = Completer<void>();
+      final response = Completer<Map<String, dynamic>>();
+      messenger.setMockMethodCallHandler(channel, (_) {
+        entered.complete();
+        return response.future;
+      });
+      final pending = voice.login(
+        e164: '+8613800000001',
+        csbToken: '',
+        sipPwd: '',
+        accountKey: 'account',
+      );
+      await entered.future;
+      await event({
+        'accountKey': 'account',
+        'state': 'registering',
+      }, method: 'accountStatus');
+      response.complete({'loggedIn': true, 'status': 'registered'});
+      expect(await pending, isTrue);
+      expect(voice.accountStatuses['account']!.online, isTrue);
+      await voice.dispose();
+    },
+  );
 
   test(
     'incoming calls retain the receiving account, not the selected account',

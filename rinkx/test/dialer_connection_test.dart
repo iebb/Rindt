@@ -1,0 +1,152 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rinkx/app_state.dart';
+import 'package:rinkx/l10n/app_localizations.dart';
+import 'package:rinkx/models/account.dart';
+import 'package:rinkx/ui/home_page.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _DialState extends AppState {
+  final dialedNumbers = <String>[];
+
+  // This test exercises the dialer states, not startup asset or account I/O.
+  @override
+  Future<void> bootstrap() async {}
+
+  @override
+  Future<bool> dial(String number) async {
+    dialedNumbers.add(number);
+    return false;
+  }
+}
+
+void main() {
+  for (final size in [const Size(320, 667), const Size(390, 844)]) {
+    testWidgets(
+      'dialpad retains digits through connection changes at ${size.width} x ${size.height}',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        SharedPreferences.setMockInitialValues({});
+        const channel = MethodChannel('rinkx/voice');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => switch (call.method) {
+            'getBackend' => {'deviceId': 'test-device'},
+            _ => null,
+          },
+        );
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final state = _DialState();
+        await state.ready;
+        const account = SavedAccount(
+          mobile: '13800000001',
+          countryCode: '86',
+          httpToken: 'test-token',
+          accountId: 'first',
+        );
+        state.accounts = [account];
+        state.current = account;
+        state.voice.status = 'offline';
+        await tester.pumpWidget(
+          CupertinoApp(
+            locale: const Locale('en'),
+            localizationsDelegates: const [
+              L10n.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+            ],
+            supportedLocales: L10n.supportedLocales,
+            home: HomePage(state: state),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(CupertinoIcons.phone));
+        await tester.pumpAndSettle();
+        final dialIcon = find.byIcon(CupertinoIcons.phone_fill);
+        CupertinoButton dialButton() => tester.widget<CupertinoButton>(
+          find
+              .ancestor(of: dialIcon, matching: find.byType(CupertinoButton))
+              .first,
+        );
+        String number() => tester
+            .widget<CupertinoTextField>(find.byType(CupertinoTextField))
+            .controller!
+            .text;
+        Color? dialColor() =>
+            (tester
+                        .widget<Container>(
+                          find
+                              .ancestor(
+                                of: dialIcon,
+                                matching: find.byType(Container),
+                              )
+                              .first,
+                        )
+                        .decoration!
+                    as BoxDecoration)
+                .color;
+        expect(find.textContaining('Router offline'), findsOneWidget);
+        expect(dialButton().onPressed, isNull);
+        expect(dialColor(), CupertinoColors.systemGrey3);
+        await tester.tap(find.text('1'));
+        await tester.tap(find.text('0'));
+        await tester.tap(find.text('8'));
+        await tester.pump();
+        expect(number(), '108');
+        await tester.tap(dialIcon);
+        expect(state.dialedNumbers, isEmpty);
+
+        Future<void> router(String value, {String detail = ''}) async {
+          state.voice.loggedIn = value == 'online';
+          state.voice.status = value;
+          state.voice.updateAccountStatus('first', value, detail: detail);
+          await tester.pumpAndSettle();
+        }
+
+        await router('connecting');
+        expect(find.textContaining('Connecting…'), findsOneWidget);
+        expect(find.text('Retry'), findsNothing);
+        expect(dialButton().onPressed, isNull);
+        await tester.tap(find.text('6'));
+        await tester.pump();
+        expect(number(), '1086');
+
+        await router('offline', detail: 'Connection lost');
+        expect(find.textContaining('Connection failed'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+        expect(dialButton().onPressed, isNull);
+        await tester.tap(find.byIcon(CupertinoIcons.delete_left));
+        await tester.pump();
+        expect(number(), '108');
+
+        await router('online');
+        expect(find.textContaining('Calls available'), findsOneWidget);
+        expect(dialButton().onPressed, isNotNull);
+        expect(dialColor(), CupertinoColors.activeGreen);
+        await tester.tap(find.byIcon(CupertinoIcons.chat_bubble_2));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(CupertinoIcons.phone));
+        await tester.pumpAndSettle();
+        expect(number(), '108');
+        await tester.tap(dialIcon);
+        expect(state.dialedNumbers, ['108']);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        state.dispose();
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
+  }
+}

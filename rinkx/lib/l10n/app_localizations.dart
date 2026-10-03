@@ -646,7 +646,7 @@ abstract class L10n {
   /// No description provided for @routerConnecting.
   ///
   /// In en, this message translates to:
-  /// **'Router connecting…'**
+  /// **'Router offline · Connecting…'**
   String get routerConnecting;
 
   /// No description provided for @routerOffline.
@@ -655,10 +655,22 @@ abstract class L10n {
   /// **'Router offline'**
   String get routerOffline;
 
+  /// No description provided for @callAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Calls available'**
+  String get callAvailable;
+
+  /// No description provided for @callUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Calls unavailable'**
+  String get callUnavailable;
+
   /// No description provided for @routerFailed.
   ///
   /// In en, this message translates to:
-  /// **'Router failed'**
+  /// **'Router offline · Connection failed'**
   String get routerFailed;
 
   /// No description provided for @useAccount.
