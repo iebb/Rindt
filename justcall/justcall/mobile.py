@@ -21,7 +21,7 @@ from aiohttp import WSMsgType, web
 from .apns import APNsError, APNsProvider
 from .accounts import (
     MAX_ACCOUNT_IMPORT_BYTES,
-    load_account_document,
+    load_configured_account_document,
     load_account_document_from_value,
     merge_account_document,
     save_account_document,
@@ -150,13 +150,10 @@ class MobileBackend:
     async def bootstrap(self, request: web.Request) -> web.Response:
         self._authorize(request)
         self._require_available()
-        if not self.config.accounts.is_file():
-            accounts = []
-        else:
-            try:
-                _, accounts = load_account_document(self.config.accounts, allow_empty=True)
-            except ValueError as error:
-                raise web.HTTPBadRequest(text=str(error)) from error
+        try:
+            _, accounts = load_configured_account_document(self.config.accounts)
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
         # Bootstrap does not register a device or alter its existing subscriptions.
         return web.json_response({"accounts": accounts}, headers={"Cache-Control": "no-store"})
 
@@ -171,10 +168,7 @@ class MobileBackend:
                 raise ValueError("账户文件不能超过 512 KB")
             _, incoming = load_account_document_from_value(json.loads(raw))
             validate_mobile_import(incoming)
-            if self.config.accounts.is_file():
-                document, _ = load_account_document(self.config.accounts, allow_empty=True)
-            else:
-                document = {"app": "rindt", "accounts": []}
+            document, _ = load_configured_account_document(self.config.accounts)
             document = merge_account_document(document, incoming, preserve_display_metadata=True)
         except (UnicodeDecodeError, ValueError, TypeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
@@ -211,7 +205,14 @@ class MobileBackend:
             if environment not in {"sandbox", "production"}:
                 raise ValueError("environment must be sandbox or production")
             accounts = value.get("accounts", [])
-            if not isinstance(accounts, list) or any(not isinstance(account, str) or account not in self.accounts for account in accounts):
+            previous = self.devices.get(device_id)
+            # A web deletion must not prevent an existing phone from reconnecting.
+            # Retain its requested subscriptions until it syncs; snapshots only
+            # expose accounts that still exist, including an empty list.
+            known_accounts = set(self.accounts)
+            if previous:
+                known_accounts.update(previous["accounts"])
+            if not isinstance(accounts, list) or any(not isinstance(account, str) or account not in known_accounts for account in accounts):
                 raise ValueError("accounts must name imported Jochen accounts in E.164 format")
             tokens = {}
             for field in ("apns_token", "voip_token"):
@@ -219,7 +220,6 @@ class MobileBackend:
                 if token and not re.fullmatch(r"[0-9a-f]{32,256}", token):
                     raise ValueError(f"{field} is invalid")
                 tokens[field] = token
-            previous = self.devices.get(device_id)
             self._require_available()
             if previous and set(previous["accounts"]) != set(accounts) and (
                 device_id in self.owners.values() or device_id in self.outgoing.values()
@@ -571,7 +571,7 @@ class MobileBackend:
 
     def status(self) -> dict:
         return {"enabled": self.config.mobile.enabled, "connected_devices": len(self.connections), "devices": [
-            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": device.get("accounts", []), "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token"))}
+            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": [account for account in device.get("accounts", []) if account in self.accounts], "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token"))}
             for device_id, device in self.devices.items()
         ]}
 

@@ -160,8 +160,7 @@ def test_settings_can_be_saved_before_accounts_and_runtime_files_exist(tmp_path)
         for path in (config.accounts, config.monitor, config.ca):
             path.unlink()
         validate_settings(config)
-        with pytest.raises(ValueError, match="accounts export not found"):
-            validate_runtime(config)
+        validate_runtime(config)
         admin, client, csrf = await logged_in_admin(config)
         try:
             response = await client.post("/save", data=form(csrf, new_password="first-new-password", confirm_password="first-new-password"))

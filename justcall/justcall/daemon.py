@@ -9,6 +9,7 @@ import pathlib
 import sqlite3
 from typing import Any
 
+from .accounts import load_configured_account_document
 from .config import Config, load_config, telegram_enabled, validate_runtime
 from .mobile import MobileBackend
 from .notifications import NotificationManager
@@ -172,6 +173,13 @@ class _NoTelegramSink:
 
 async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdmin | None = None) -> None:
     validate_runtime(config)
+    _, accounts = load_configured_account_document(config.accounts)
+    if not accounts:
+        # Keep the web/mobile API alive. Importing an account requests a reload
+        # and cancels this idle bridge; the new bridge then starts the monitor.
+        log.info("No Rindt accounts configured; waiting for an account upload")
+        await asyncio.Event().wait()
+        return
     deliveries = DeliveryStore(config.session.parent / "events.sqlite3")
     sink = TelegramSink(config, deliveries) if telegram_enabled(config) else _NoTelegramSink()
     if isinstance(sink, TelegramSink):

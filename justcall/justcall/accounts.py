@@ -10,6 +10,14 @@ import tempfile
 MAX_ACCOUNT_IMPORT_BYTES = 512 * 1024
 
 
+def load_configured_account_document(path: pathlib.Path) -> tuple[dict, list[dict]]:
+    """A server without an account file is waiting for its first account."""
+    if not path.exists():
+        document = {"app": "rindt", "accounts": []}
+        return document, document["accounts"]
+    return load_account_document(path, allow_empty=True)
+
+
 def load_account_document(path: pathlib.Path, *, allow_empty: bool = False) -> tuple[dict, list[dict]]:
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))

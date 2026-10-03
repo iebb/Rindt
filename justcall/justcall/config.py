@@ -8,6 +8,8 @@ import secrets
 import tempfile
 import tomllib
 
+from .accounts import load_configured_account_document
+
 
 @dataclasses.dataclass(frozen=True)
 class WebConfig:
@@ -182,8 +184,9 @@ def load_config(path: str | pathlib.Path) -> Config:
 
 def validate_runtime(config: Config) -> None:
     validate_settings(config)
-    if not config.accounts.is_file():
-        raise ValueError(f"accounts export not found: {config.accounts}")
+    _, accounts = load_configured_account_document(config.accounts)
+    if not accounts:
+        return
     if not config.monitor.is_file():
         raise ValueError(f"monitor binary not found: {config.monitor}")
     if not config.ca.is_file():

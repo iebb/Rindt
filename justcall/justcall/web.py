@@ -41,6 +41,7 @@ from .notifications import send_bark
 from . import __version__
 from .accounts import (
     MAX_ACCOUNT_IMPORT_BYTES,
+    load_configured_account_document,
     account_key as _account_key,
     load_account_document,
     load_account_document_from_value,
@@ -219,7 +220,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         try:
-            _, accounts = load_account_document(self.config.accounts)
+            _, accounts = load_configured_account_document(self.config.accounts)
             error = ""
         except ValueError as load_error:
             accounts = []
@@ -252,7 +253,7 @@ class WebAdmin:
                 document = incoming_document
             elif mode == "merge":
                 try:
-                    document, existing = load_account_document(self.config.accounts)
+                    document, existing = load_configured_account_document(self.config.accounts)
                 except ValueError:
                     document, existing = {"app": "rindt", "accounts": []}, []
                 document = merge_account_document(document, incoming)
@@ -322,8 +323,6 @@ class WebAdmin:
             if action == "delete":
                 if not secrets.compare_digest(str(form.get("confirm", "")), "delete"):
                     raise ValueError("请先确认删除账户")
-                if len(accounts) == 1:
-                    raise ValueError("至少需要保留一个账户")
                 accounts.pop(index)
             elif action == "update":
                 label = str(form.get("label", "")).strip()
@@ -791,7 +790,7 @@ class WebAdmin:
                 <button name="action" value="update">保存</button>
                 <a class="button danger" href="/accounts/delete?index={index}">删除</a></div></form>"""
             )
-        account_list = "".join(cards) or '<p class="empty">暂无账户</p>'
+        account_list = "".join(cards) or '<p class="empty">暂无账户。可在 Rindt 中连接此服务器并上传账户，或在下方导入。</p>'
         return f"""{self._navigation("accounts", csrf)}{_error(error)}{_notice(notice)}
         <section class="page-intro"><h1>账户管理</h1><p>当前共有 {len(accounts)} 个账户。敏感凭据不会显示在网页中。</p></section>
         <section class="account-list">{account_list}</section>
