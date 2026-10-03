@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import 'api/client.dart';
 import 'crypto/codec.dart';
@@ -69,12 +70,13 @@ List<SavedAccount> mergeJochenAccounts(
   ];
 }
 
-class AppState extends ChangeNotifier {
+class AppState extends ChangeNotifier with WidgetsBindingObserver {
   AppState({IosBackend? iosBackend, Vault? vault})
     : iosBackend = iosBackend ?? IosBackend(),
       vault = vault ?? Vault() {
     voice.onBackendStatus = this.iosBackend.updateStatus;
     this.iosBackend.addListener(_backendChanged);
+    WidgetsBinding.instance.addObserver(this);
     _messageSubscription = voice.messages
         .asyncMap(_storeIncomingMessage)
         .listen(null);
@@ -114,6 +116,8 @@ class AppState extends ChangeNotifier {
   bool _restoringFreeCall = false;
   bool _changingBackend = false;
   bool _disposed = false;
+  Future<void>? _parkingRefresh;
+  int _parkingRevision = 0;
   final List<Map<String, dynamic>> _deferredMessages = [];
   final List<Map<String, dynamic>> _deferredCalls = [];
   final List<Map<String, dynamic>> _pendingToasts = [];
@@ -212,7 +216,10 @@ class AppState extends ChangeNotifier {
     if (current != null) {
       await _importHistory();
       await _connectCachedVoice();
-      if (!usesIosBackend) await refreshStatus();
+      if (!usesIosBackend) {
+        await refreshStatus();
+      }
+      await refreshParkingStatus();
     } else {
       await _syncSmsAccounts();
     }
@@ -835,6 +842,98 @@ class AppState extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ready.then((_) => refreshParkingStatus()));
+    }
+  }
+
+  /// Refresh display state only. Hosting changes require an explicit setForward.
+  Future<void> refreshParkingStatus() {
+    if (_disposed || accountActionsBlocked || addingAccount) {
+      return Future<void>.value();
+    }
+    return _parkingRefresh ??= _refreshParkingStatus().whenComplete(() {
+      _parkingRefresh = null;
+    });
+  }
+
+  Future<String?> _readParkingState(SavedAccount account) async {
+    final client = createAccountClient(account);
+    String? value(Map<String, dynamic> result) {
+      final state = '${result['cs_forward'] ?? ''}';
+      return const {'0', '1', '2'}.contains(state) ? state : null;
+    }
+
+    try {
+      if (account.deviceId.isNotEmpty) {
+        try {
+          final result = await client
+              .getCallStatus(account.deviceId)
+              .timeout(const Duration(seconds: 10));
+          final state = value(result);
+          if (state != null) return state;
+        } catch (_) {
+          // Keep the cached value unless a status query succeeds.
+        }
+      }
+      try {
+        return value(
+          await client.getShowPhoneInfo().timeout(const Duration(seconds: 10)),
+        );
+      } catch (_) {
+        return null;
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> _refreshParkingStatus() async {
+    final revision = _parkingRevision;
+    final targets = accounts
+        .where((a) => !a.loginExpired && a.httpToken.isNotEmpty)
+        .toList();
+    final results = await Future.wait(targets.map(_readParkingState));
+    if (_disposed ||
+        revision != _parkingRevision ||
+        accountActionsBlocked ||
+        addingAccount) {
+      return;
+    }
+    var changed = false;
+    final updated = [...accounts];
+    for (var i = 0; i < targets.length; i++) {
+      final value = results[i];
+      if (value == null) continue;
+      final target = targets[i];
+      final index = updated.indexWhere(
+        (a) =>
+            a.e164 == target.e164 &&
+            a.httpToken == target.httpToken &&
+            a.deviceId == target.deviceId &&
+            a.jochenUrl == target.jochenUrl,
+      );
+      if (index < 0) continue;
+      if (current?.e164 == target.e164) {
+        callStatus = {...callStatus, 'cs_forward': value};
+        showPhone = {...showPhone, 'cs_forward': value};
+      }
+      if (updated[index].csForward != value) {
+        updated[index] = updated[index].copyWith(csForward: value);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    accounts = updated;
+    if (current != null) {
+      current = updated.where((a) => a.e164 == current!.e164).firstOrNull;
+    }
+    notifyListeners();
+    await vault.saveAll(updated);
+  }
+
   @visibleForTesting
   CloudClient createAccountClient(SavedAccount account) =>
       CloudClient(token: account.httpToken);
@@ -950,6 +1049,8 @@ class AppState extends ChangeNotifier {
     if (accountActionsBlocked) return false;
     final target = account ?? current;
     if (target == null) return false;
+    // A late status response must not undo a newer user choice.
+    _parkingRevision++;
     if (current?.mobile != target.mobile) {
       await switchAccount(target);
       if (current?.e164 != target.e164) return false;
@@ -969,7 +1070,12 @@ class AppState extends ChangeNotifier {
         return false;
       }
 
-      await api.setVoip(on ? '2' : '1', device);
+      final client = createAccountClient(current!);
+      try {
+        await client.setVoip(on ? '2' : '1', device);
+      } finally {
+        client.close();
+      }
       current = current!.copyWith(csForward: on ? '2' : '1');
       await _saveCurrent();
       await _syncSmsAccounts();
@@ -1420,6 +1526,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     iosBackend.removeListener(_backendChanged);
     _toastTimer?.cancel();
     _pendingToasts.clear();
