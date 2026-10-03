@@ -191,6 +191,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     final actionBlocked = _busy || widget.state.accountActionsBlocked;
     final url = IosBackend.normalizeUrl(_url.text) ?? _url.text.trim();
     final uploadAccounts = widget.state.accountsForJochenUpload(url);
+    final serverAccounts = widget.state.accounts
+        .where((a) => a.jochenUrl == backend.url && !a.pendingJochenSync)
+        .toList();
     final canUpload = !widget.signIn && uploadAccounts.isNotEmpty;
     final changed =
         url != backend.url ||
@@ -295,9 +298,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
               CupertinoFormSection.insetGrouped(
                 header: Text(l.jochenAccounts),
                 children: [
-                  for (final account in widget.state.accounts.where(
-                    (a) => a.jochenUrl == backend.url && !a.pendingJochenSync,
-                  ))
+                  if (serverAccounts.isEmpty)
+                    CupertinoListTile(title: Text(l.jochenNoAccounts)),
+                  for (final account in serverAccounts)
                     CupertinoListTile(
                       title: Text(account.display),
                       subtitle: Text(account.e164),
@@ -349,6 +352,16 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                       ? l.jochenUpload
                       : l.jochenUploadAndConnect,
                 ),
+              ),
+            if (backend.configured && widget.state.accounts.isEmpty)
+              CupertinoButton(
+                onPressed: actionBlocked
+                    ? null
+                    : () {
+                        widget.state.beginAddAccount();
+                        Navigator.of(context).pop();
+                      },
+                child: Text(l.jochenPhoneLogin),
               ),
             if (backend.configured)
               CupertinoButton(

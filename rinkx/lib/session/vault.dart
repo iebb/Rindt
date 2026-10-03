@@ -93,9 +93,13 @@ class Vault {
     }
   }
 
-  Future<void> setActive(String mobile) async {
+  Future<void> setActive(String? mobile) async {
     final p = await _prefs;
-    await p.setString(_activeKey, mobile);
+    if (mobile == null) {
+      await p.remove(_activeKey);
+    } else {
+      await p.setString(_activeKey, mobile);
+    }
   }
 
   Future<SavedAccount?> active() async {

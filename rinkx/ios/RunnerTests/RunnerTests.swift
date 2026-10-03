@@ -171,6 +171,24 @@ final class RunnerTests: XCTestCase {
     backend.disconnect(); stub.session.invalidateAndCancel()
   }
 
+  func testEmptyBackendSnapshotClearsDeletedAccountReadiness() {
+    let stub = stubSession(statuses: [401])
+    let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: stub.session)
+    let bridge = VoiceBridge(backend: backend)
+    backend.connect()
+    bridge.event(["type": "ready", "account": "+85212345678"])
+    bridge.event(["type": "snapshot", "accounts": [], "calls": []])
+    var response: [String: Any]?
+    let login = FlutterMethodCall(methodName: "login", arguments: ["e164": "+85212345678", "accountKey": "saved-account"])
+    bridge.handle(login) { response = $0 as? [String: Any] }
+    XCTAssertEqual(response?["loggedIn"] as? Bool, false)
+    XCTAssertEqual(response?["status"] as? String, "offline")
+    bridge.event(["type": "snapshot", "accounts": [["account": "+85212345678", "state": "ready"]], "calls": []])
+    bridge.handle(login) { response = $0 as? [String: Any] }
+    XCTAssertEqual(response?["loggedIn"] as? Bool, true)
+    backend.disconnect(); stub.session.invalidateAndCancel()
+  }
+
   func testPushRegistrationFailureSurvivesStatusRefreshUntilRegistrationSucceeds() {
     let previous = UserDefaults.standard.object(forKey: "rinkx.apns")
     defer { UserDefaults.standard.set(previous, forKey: "rinkx.apns") }
@@ -256,7 +274,8 @@ final class RunnerTests: XCTestCase {
     backend.onStatus?()
     XCTAssertTrue(bridge.current === call, "A brief disconnect must allow recovery")
     let ended = expectation(for: NSPredicate { _, _ in bridge.current == nil }, evaluatedWith: nil)
-    wait(for: [ended], timeout: 1)
+    // Predicate expectations poll periodically; allow more than one interval.
+    wait(for: [ended], timeout: 3)
     XCTAssertEqual(call.state, "ended")
   }
 

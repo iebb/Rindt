@@ -333,7 +333,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     let account = event["account"] as? String ?? selected
     switch type {
     case "snapshot":
-      for status in event["accounts"] as? [[String: Any]] ?? [] {
+      let statuses = event["accounts"] as? [[String: Any]] ?? []
+      let present = Set(statuses.compactMap { $0["account"] as? String })
+      for number in Array(online) where usesBackend(number) && !present.contains(number) {
+        emitStatus(number, state: "offline")
+      }
+      for status in statuses {
         let number = status["account"] as? String ?? ""
         let state = status["state"] as? String ?? "offline"
         emitStatus(number, state: ["ready", "online"].contains(state) ? "online" : state)

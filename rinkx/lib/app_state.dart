@@ -361,7 +361,6 @@ class AppState extends ChangeNotifier {
         }
         remote = await iosBackend.uploadAccounts(normalized, token, prepared);
       }
-      if (remote.isEmpty) throw PlatformException(code: 'no_server_accounts');
       if (voice.inCall) throw PlatformException(code: 'call_in_progress');
       await iosBackend.configure(
         url: normalized,
@@ -381,19 +380,29 @@ class AppState extends ChangeNotifier {
       );
       current =
           accounts
-              .where((a) => a.e164 == previous && a.jochenUrl == normalized)
+              .where(
+                (a) =>
+                    a.e164 == previous &&
+                    (remote.isEmpty || a.jochenUrl == normalized),
+              )
               .firstOrNull ??
-          accounts.firstWhere((a) => a.jochenUrl == normalized);
+          accounts.where((a) => a.jochenUrl == normalized).firstOrNull ??
+          accounts.where((a) => a.e164 == previous).firstOrNull ??
+          accounts.firstOrNull;
       await vault.saveAll(accounts);
-      await vault.setActive(current!.mobile);
-      api.token = current!.httpToken;
+      await vault.setActive(current?.mobile);
+      api.token = current?.httpToken;
       addingAccount = false;
       loginMobile = null;
       callStatus = {};
       showPhone = {};
       voipStatus = {};
-      records = await vault.loadMessages(_messageAccountKey(current!));
-      callHistory = await vault.loadCalls(_messageAccountKey(current!));
+      records = current == null
+          ? []
+          : await vault.loadMessages(_messageAccountKey(current!));
+      callHistory = current == null
+          ? []
+          : await vault.loadCalls(_messageAccountKey(current!));
       await voice.logout();
       await _connectCachedVoice();
       await _syncSmsAccounts();

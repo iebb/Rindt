@@ -177,11 +177,15 @@ class _LoginPageState extends State<LoginPage> {
                       ? null
                       : () => Navigator.of(context).push(
                           CupertinoPageRoute<void>(
-                            builder: (_) =>
-                                JochenSettingsPage(state: s, signIn: true),
+                            builder: (_) => JochenSettingsPage(
+                              state: s,
+                              signIn: !s.usesIosBackend,
+                            ),
                           ),
                         ),
-                  child: Text(l10n.jochenLogin),
+                  child: Text(
+                    s.usesIosBackend ? l10n.jochenServer : l10n.jochenLogin,
+                  ),
                 ),
                 const SizedBox(height: 24),
                 Text(

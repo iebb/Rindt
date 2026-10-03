@@ -10,6 +10,7 @@ import 'package:rinkx/app_state.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
 import 'package:rinkx/models/account.dart';
 import 'package:rinkx/ui/jochen_settings_page.dart';
+import 'package:rinkx/ui/login_page.dart';
 import 'package:rinkx/voice/ios_backend.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -92,7 +93,7 @@ void main() {
     final state = AppState(iosBackend: backend);
     await state.ready;
     state.accounts = accounts;
-    state.current = accounts.first;
+    state.current = accounts.firstOrNull;
     await state.vault.saveAll(accounts);
     return state;
   }
@@ -162,6 +163,63 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('Unavailable'), findsNothing);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'empty connected server can sync and offers phone sign-in',
+    (tester) async {
+      nativeState['accounts'] = <String>[];
+      remoteAccounts = [];
+      final state = await stateWith([]);
+      await openSettings(tester, state);
+      expect(find.text('No accounts on this server'), findsOneWidget);
+      expect(find.text('Connected'), findsOneWidget);
+      await tapAction(tester, 'Sync server accounts');
+      expect(find.text('Synced'), findsOneWidget);
+      expect(state.iosBackend.configured, true);
+      expect(state.current, isNull);
+      await tapAction(tester, 'Phone sign-in');
+      expect(state.addingAccount, true);
+      expect(find.text('Open settings'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'paired accountless login page keeps server settings accessible',
+    (tester) async {
+      nativeState['accounts'] = <String>[];
+      remoteAccounts = [];
+      final state = await stateWith([]);
+      await tester.pumpWidget(
+        CupertinoApp(
+          locale: const Locale('en'),
+          localizationsDelegates: const [
+            L10n.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: L10n.supportedLocales,
+          home: LoginPage(state: state),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Sign in with Jochen'), findsNothing);
+      expect(find.text('Phone sign-in'), findsOneWidget);
+      await tester.tap(find.text('Jochen server'));
+      await tester.pumpAndSettle();
+      expect(find.text('No accounts on this server'), findsOneWidget);
+      await tapAction(tester, 'Sync server accounts');
+      expect(find.text('Synced'), findsOneWidget);
+      await tapAction(tester, 'Phone sign-in');
+      expect(find.text('No accounts on this server'), findsNothing);
+      expect(state.addingAccount, true);
+      expect(tester.takeException(), isNull);
       await closeSettings(tester, state);
     },
     variant: TargetPlatformVariant({TargetPlatform.iOS}),

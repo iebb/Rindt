@@ -162,6 +162,137 @@ void main() {
     },
   );
 
+  for (final localBeforeConnection in [false, true]) {
+    test(
+      'empty server connects and accepts the first account, local before connection: $localBeforeConnection',
+      () async {
+        var remote = <SavedAccount>[];
+        final requests = <http.Request>[];
+        final backend = IosBackend(
+          client: MockClient((request) async {
+            requests.add(request);
+            if (request.method == 'POST') {
+              expect(request.url.path, '/api/mobile/accounts/import');
+              final uploaded = jsonDecode(request.body)['accounts'] as List;
+              expect(uploaded, hasLength(1));
+              expect(uploaded.single['http_token'], serverAccount.httpToken);
+              remote = [serverAccount];
+            }
+            return http.Response(
+              jsonEncode({'accounts': remote.map((a) => a.toJson()).toList()}),
+              200,
+            );
+          }),
+        );
+        final state = AppState(iosBackend: backend);
+        await state.ready;
+        if (localBeforeConnection) {
+          state.accounts = [serverAccount];
+          state.current = serverAccount;
+          await state.vault.saveAll(state.accounts);
+        }
+        await state.connectJochen(
+          url: serverUrl,
+          token: 'pairing-token',
+          callkitEnabled: true,
+        );
+        expect(backend.connected, true);
+        expect(backend.accountNumbers, isEmpty);
+        expect(state.current, localBeforeConnection ? serverAccount : isNull);
+        expect(nativeCalls.where((c) => c.method == 'login'), isEmpty);
+        if (!localBeforeConnection) {
+          // Credentials obtained after pairing stay local until explicit upload.
+          final local = serverAccount.copyWith(pendingJochenSync: true);
+          state.accounts = [local];
+          state.current = local;
+          await state.vault.saveAll(state.accounts);
+        }
+        expect(state.accountsForJochenUpload(serverUrl), hasLength(1));
+        await state.connectJochen(
+          url: serverUrl,
+          token: 'pairing-token',
+          callkitEnabled: true,
+          upload: true,
+        );
+        expect(requests.where((r) => r.method == 'POST'), hasLength(1));
+        expect(state.current!.jochenUrl, serverUrl);
+        expect(state.current!.pendingJochenSync, false);
+        expect(backend.accountNumbers, [serverAccount.e164]);
+        expect((await state.vault.active())!.e164, serverAccount.e164);
+        final login = nativeCalls.lastWhere((c) => c.method == 'login');
+        expect(login.arguments['password'], '');
+        expect(login.arguments['sipPwd'], '');
+        state.dispose();
+      },
+    );
+  }
+
+  for (final keepPending in [false, true]) {
+    test(
+      'syncing after the last server account is deleted keeps pairing and pending accounts: $keepPending',
+      () async {
+        var remote = [serverAccount];
+        final backend = IosBackend(
+          client: MockClient(
+            (_) async => http.Response(
+              jsonEncode({'accounts': remote.map((a) => a.toJson()).toList()}),
+              200,
+            ),
+          ),
+        );
+        final state = AppState(iosBackend: backend);
+        await state.ready;
+        await state.connectJochen(
+          url: serverUrl,
+          token: 'pairing-token',
+          callkitEnabled: true,
+        );
+        const pending = SavedAccount(
+          mobile: '13900000002',
+          countryCode: '86',
+          httpToken: 'new-local-token',
+          sipPasswordEnc: 'new-local-sip',
+          pendingJochenSync: true,
+        );
+        if (keepPending) {
+          state.accounts.add(pending);
+          state.current = pending;
+        }
+        state.records = [
+          {'messageId': 'old-message'},
+        ];
+        state.callHistory = [
+          {'id': 'old-call'},
+        ];
+        await state.vault.saveAll(state.accounts);
+        remote = [];
+        nativeCalls.clear();
+        await state.connectJochen(
+          url: serverUrl,
+          token: 'pairing-token',
+          callkitEnabled: true,
+        );
+        expect(backend.configured, true);
+        expect(backend.connected, true);
+        expect(backend.accountNumbers, isEmpty);
+        expect(state.accounts, keepPending ? [pending] : isEmpty);
+        expect(state.current, keepPending ? pending : isNull);
+        expect(state.api.token, keepPending ? pending.httpToken : isNull);
+        expect(await state.vault.active(), keepPending ? isNotNull : isNull);
+        expect(state.records, isEmpty);
+        expect(state.callHistory, isEmpty);
+        expect(nativeCalls.where((c) => c.method == 'login'), isEmpty);
+        expect(
+          nativeCalls
+              .lastWhere((c) => c.method == 'syncBackendAccounts')
+              .arguments['accounts'],
+          isEmpty,
+        );
+        state.dispose();
+      },
+    );
+  }
+
   test(
     'merging server accounts retains unsynced local credentials and unrelated numbers',
     () {
