@@ -1217,9 +1217,10 @@ def _account_avatar(account: dict) -> str:
 
 
 def _account_has_credentials(account: dict) -> bool:
+    # The monitor fetches phone_login_token from http_token before connecting.
+    # A mobile upload need not contain this cached, short-lived Router token.
     return bool(
         str(account.get("http_token", "")).strip()
-        and str(account.get("phone_login_token", "")).strip()
         and (
             str(account.get("sip_password", "")).strip()
             or str(account.get("sip_password_enc", "")).strip()

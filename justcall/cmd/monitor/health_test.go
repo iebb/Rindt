@@ -9,9 +9,9 @@ import (
 	"github.com/iebb/justcall/arcl"
 )
 
-func TestReconnectRefreshesExpiredCredential(t *testing.T) {
+func TestInitialConnectionAndReconnectRefreshRouterCredential(t *testing.T) {
 	start := time.Now()
-	account := arcl.Account{HTTPToken: "synthetic-http", PhoneLoginToken: "expired"}
+	account := arcl.Account{HTTPToken: "synthetic-http"}
 	count := 0
 	c := routerCredentials{fetch: func(context.Context, arcl.Account) (string, error) {
 		count++

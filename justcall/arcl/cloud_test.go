@@ -85,6 +85,48 @@ func TestRefreshHTTPTokenSessionRejectsExpiredTokenWithoutLeakingIt(t *testing.T
 	}
 }
 
+func TestRefreshPhoneLoginTokenWithoutCachedToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/api/service/voip/v1/csb/token" {
+			t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+		}
+		if request.URL.Query().Get("token") != "synthetic-http-token" {
+			t.Error("Router credential request did not use the account HTTP token")
+		}
+		var envelope struct {
+			Sec  string `json:"sec"`
+			Body string `json:"body"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&envelope); err != nil {
+			t.Error(err)
+			return
+		}
+		plain, err := decryptCloudBody(envelope.Body, envelope.Sec)
+		if err != nil || string(plain) != `{"accountId":"+8613800000001"}` {
+			t.Errorf("credential request has incorrect account ID: %s, %v", plain, err)
+			return
+		}
+		const responseRand = "1788168000000123"
+		encrypted, err := encryptCloudBody([]byte(`{"token":"synthetic-router-token"}`), responseRand)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = json.NewEncoder(response).Encode(map[string]any{
+			"code": "0",
+			"sec":  base64.StdEncoding.EncodeToString([]byte(cloudSecretKey + ";" + responseRand + ";01")),
+			"body": base64.StdEncoding.EncodeToString(encrypted),
+		})
+	}))
+	defer server.Close()
+	setCloudTestServer(t, server)
+	account := Account{HTTPToken: "synthetic-http-token", CountryCode: "86", Mobile: "13800000001"}
+	token, err := RefreshPhoneLoginToken(context.Background(), account)
+	if err != nil || token != "synthetic-router-token" {
+		t.Fatalf("initial Router credential = %q, error = %v", token, err)
+	}
+}
+
 func TestGetOutgoingCallBalance(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/api/service/voip/v1/leftList" {

@@ -8,6 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from justcall.accounts import merge_account_document
 from justcall.mobile import MobileBackend
+from justcall.web import WebAdmin
 from test_mobile import ACCOUNT, TOKEN, Writer, configuration, device, ringing
 
 
@@ -21,6 +22,43 @@ def credentials(**overrides):
         "device_id": "existing-phone-id", "label": "", "login_expired": False,
         **overrides,
     }
+
+
+@pytest.mark.parametrize("cached_token", [{}, {"phone_login_token": ""}])
+def test_mobile_upload_without_cached_router_token_has_complete_credentials(tmp_path, cached_token):
+    async def exercise():
+        config = configuration(tmp_path)
+        config.accounts.unlink()
+        reloads = []
+        backend = MobileBackend(config, on_accounts_saved=lambda: reloads.append(True))
+        admin = WebAdmin(config, lambda: None, mobile=backend)
+        client = TestClient(TestServer(admin.application()))
+        await client.start_server()
+        try:
+            account = credentials(**cached_token)
+            response = await client.post("/api/mobile/accounts/import", headers=HEADERS, json={"accounts": [account]})
+            assert response.status == 200
+            assert (await response.json())["accounts"] == [account]
+            assert json.loads(config.accounts.read_text())["accounts"] == [account]
+            assert reloads == [True]
+            await client.post("/login", data={"password": config.web.password})
+            page = await (await client.get("/accounts")).text()
+            assert "凭据完整" in page
+            assert "凭据不完整" not in page
+            assert account["http_token"] not in page
+            assert account["sip_password_enc"] not in page
+            # The optional Router token must not mask a genuinely missing login
+            # or SIP credential when the account page reads an older export.
+            for missing in ("http_token", "sip_password_enc"):
+                config.accounts.write_text(json.dumps({"accounts": [{**account, missing: ""}]}))
+                page = await (await client.get("/accounts")).text()
+                assert "凭据不完整" in page
+                assert "凭据完整" not in page
+        finally:
+            await client.close()
+            await admin.close()
+            await backend.close()
+    asyncio.run(exercise())
 
 
 def test_bootstrap_needs_only_token_and_preserves_device_subscriptions(tmp_path):
