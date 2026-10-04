@@ -1,6 +1,7 @@
 package pm.sox.rin
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -12,16 +13,27 @@ class MainActivity : FlutterActivity() {
     private lateinit var justalkBridge: JustalkBridge
     private var notificationPermissionRequested = false
 
+    override fun provideFlutterEngine(context: Context): FlutterEngine = RindtEngine.get(context)
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        justalkBridge = JustalkBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        justalkBridge = RindtEngine.voice
+        justalkBridge.attachActivity(this)
         mobileAuthBridge = MobileAuthBridge(this, flutterEngine.dartExecutor.binaryMessenger)
-        InboxHistoryBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        justalkBridge.detachActivity(this)
+        mobileAuthBridge.detach()
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onResume() {
         super.onResume()
         InboxSyncService.appVisible = true
+        justalkBridge.queryMissedCalls()
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !notificationPermissionRequested &&

@@ -79,6 +79,8 @@ See [Configuration web UI](docs/configuration-ui.md) for first-time setup,
 password behavior, and remote access.
 See [Account keepalive and recovery](docs/account-keepalive.md) for heartbeat
 timing, automatic reconnects, and account health verification.
+See [Call session renewal](docs/call-keepalive.md) for the separate 30-second
+CallEx timer, original-client protocol evidence, and 90-second disconnect checks.
 
 ## Install
 

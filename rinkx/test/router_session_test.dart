@@ -43,6 +43,64 @@ void main() {
     rootBundle.clear();
   });
 
+  test(
+    'call errors accept Android and iOS fields without showing raw details',
+    () async {
+      final voice = RouterSession();
+      for (final field in ['error', 'description']) {
+        await event({
+          'callId': 20,
+          'state': 'incoming',
+          'accountKey': 'account',
+        });
+        await event({'callId': 20, 'state': 'ended', field: 'Connection lost'});
+        expect(voice.lastError, 'Connection lost');
+      }
+      await event({'callId': 21, 'state': 'incoming', 'accountKey': 'account'});
+      await event({
+        'callId': 21,
+        'state': 'ended',
+        'error': '',
+        'details': '{"reason":1000}',
+      });
+      expect(voice.lastError, isNull);
+      await voice.dispose();
+    },
+  );
+
+  test(
+    'an old login cannot overwrite a new session for the same account',
+    () async {
+      final voice = RouterSession();
+      final oldReply = Completer<Map<String, dynamic>>();
+      final oldStarted = Completer<void>();
+      var loginCount = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'login') return null;
+        if (++loginCount == 1) {
+          oldStarted.complete();
+          return oldReply.future;
+        }
+        return {'loggedIn': true, 'status': 'online'};
+      });
+      Future<bool> login() => voice.login(
+        e164: '+8613800000001',
+        csbToken: 'synthetic',
+        sipPwd: 'synthetic',
+        accountKey: 'account',
+      );
+      final old = login();
+      await oldStarted.future;
+      await voice.logout();
+      expect(await login(), isTrue);
+      oldReply.complete({'loggedIn': false, 'status': 'failed'});
+      expect(await old, isFalse);
+      expect(voice.loggedIn, isTrue);
+      expect(voice.accountStatuses['account']!.state, 'online');
+      await voice.dispose();
+    },
+  );
+
   test('login waiting states do not become connection failures', () async {
     final voice = RouterSession();
     for (final state in [

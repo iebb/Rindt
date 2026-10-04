@@ -265,6 +265,9 @@ class L10nEn extends L10n {
   String get callNotConnected => 'Not connected';
 
   @override
+  String get missedCallType => 'Missed call';
+
+  @override
   String get durationNotRecorded => 'Not recorded';
 
   @override

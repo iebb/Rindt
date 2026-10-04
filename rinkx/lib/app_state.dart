@@ -114,6 +114,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Map<String, dynamic>? toast;
   Map<String, String>? _freeCallSession;
   bool _restoringFreeCall = false;
+  Timer? _voiceReconnectTimer;
+  Future<bool>? _voiceConnectTask;
+  int _voiceGeneration = 0;
   bool _changingBackend = false;
   bool _disposed = false;
   Future<void>? _parkingRefresh;
@@ -158,11 +161,51 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   void _voiceChanged() {
     notifyListeners();
+    _scheduleVoiceReconnect();
     if (voice.callState == 'ended' &&
         _freeCallSession != null &&
         !_restoringFreeCall) {
       unawaited(_restoreAfterFreeCall());
     }
+  }
+
+  bool get _canReconnectVoice {
+    final account = current;
+    return !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !_disposed &&
+        !_changingBackend &&
+        account != null &&
+        account.jochenUrl.isEmpty &&
+        !account.pendingJochenSync &&
+        !account.loginExpired &&
+        account.sipPasswordEnc.isNotEmpty &&
+        !voice.loggedIn &&
+        voice.status == 'failed' &&
+        !voice.inCall &&
+        _freeCallSession == null &&
+        !_restoringFreeCall;
+  }
+
+  void _scheduleVoiceReconnect() {
+    if (!_canReconnectVoice) {
+      _voiceReconnectTimer?.cancel();
+      _voiceReconnectTimer = null;
+      return;
+    }
+    if (_voiceConnectTask != null || _voiceReconnectTimer != null) return;
+    _voiceReconnectTimer = Timer(const Duration(seconds: 30), () {
+      _voiceReconnectTimer = null;
+      if (_canReconnectVoice) unawaited(_connectVoiceSession());
+    });
+  }
+
+  Future<void> _disconnectVoice() async {
+    _voiceGeneration++;
+    _voiceReconnectTimer?.cancel();
+    _voiceReconnectTimer = null;
+    _voiceConnectTask = null;
+    await voice.logout();
   }
 
   Future<void> _storeCallRecord(Map<String, dynamic> record) async {
@@ -214,13 +257,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     if (current != null) {
-      await _importHistory();
       await _connectCachedVoice();
+      await _importHistory();
       if (!usesIosBackend) {
         await refreshStatus();
       }
       await refreshParkingStatus();
     } else {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        await _disconnectVoice();
+      }
       await _syncSmsAccounts();
     }
     notifyListeners();
@@ -357,7 +403,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         }
         if (voice.inCall) throw PlatformException(code: 'call_in_progress');
         // Stop direct listeners before the server starts using the same account.
-        await voice.logout();
+        await _disconnectVoice();
         await voice.syncSmsAccounts([]);
         // Once transfer starts, never silently resume a competing direct login
         // if the upload response or following reconnect is lost.
@@ -419,7 +465,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       callHistory = current == null
           ? []
           : await vault.loadCalls(_messageAccountKey(current!));
-      await voice.logout();
+      await _disconnectVoice();
       await _connectCachedVoice();
       await _syncSmsAccounts();
       // Denied notification permission must not undo a successful login.
@@ -450,7 +496,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         accounts: [],
         callkitEnabled: iosBackend.callkitEnabled,
       );
-      await voice.logout();
+      await _disconnectVoice();
       // A Jochen logout removes the local server login, not server-side accounts.
       accounts = accounts.where((a) => a.jochenUrl != oldUrl).toList();
       await vault.saveAll(accounts);
@@ -742,7 +788,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     );
     await vault.upsert(account);
     accounts = await vault.loadAll();
-    await voice.logout();
+    await _disconnectVoice();
     current = account;
     addingAccount = false;
     loginMobile = null;
@@ -783,7 +829,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> switchAccount(SavedAccount account) async {
     if (accountActionsBlocked || current?.e164 == account.e164) return;
     await _guard(() async {
-      await voice.logout();
+      await _disconnectVoice();
       await vault.setActive(account.mobile);
       current = account;
       api.token = account.httpToken;
@@ -815,7 +861,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       voipStatus = {};
       records = [];
       callHistory = [];
-      await voice.logout();
+      await _disconnectVoice();
       if (current != null) {
         records = await vault.loadMessages(_messageAccountKey(current!));
         callHistory = await vault.loadCalls(_messageAccountKey(current!));
@@ -1261,7 +1307,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     _freeCallSession = {'username': username, 'deviceId': deviceId};
-    await voice.logout();
+    await _disconnectVoice();
     final connected = await voice.login(
       e164: username,
       csbToken: token,
@@ -1293,7 +1339,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       // Recovery is best-effort; restoring the saved account is more important.
     }
-    await voice.logout();
+    await _disconnectVoice();
     try {
       await _connectVoiceSession();
     } finally {
@@ -1301,14 +1347,30 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         voice.lastError = callError;
       }
       _restoringFreeCall = false;
+      _scheduleVoiceReconnect();
       notifyListeners();
     }
   }
 
-  Future<bool> _connectVoiceSession() async {
+  Future<bool> _connectVoiceSession({bool force = false}) {
+    final running = _voiceConnectTask;
+    if (running != null) return running;
+    _voiceReconnectTimer?.cancel();
+    _voiceReconnectTimer = null;
+    late final Future<bool> task;
+    task = _performVoiceConnection(force, _voiceGeneration).whenComplete(() {
+      if (_voiceConnectTask == task) {
+        _voiceConnectTask = null;
+        _scheduleVoiceReconnect();
+      }
+    });
+    _voiceConnectTask = task;
+    return task;
+  }
+
+  Future<bool> _performVoiceConnection(bool force, int generation) async {
     final account = current;
-    if (account == null) return false;
-    if (voice.loggedIn) return true;
+    if (_disposed || account == null) return false;
     final e164 = account.e164;
     if (account.jochenUrl.isNotEmpty &&
         (!usesIosBackend || account.jochenUrl != iosBackend.url)) {
@@ -1322,6 +1384,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         voice.status = 'failed';
         return false;
       }
+      if (voice.loggedIn && !force) return true;
+      // Jochen owns this account's provider session and refreshes its token.
       return voice.login(
         e164: e164,
         csbToken: '',
@@ -1329,28 +1393,84 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         accountKey: _messageAccountKey(account),
       );
     }
-    var token = account.phoneLoginToken;
-    if (token.isEmpty) {
-      final result = await api.csbToken(e164);
-      token = '${result['token'] ?? ''}';
-      current = account.copyWith(phoneLoginToken: token);
-      await _saveCurrent();
+    if (account.pendingJochenSync) return false;
+    if (voice.inCall) return voice.loggedIn;
+    if (account.loginExpired) {
+      await voice.setBackgroundStatus('loginExpired');
+      return false;
     }
-    final password = decryptSipPassword(current!.sipPasswordEnc);
-    return voice.login(
-      e164: e164,
-      csbToken: token,
-      sipPwd: password,
-      accountKey: _messageAccountKey(current!),
-    );
+    if (voice.loggedIn && !force) return true;
+    bool stillCurrent() =>
+        !_disposed &&
+        generation == _voiceGeneration &&
+        current?.e164 == e164 &&
+        current?.httpToken == account.httpToken &&
+        current?.jochenUrl == account.jochenUrl &&
+        current?.pendingJochenSync == account.pendingJochenSync &&
+        !usesIosBackend;
+    final client = createAccountClient(account);
+    try {
+      await voice.startBackgroundSession();
+      if (!stillCurrent()) return false;
+      var token = account.phoneLoginToken;
+      // Android recreates the SDK session when its service reconnects. Fetch a
+      // current token for every such login, even when a cached value exists.
+      if ((!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ||
+          token.isEmpty) {
+        final result = await client
+            .csbToken(e164)
+            .timeout(const Duration(seconds: 15));
+        if (!stillCurrent()) return false;
+        token = '${result['token'] ?? ''}';
+        if (token.isEmpty) {
+          throw ApiException('empty_token', 'No Router credential returned.');
+        }
+        final saved = await vault.updatePhoneLoginToken(account.mobile, token);
+        if (!saved || !stillCurrent()) return false;
+        current = current!.copyWith(phoneLoginToken: token);
+        accounts = accounts
+            .map(
+              (stored) => stored.mobile == account.mobile
+                  ? stored.copyWith(phoneLoginToken: token)
+                  : stored,
+            )
+            .toList();
+      }
+      if (!stillCurrent()) return false;
+      final password = decryptSipPassword(current!.sipPasswordEnc);
+      return await voice.login(
+        e164: e164,
+        csbToken: token,
+        sipPwd: password,
+        accountKey: _messageAccountKey(current!),
+      );
+    } catch (error) {
+      if (!stillCurrent()) return false;
+      if (error is ApiException && error.isAuthenticationFailure) {
+        await _setLoginExpired(account.mobile, true);
+      }
+      if (!stillCurrent()) return false;
+      voice.loggedIn = false;
+      voice.status = 'failed';
+      voice.lastError = '$error';
+      voice.updateAccountStatus(
+        _messageAccountKey(account),
+        'failed',
+        detail: '$error',
+      );
+      await voice.setBackgroundStatus(
+        current!.loginExpired ? 'loginExpired' : 'failed',
+      );
+      return false;
+    } finally {
+      client.close();
+    }
   }
 
   Future<void> _connectCachedVoice() async {
     final account = current;
     if (account == null ||
-        (!usesIosBackend &&
-            (account.phoneLoginToken.isEmpty ||
-                account.sipPasswordEnc.isEmpty))) {
+        (!usesIosBackend && account.sipPasswordEnc.isEmpty)) {
       return;
     }
     await _connectVoiceSession();
@@ -1502,7 +1622,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<int> _importRaw(String raw) async {
     final n = await vault.importJson(raw);
     if (n == 0) return 0;
-    await voice.logout();
+    await _disconnectVoice();
     accounts = await vault.loadAll();
     current = await vault.active();
     api.token = current?.httpToken;
@@ -1526,6 +1646,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    _voiceGeneration++;
+    _voiceReconnectTimer?.cancel();
+    _voiceConnectTask = null;
     WidgetsBinding.instance.removeObserver(this);
     iosBackend.removeListener(_backendChanged);
     _toastTimer?.cancel();

@@ -89,6 +89,7 @@
   "outgoingCallType": "拨出",
   "callDuration": "时长",
   "callNotConnected": "未接通",
+  "missedCallType": "未接来电",
   "durationNotRecorded": "未记录",
   "callHistoryHint": "点按记录可填入拨号栏",
   "recentCalls": "最近通话",

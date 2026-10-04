@@ -89,6 +89,7 @@
   "outgoingCallType": "Outgoing",
   "callDuration": "Duration",
   "callNotConnected": "Not connected",
+  "missedCallType": "Missed call",
   "durationNotRecorded": "Not recorded",
   "callHistoryHint": "Tap a record to fill the dial pad",
   "recentCalls": "Recent",

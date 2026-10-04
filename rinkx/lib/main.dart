@@ -24,18 +24,21 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(overlayStyle);
-  runApp(const RindtApp());
+  // Start account restoration even when the service starts without a UI frame.
+  runApp(RindtApp(state: AppState()));
 }
 
 class RindtApp extends StatefulWidget {
-  const RindtApp({super.key});
+  const RindtApp({super.key, this.state});
+
+  final AppState? state;
 
   @override
   State<RindtApp> createState() => _RindtAppState();
 }
 
 class _RindtAppState extends State<RindtApp> {
-  final AppState state = AppState();
+  late final AppState state = widget.state ?? AppState();
   late final HomePage _home = HomePage(state: state);
   late final LoginPage _login = LoginPage(state: state);
   late final TextStyle _textStyle;

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -45,6 +46,7 @@ class RouterSession {
   String _activeAccountKey = '';
   String _historyAccountKey = '';
   String _callAccountKey = '';
+  int _loginGeneration = 0;
   Map<String, dynamic>? _activeCallRecord;
   final _callRecords = StreamController<Map<String, dynamic>>.broadcast();
   final _messages = StreamController<Map<String, dynamic>>.broadcast();
@@ -72,6 +74,8 @@ class RouterSession {
       onBackendStatus?.call(Map<String, dynamic>.from(call.arguments as Map));
     } else if (call.method == 'smsMessage' && call.arguments is Map) {
       _messages.add(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'missedCall' && call.arguments is Map) {
+      _callRecords.add(Map<String, dynamic>.from(call.arguments as Map));
     } else if (call.method == 'accountStatus' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       final accountKey = '${event['accountKey'] ?? ''}';
@@ -114,23 +118,20 @@ class RouterSession {
       recording = event['recording'] == true;
       muted = event['muted'] == true;
       speaker = event['speaker'] == true;
-      final description = '${event['description'] ?? ''}'.trim();
-      final details = '${event['details'] ?? ''}'.trim();
-      if (description.isNotEmpty) {
-        lastError = description;
-      } else if (callState == 'ended' && details.isNotEmpty) {
-        lastError = details;
+      final error = '${event['error'] ?? event['description'] ?? ''}'.trim();
+      if (error.isNotEmpty || callState == 'ended') {
+        lastError = error.isEmpty ? null : error;
       }
       if (callState == 'ended') {
         _callClock.stop();
         callId = null;
       }
-      _updateCallRecord();
+      _updateCallRecord(serverCallId: '${event['serverCallId'] ?? ''}');
       _changes.add(null);
     }
   }
 
-  void _updateCallRecord() {
+  void _updateCallRecord({String serverCallId = ''}) {
     final starting = _activeCallRecord == null;
     if (starting) {
       if (!inCall) return;
@@ -150,6 +151,9 @@ class RouterSession {
       };
     }
     final record = _activeCallRecord!;
+    final receivedServerId =
+        serverCallId.isNotEmpty && record['serverCallId'] != serverCallId;
+    if (receivedServerId) record['serverCallId'] = serverCallId;
     record['number'] = callNumber;
     final justConnected = connectedCall && record['connectedTime'] == null;
     if (justConnected) {
@@ -159,12 +163,12 @@ class RouterSession {
       record['endTime'] = DateTime.now().millisecondsSinceEpoch;
       record['duration'] = _callClock.elapsed.inSeconds;
       record['status'] = record['connectedTime'] == null
-          ? 'notConnected'
+          ? (record['direction'] == 'incoming' ? 'missed' : 'notConnected')
           : 'completed';
       _callRecords.add(Map<String, dynamic>.from(record));
       _activeCallRecord = null;
       _callAccountKey = '';
-    } else if (starting || justConnected) {
+    } else if (starting || justConnected || receivedServerId) {
       _callRecords.add(Map<String, dynamic>.from(record));
     }
   }
@@ -197,6 +201,7 @@ class RouterSession {
     String? historyAccountKey,
     bool registerGateway = true,
   }) async {
+    final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
     _historyAccountKey = historyAccountKey ?? accountKey;
     loggedIn = false;
@@ -206,6 +211,7 @@ class RouterSession {
     var accountRevision = _accountRevision;
     try {
       final rootDer = await _rootDer();
+      if (generation != _loginGeneration) return false;
       accountRevision = _accountRevision;
       final result = await _native.invokeMapMethod<String, dynamic>('login', {
         'e164': e164,
@@ -215,6 +221,7 @@ class RouterSession {
         'accountKey': accountKey,
         'registerGateway': registerGateway,
       });
+      if (generation != _loginGeneration) return false;
       if (_activeAccountKey != accountKey) return false;
       // A native account event can arrive before this older method reply.
       // Keep its terminal state, including a disconnect after login succeeded.
@@ -241,6 +248,7 @@ class RouterSession {
       );
       return loggedIn;
     } on PlatformException catch (error) {
+      if (generation != _loginGeneration) return false;
       if (_activeAccountKey != accountKey) return false;
       if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = false;
@@ -249,6 +257,7 @@ class RouterSession {
       updateAccountStatus(accountKey, 'failed', detail: lastError ?? '');
       return false;
     } catch (error) {
+      if (generation != _loginGeneration) return false;
       if (_activeAccountKey != accountKey) return false;
       if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = false;
@@ -257,6 +266,16 @@ class RouterSession {
       updateAccountStatus(accountKey, 'failed', detail: lastError ?? '');
       return false;
     }
+  }
+
+  Future<void> startBackgroundSession() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    await _native.invokeMethod<void>('startBackgroundSession');
+  }
+
+  Future<void> setBackgroundStatus(String state) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    await _native.invokeMethod<void>('backgroundStatus', {'state': state});
   }
 
   Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
@@ -428,6 +447,7 @@ class RouterSession {
   }
 
   Future<void> logout() async {
+    _loginGeneration++;
     final accountKey = _activeAccountKey;
     try {
       await _native.invokeMethod<void>('logout');
@@ -464,6 +484,7 @@ class RouterSession {
   }
 
   Future<void> dispose() async {
+    _loginGeneration++;
     _native.setMethodCallHandler(null);
     await _messages.close();
     await _callRecords.close();

@@ -589,6 +589,12 @@ abstract class L10n {
   /// **'Not connected'**
   String get callNotConnected;
 
+  /// No description provided for @missedCallType.
+  ///
+  /// In en, this message translates to:
+  /// **'Missed call'**
+  String get missedCallType;
+
   /// No description provided for @durationNotRecorded.
   ///
   /// In en, this message translates to:
