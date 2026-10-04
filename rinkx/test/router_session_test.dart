@@ -101,6 +101,26 @@ void main() {
     await voice.dispose();
   });
 
+  test(
+    'late speaker reply does not overwrite the system audio route',
+    () async {
+      final voice = RouterSession();
+      final entered = Completer<void>();
+      final reply = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (call) {
+        entered.complete();
+        return reply.future;
+      });
+      final pending = voice.setSpeaker(true);
+      await entered.future;
+      await event({'callId': 1, 'state': 'connected', 'speaker': false});
+      reply.complete(true);
+      await pending;
+      expect(voice.speaker, false);
+      await voice.dispose();
+    },
+  );
+
   test('late login replies retain newer terminal account events', () async {
     for (final latestState in ['online', 'offline']) {
       for (final failReply in [false, true]) {

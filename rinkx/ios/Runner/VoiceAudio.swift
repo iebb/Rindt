@@ -2,7 +2,7 @@ import AVFoundation
 
 /// Hardware audio is confined to one queue. The wire format matches Jochen:
 /// signed 16-bit little-endian, mono, 8 kHz. No audio runs while merely logged in.
-final class VoiceAudio {
+class VoiceAudio {
   private let queue = DispatchQueue(label: "rinkx.audio")
   private var engine: AVAudioEngine?
   private var player: AVAudioPlayerNode?
@@ -12,13 +12,29 @@ final class VoiceAudio {
   var onPCM: ((Data) -> Void)?
   var onError: ((Error) -> Void)?
 
+  var isSpeaker: Bool {
+    AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+  }
+
+  /// Configure before CallKit activates the session. Reapplying the category
+  /// after activation can clear the user's temporary speaker override.
+  func prepareSession() throws {
+    let session = AVAudioSession.sharedInstance()
+    let options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+    if session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != options {
+      try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+    }
+  }
+
   func start(activate: Bool) {
     queue.async { [self] in
       guard engine == nil else { return }
       do {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        if activate { try session.setActive(true) }
+        if activate {
+          try prepareSession()
+          try session.setActive(true)
+        }
         let audio = AVAudioEngine()
         let input = audio.inputNode
         // Voice processing provides echo cancellation on device. Simulator

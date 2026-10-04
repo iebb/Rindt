@@ -372,9 +372,11 @@ class RouterSession {
 
   Future<void> setSpeaker(bool value) async {
     try {
-      speaker =
+      final revision = _callRevision;
+      final actual =
           await _native.invokeMethod<bool>('setSpeaker', {'speaker': value}) ??
           value;
+      if (_callRevision == revision) speaker = actual;
       _changes.add(null);
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;

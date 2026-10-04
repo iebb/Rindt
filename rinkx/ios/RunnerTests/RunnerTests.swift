@@ -1,4 +1,5 @@
 import Flutter
+import AVFoundation
 import CallKit
 import UIKit
 import XCTest
@@ -117,6 +118,57 @@ final class RunnerTests: XCTestCase {
     var response: Any?
     bridge.handle(FlutterMethodCall(methodName: "dial", arguments: ["number": "+85212345678"])) { response = $0 }
     XCTAssertEqual((response as? FlutterError)?.code, "not_connected")
+  }
+
+  func testSystemRouteNotificationReadsActualOutputWithoutOverridingIt() {
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(audio: audio)
+    let call = VoiceCall(account: "test", number: "+85212345678", incoming: false)
+    bridge.current = call
+    for speaker in [true, false, true, false] {
+      audio.speakerOutput = speaker
+      NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance())
+      XCTAssertEqual(call.speaker, speaker)
+    }
+    XCTAssertTrue(audio.speakerRequests.isEmpty)
+    XCTAssertEqual(audio.preparations, 0)
+  }
+
+  func testSpeakerRequestReturnsActualRouteWhileSystemChangeIsPending() {
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(audio: audio)
+    bridge.current = VoiceCall(account: "test", number: "+85212345678", incoming: false)
+    var response: Bool?
+    bridge.handle(FlutterMethodCall(methodName: "setSpeaker", arguments: ["speaker": true])) { response = $0 as? Bool }
+    XCTAssertEqual(audio.speakerRequests, [true])
+    XCTAssertEqual(response, false)
+    XCTAssertEqual(bridge.current?.speaker, false)
+    audio.speakerOutput = true
+    NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance())
+    XCTAssertEqual(bridge.current?.speaker, true)
+  }
+
+  func testCallKitInterruptionWaitsForSystemAudioActivation() {
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(audio: audio)
+    let call = VoiceCall(account: "test", number: "+85212345678", incoming: false)
+    call.state = "connected"; call.systemReported = true; bridge.current = call
+    let provider = CXProvider(configuration: CXProviderConfiguration(localizedName: "Test"))
+    defer { provider.invalidate() }
+    func resume() {
+      NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue, AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+    }
+    resume()
+    XCTAssertTrue(audio.starts.isEmpty, "A system call must not activate its own session")
+    bridge.provider(provider, didActivate: AVAudioSession.sharedInstance())
+    XCTAssertEqual(audio.starts, [false])
+    bridge.provider(provider, didDeactivate: AVAudioSession.sharedInstance())
+    resume()
+    XCTAssertEqual(audio.starts, [false])
+    call.systemReported = false
+    resume()
+    XCTAssertEqual(audio.starts, [false, true], "Direct calls still resume their own session")
+    XCTAssertEqual(audio.preparations, 0)
   }
 
   func testBackendAccountSelectionWithoutReadyReturnsImmediatelyOnlyOnce() {
@@ -452,6 +504,18 @@ private final class BackendHTTPFixture {
     count += 1
     return (statuses.isEmpty ? 401 : statuses.removeFirst(), body)
   }
+}
+
+private final class AudioSpy: VoiceAudio {
+  var speakerOutput = false
+  var speakerRequests: [Bool] = []
+  var starts: [Bool] = []
+  var preparations = 0
+  override var isSpeaker: Bool { speakerOutput }
+  override func prepareSession() throws { preparations += 1 }
+  override func start(activate: Bool) { starts.append(activate) }
+  override func stop(deactivate: Bool) {}
+  override func setSpeaker(_ value: Bool) throws { speakerRequests.append(value) }
 }
 
 private final class BackendURLProtocol: URLProtocol {

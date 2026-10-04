@@ -8,7 +8,7 @@ import UserNotifications
 final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   static let shared = VoiceBridge()
   let backend: JochenClient
-  private let audio = VoiceAudio()
+  private let audio: VoiceAudio
   private var channel: FlutterMethodChannel?
   private var dartReady = false
   private var pendingEvents: [(String, [String: Any])] = []
@@ -40,9 +40,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var disconnectedCall: UUID?
   private var disconnectTimeout: DispatchWorkItem?
 
-  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15) {
+  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio()) {
     self.backend = backend
     self.backendDisconnectGrace = backendDisconnectGrace
+    self.audio = audio
     super.init()
     backend.onEvent = { [weak self] in self?.event($0) }
     backend.onStatus = { [weak self] in self?.backendStatusChanged() }
@@ -57,12 +58,31 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
       if type == AVAudioSession.InterruptionType.began.rawValue { self.audio.stop(deactivate: false) }
-      else if self.current?.state == "connected" { self.audio.start(activate: !self.didActivate) }
+      else if let call = self.current, call.state == "connected" {
+        let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+        if options.contains(.shouldResume), !call.systemReported || self.didActivate {
+          self.audio.start(activate: !call.systemReported)
+        }
+      }
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.refreshAudioRoute()
     })
     observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
       self.refreshNotificationAuthorization(); self.backend.connect(); self.backend.refreshMessages()
     })
+  }
+
+  deinit {
+    observers.forEach(NotificationCenter.default.removeObserver)
+    pollTimer?.invalidate()
+  }
+
+  private func refreshAudioRoute() {
+    guard let call = current else { return }
+    let speaker = audio.isSpeaker
+    if call.speaker != speaker { call.speaker = speaker; emitCall() }
   }
 
   func start() {
@@ -235,7 +255,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       if let call = current, call.systemReported { calls.request(CXTransaction(action: CXSetMutedCallAction(call: call.uuid, muted: value))) { _ in } }
       emitCall(); result(value)
     case "setSpeaker":
-      do { let value = args["speaker"] as? Bool ?? false; try audio.setSpeaker(value); current?.speaker = value; emitCall(); result(value) }
+      do {
+        guard current != nil else { fail(result, "no_call", "没有进行中的通话"); return }
+        try audio.setSpeaker(args["speaker"] as? Bool ?? false)
+        refreshAudioRoute(); result(audio.isSpeaker)
+      }
       catch { fail(result, "speaker_failed", error.localizedDescription) }
     case "sendDtmf":
       let digit = args["digit"] as? String ?? ""
@@ -546,7 +570,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     guard let call = current, call.uuid == action.callUUID else { action.fail(); return }
     call.systemReported = true
     emitBackendStatus(["callkitErrorCode": ""])
-    do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) }
+    do { try audio.prepareSession() }
     catch { action.fail(); endCall(reason: error.localizedDescription); return }
     sendDial(call); provider.reportOutgoingCall(with: call.uuid, startedConnectingAt: Date()); action.fulfill()
   }
@@ -555,7 +579,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     permission { [weak self] granted in
       guard let self, self.current?.uuid == action.callUUID else { action.fail(); return }
       guard granted else { action.fail(); self.command("hangup_call"); self.endCall(reason: "麦克风权限未开启"); return }
-      do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) }
+      do { try self.audio.prepareSession() }
       catch { action.fail(); self.endCall(reason: error.localizedDescription); return }
       self.answerAction = action; self.answer()
     }
@@ -572,7 +596,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     guard let callAction = action as? CXCallAction, current?.uuid == callAction.callUUID else { return }
     command("hangup_call"); endCall(reason: "系统通话操作超时")
   }
-  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if current != nil { audio.start(activate: false) } }
+  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if current != nil { audio.start(activate: false); refreshAudioRoute() } }
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { didActivate = false; audio.stop(deactivate: false) }
 
   func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
