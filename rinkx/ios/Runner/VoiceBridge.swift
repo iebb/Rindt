@@ -21,6 +21,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var credentials: [String: [String: Any]] = [:]
   private var accountKeys: [String: String] = [:]
   private var online: Set<String> = []
+  private var accountStates: [String: String] = [:]
+  private var accountAuthExpired: [String: Bool] = [:]
+  private var accountErrorCodes: [String: String] = [:]
   private var selected = ""
   private var loginResults: [String: FlutterResult] = [:]
   private var loginRequests: [String: UUID] = [:]
@@ -192,11 +195,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     case "initialize": dartReady = true; start(); result(backendState()); replay()
     case "configureBackend":
       guard current == nil else { fail(result, "call_in_progress", "通话中不能更改服务器"); return }
+      let previousURL = backend.configuration["url"] as? String
       backend.configure(args, canCommit: { [weak self] in self?.current == nil }) { [weak self] response in
         guard let self else { return }
         switch response {
         case .failure(let error): self.fail(result, JochenClient.code(error), JochenClient.code(error))
         case .success:
+          if previousURL != self.backend.configuration["url"] as? String {
+            self.accountStates.removeAll(); self.accountAuthExpired.removeAll(); self.accountErrorCodes.removeAll()
+          }
           self.stopDirect(); self.configureSystemCalling(); result(self.backendState())
         }
       }
@@ -320,9 +327,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       // Selecting a Jochen account does not perform an upstream login. Its
       // readiness comes from account events and may remain offline indefinitely.
       let ready = online.contains(account)
-      let state = ready ? "online" : "offline"
+      let state = accountStates[account] ?? (ready ? "online" : "offline")
       emitStatus(account, state: state)
-      result(["loggedIn": ready, "status": state])
+      result(["loggedIn": ready, "status": state, "authExpired": accountAuthExpired[account] ?? false, "errorCode": accountErrorCodes[account] ?? ""])
       return
     }
     if online.contains(account) { emitStatus(account, state: "online"); result(["loggedIn": true, "status": "online"]); return }
@@ -339,7 +346,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     guard let account = args["e164"] as? String else { return }
     accountKeys[account] = args["accountKey"] as? String ?? account
     if let previous = credentials[account], let handle = handles[account] {
-      let changed = ["password", "sipPwd", "rootDer"].contains { (previous[$0] as? String) != (args[$0] as? String) }
+      let changed = args["forceReconnect"] as? Bool == true || ["password", "sipPwd", "rootDer"].contains { (previous[$0] as? String) != (args[$0] as? String) }
         || (previous["registerGateway"] as? Bool ?? true) != (args["registerGateway"] as? Bool ?? true)
       if changed { RindtStop(handle); handles.removeValue(forKey: account); online.remove(account) }
     }
@@ -380,10 +387,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       }
     }
   }
-  private func emitStatus(_ account: String, state: String, detail: String = "") {
+  private func emitStatus(_ account: String, state: String, detail: String = "", authExpired: Bool? = nil, errorCode: String? = nil) {
+    accountStates[account] = state
+    if let authExpired { accountAuthExpired[account] = authExpired }
+    if let errorCode { accountErrorCodes[account] = errorCode }
     if state == "online" { online.insert(account); loginRequests.removeValue(forKey: account); loginResults.removeValue(forKey: account)?(["loggedIn": true, "status": "online"]) }
     else { online.remove(account) }
-    emit("accountStatus", ["accountKey": accountKeys[account] ?? account, "state": state, "detail": detail])
+    emit("accountStatus", ["accountKey": accountKeys[account] ?? account, "state": state, "detail": detail, "authExpired": accountAuthExpired[account] ?? false, "errorCode": accountErrorCodes[account] ?? ""])
   }
   func event(_ event: [String: Any]) {
     let type = event["type"] as? String ?? ""
@@ -398,7 +408,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       for status in statuses {
         let number = status["account"] as? String ?? ""
         let state = status["state"] as? String ?? "offline"
-        emitStatus(number, state: ["ready", "online"].contains(state) ? "online" : state)
+        emitStatus(number, state: ["ready", "online"].contains(state) ? "online" : state,
+                   authExpired: status["auth_expired"] as? Bool, errorCode: status["error_code"] as? String)
       }
       let active = event["calls"] as? [[String: Any]] ?? []
       for call in active { var value = call; value["type"] = "call"; self.event(value) }
@@ -407,8 +418,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
           cancelDisconnectTimeout()
         } else { endCall(reason: "通话已经结束") }
       }
-    case "ready": emitStatus(account, state: "online")
-    case "status": emitStatus(account, state: "offline", detail: event["error"] as? String ?? "连接断开")
+    case "ready":
+      emitStatus(account, state: "online", authExpired: event["auth_expired"] as? Bool == true ? true : nil, errorCode: "")
+    case "status":
+      let state = event["state"] as? String ?? ((event["error"] as? String ?? "").isEmpty ? "offline" : "failed")
+      emitStatus(account, state: state, authExpired: event["auth_expired"] as? Bool == true ? true : nil, errorCode: event["error_code"] as? String ?? (state == "failed" ? "connection_failed" : ""))
+    case "auth":
+      let state = event["state"] as? String ?? "unknown"
+      let expired: Bool? = state == "expired" ? true : state == "valid" ? false : nil
+      emitStatus(account, state: accountStates[account] ?? "offline", authExpired: expired)
     case "sms":
       guard let text = event["text"] as? String, let sender = event["sender"] as? String, !text.isEmpty else { return }
       let id = event["event_id"] as? String ?? UUID().uuidString
@@ -613,7 +631,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
-    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": call.mediaRoute.rawValue, "description": description])
+    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
   }
   private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
     guard let call = current else { return }

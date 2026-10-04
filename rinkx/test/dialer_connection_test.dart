@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -93,7 +94,7 @@ void main() {
                         .decoration!
                     as BoxDecoration)
                 .color;
-        expect(find.textContaining('Router offline'), findsOneWidget);
+        expect(find.textContaining('Voice disconnected'), findsOneWidget);
         expect(dialButton().onPressed, isNull);
         expect(dialColor(), CupertinoColors.systemGrey3);
         await tester.tap(find.text('1'));
@@ -138,6 +139,27 @@ void main() {
         expect(number(), '108');
         await tester.tap(dialIcon);
         expect(state.dialedNumbers, ['108']);
+        if (defaultTargetPlatform == TargetPlatform.iOS) {
+          final paired = account.copyWith(jochenUrl: 'https://jochen.example');
+          state.accounts = [paired];
+          state.current = paired;
+          state.iosBackend.updateStatus({
+            'url': paired.jochenUrl,
+            'connected': true,
+          });
+          await router('failed');
+          expect(find.textContaining('Retrying automatically'), findsOneWidget);
+          expect(find.text('Retry'), findsNothing);
+          state.iosBackend.updateStatus({
+            'url': paired.jochenUrl,
+            'connected': false,
+            'connectionState': 'failed',
+          });
+          state.flash(null);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Retrying automatically'), findsNothing);
+          expect(find.text('Retry'), findsOneWidget);
+        }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();

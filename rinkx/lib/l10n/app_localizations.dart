@@ -430,7 +430,7 @@ abstract class L10n {
   /// No description provided for @justalkRouter.
   ///
   /// In en, this message translates to:
-  /// **'Justalk router'**
+  /// **'Voice and messages'**
   String get justalkRouter;
 
   /// No description provided for @connectRouter.
@@ -664,19 +664,19 @@ abstract class L10n {
   /// No description provided for @routerOnline.
   ///
   /// In en, this message translates to:
-  /// **'Router online'**
+  /// **'Voice connected'**
   String get routerOnline;
 
   /// No description provided for @routerConnecting.
   ///
   /// In en, this message translates to:
-  /// **'Router offline, connecting…'**
+  /// **'Voice disconnected, connecting…'**
   String get routerConnecting;
 
   /// No description provided for @routerOffline.
   ///
   /// In en, this message translates to:
-  /// **'Router offline'**
+  /// **'Voice disconnected'**
   String get routerOffline;
 
   /// No description provided for @callAvailable.
@@ -694,7 +694,7 @@ abstract class L10n {
   /// No description provided for @routerFailed.
   ///
   /// In en, this message translates to:
-  /// **'Router offline, connection failed'**
+  /// **'Voice connection failed'**
   String get routerFailed;
 
   /// No description provided for @useAccount.
@@ -1068,6 +1068,48 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Wait for the current operation to finish'**
   String get accountOperationInProgress;
+
+  /// No description provided for @routerReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice disconnected, reconnecting…'**
+  String get routerReconnecting;
+
+  /// No description provided for @jochenSyncPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to sync'**
+  String get jochenSyncPending;
+
+  /// No description provided for @callMediaLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'On-device audio'**
+  String get callMediaLocal;
+
+  /// No description provided for @callMediaConnectingLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting on-device audio'**
+  String get callMediaConnectingLocal;
+
+  /// No description provided for @callMediaRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Server-relayed audio'**
+  String get callMediaRelay;
+
+  /// No description provided for @callMediaConnectingRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting server audio'**
+  String get callMediaConnectingRelay;
+
+  /// No description provided for @connectionRetryingAutomatically.
+  ///
+  /// In en, this message translates to:
+  /// **'Retrying automatically'**
+  String get connectionRetryingAutomatically;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

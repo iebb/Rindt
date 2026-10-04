@@ -325,6 +325,107 @@ void main() {
   );
 
   testWidgets(
+    'connected server retries its provider without a misleading retry button',
+    (tester) async {
+      final state = await stateWith([_account]);
+      state.voice.updateAccountStatus(
+        _account.accountId,
+        'failed',
+        errorCode: 'connection_failed',
+      );
+      await openSettings(tester, state);
+      expect(find.text('Voice connection failed'), findsOneWidget);
+      expect(find.text('Retrying automatically'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(requests, isEmpty);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'server expiry offers login, then renewed credentials offer syncing',
+    (tester) async {
+      final state = await stateWith([_account]);
+      state.voice.updateAccountStatus(
+        _account.accountId,
+        'online',
+        authExpired: true,
+      );
+      expect(state.accountNeedsRelogin(_account), isTrue);
+      await openSettings(tester, state);
+      expect(find.text('Login expired'), findsOneWidget);
+      expect(find.text('Sign in again'), findsOneWidget);
+      final renewed = _account.copyWith(
+        httpToken: 'renewed-token',
+        loginExpired: false,
+        pendingJochenSync: true,
+      );
+      state.accounts = [renewed];
+      state.current = renewed;
+      state.flash(null);
+      await tester.pumpAndSettle();
+      expect(state.accountNeedsRelogin(renewed), isFalse);
+      expect(find.text('Sign in again'), findsNothing);
+      expect(find.text('Waiting to sync'), findsOneWidget);
+      expect(find.text('Sync to Jochen'), findsOneWidget);
+      expect(
+        requests,
+        isEmpty,
+        reason: 'Status changes must not upload credentials',
+      );
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'retry uses saved server settings and preserves edits',
+    (tester) async {
+      nativeState['connected'] = false;
+      nativeState['connectionState'] = 'failed';
+      nativeState['errorCode'] = 'network_error';
+      final state = await stateWith([_account]);
+      state.voice.updateAccountStatus(
+        _account.accountId,
+        'online',
+        authExpired: true,
+      );
+      expect(state.routerStatusFor(_account).authExpired, isTrue);
+      await openSettings(tester, state);
+      await tester.enterText(
+        find.byType(CupertinoTextFormFieldRow).at(1),
+        'unsaved-token',
+      );
+      final callsBefore = nativeCalls.length;
+      await tapAction(tester, 'Retry');
+      expect(
+        nativeCalls.skip(callsBefore).map((call) => call.method),
+        contains('getBackend'),
+      );
+      expect(
+        nativeCalls
+            .skip(callsBefore)
+            .where((call) => call.method == 'configureBackend'),
+        isEmpty,
+      );
+      expect(
+        tester
+            .widget<CupertinoTextFormFieldRow>(
+              find.byType(CupertinoTextFormFieldRow).at(1),
+            )
+            .controller!
+            .text,
+        'unsaved-token',
+      );
+      expect(state.iosBackend.token, 'pairing-token');
+      expect(requests, isEmpty);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'server accounts expose reauthentication when their state expires',
     (tester) async {
       final state = await stateWith([_account]);

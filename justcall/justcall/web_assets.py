@@ -174,4 +174,69 @@ if (messageForm) {
     loadMessages(url, false);
   });
 }
+
+const liveAccounts = document.querySelector("[data-live-accounts]");
+const liveDevices = document.querySelector("[data-live-devices]");
+if (liveAccounts || liveDevices) {
+  const feedback = document.querySelector("[data-live-status-feedback]");
+  const accountNodes = [...document.querySelectorAll("[data-live-account]")];
+  const accountKeys = accountNodes.map(node => node.dataset.liveAccount);
+  const changes = document.querySelector("[data-live-account-changes]");
+  const summary = document.querySelector("[data-live-mobile-summary]");
+  let timer = null;
+  let pending = null;
+  let needsLogin = false;
+  function updateFragment(node, html) {
+    if ((node.dataset.liveHtml ?? node.innerHTML) === html) return;
+    const expanded = node.querySelector("details[open]") !== null;
+    const focused = node.contains(document.activeElement);
+    // These containers hold status only. Forms and their input values stay put.
+    node.innerHTML = html;
+    node.dataset.liveHtml = html;
+    if (expanded) node.querySelector("details")?.setAttribute("open", "");
+    if (focused) node.querySelector("summary")?.focus({preventScroll: true});
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (!needsLogin && document.visibilityState === "visible") {
+      timer = setTimeout(refreshStatus, 5000);
+    }
+  }
+  async function refreshStatus() {
+    if (pending || needsLogin || document.visibilityState !== "visible") return;
+    const controller = new AbortController();
+    pending = controller;
+    try {
+      const result = await requestJSON("/api/admin/status", {signal: controller.signal});
+      if (controller.signal.aborted || pending !== controller) return;
+      const accounts = new Map(result.accounts.map(account => [account.account, account]));
+      for (const node of accountNodes) {
+        const account = accounts.get(node.dataset.liveAccount);
+        updateFragment(node, account ? account.html : '<p class="status-hint">此账户已移除</p>');
+      }
+      if (changes) {
+        changes.hidden = JSON.stringify(accountKeys) === JSON.stringify(result.accounts.map(account => account.account));
+      }
+      if (liveDevices) updateFragment(liveDevices, result.mobile.devices_html);
+      if (summary && summary.textContent !== result.mobile.summary) summary.textContent = result.mobile.summary;
+      showFeedback(feedback, "");
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        needsLogin = error.status === 401;
+        showFeedback(feedback, needsLogin ? "网页登录已失效，请重新登录" : "状态更新失败，正在重试", error);
+      }
+    } finally {
+      if (pending === controller) pending = null;
+      schedule();
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(timer);
+    if (document.visibilityState === "visible") refreshStatus();
+    else { pending?.abort(); pending = null; }
+  });
+  addEventListener("pagehide", () => { clearTimeout(timer); pending?.abort(); pending = null; });
+  addEventListener("pageshow", () => refreshStatus());
+  refreshStatus();
+}
 """

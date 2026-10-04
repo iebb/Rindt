@@ -13,7 +13,11 @@ def test_bridge_failure_restarts_without_a_web_save(monkeypatch, tmp_path):
         class Admin:
             def __init__(self, *_args):
                 self.closed = False
+                self.connection_states = []
                 admins.append(self)
+
+            def set_account_connection_state(self, state, error_code=""):
+                self.connection_states.append((state, error_code))
 
             async def start(self):
                 pass
@@ -38,6 +42,7 @@ def test_bridge_failure_restarts_without_a_web_save(monkeypatch, tmp_path):
         try:
             await asyncio.wait_for(recovered.wait(), 1)
             assert attempts == 3
+            assert admins[0].connection_states == [("offline", "bridge_stopped")] * 2
             assert all(admin.closed for admin in admins[:-1])
         finally:
             task.cancel()

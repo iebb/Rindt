@@ -127,6 +127,38 @@ func TestRefreshPhoneLoginTokenWithoutCachedToken(t *testing.T) {
 	}
 }
 
+func TestRefreshPhoneLoginTokenClassifiesOnlyExplicitAuthenticationExpiry(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		status  int
+		code    any
+		expired bool
+	}{
+		{"expired_number", http.StatusOK, 429, true},
+		{"expired_string", http.StatusOK, "429", true},
+		{"other_api_code", http.StatusOK, 393216, false},
+		{"http_rate_limit", http.StatusTooManyRequests, 429, false},
+		{"http_failure", http.StatusBadGateway, 429, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+				response.WriteHeader(test.status)
+				_ = json.NewEncoder(response).Encode(map[string]any{"code": test.code})
+			}))
+			defer server.Close()
+			setCloudTestServer(t, server)
+			const token = "synthetic-private-http-token"
+			_, err := RefreshPhoneLoginToken(context.Background(), Account{HTTPToken: token, E164: "+8613800000001"})
+			if err == nil || errors.Is(err, ErrCloudAuthenticationExpired) != test.expired {
+				t.Fatalf("incorrect expiry classification: %v", err)
+			}
+			if bytes.Contains([]byte(err.Error()), []byte(token)) {
+				t.Fatal("credential failure exposed the HTTP token")
+			}
+		})
+	}
+}
+
 func TestGetOutgoingCallBalance(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/api/service/voip/v1/leftList" {

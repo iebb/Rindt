@@ -52,6 +52,7 @@ from .accounts import (
 from .web_help import USAGE_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
 from .web_assets import ADMIN_SCRIPT
+from .runtime_status import initial_account_state, merge_account_event, public_account_state, connection_hint
 
 
 log = logging.getLogger(__name__)
@@ -101,6 +102,19 @@ def _safe_accounts(path: pathlib.Path) -> list[dict]:
         return []
 
 
+def _resolve_account_index(accounts: list[dict], index_value, key_value) -> int:
+    if key_value is not None:
+        for index, account in enumerate(accounts):
+            if _account_key(account) == key_value:
+                return index
+        raise ValueError("账户已移除，请重新打开账户页")
+    # Accept older, already-open forms. Newly rendered forms always use a key.
+    index = int(str(index_value))
+    if index < 0 or index >= len(accounts):
+        raise ValueError("账户不存在")
+    return index
+
+
 class WebAdmin:
     def __init__(
         self, config: Config, on_saved: Callable[[], Awaitable[None] | None], mobile=None
@@ -108,6 +122,10 @@ class WebAdmin:
         self.config = config
         self.on_saved = on_saved
         self.mobile = mobile
+        self.account_states = {
+            _account_key(account): initial_account_state(account, index)
+            for index, account in enumerate(_safe_accounts(config.accounts))
+        }
         self.calls_active: Callable[[], bool] | None = None
         self.reloading = False
         self.sessions = AdminSessions(config.path.parent / ".local" / "web-sessions.sqlite3")
@@ -133,6 +151,7 @@ class WebAdmin:
                 web.get("/", self.index),
                 web.get("/favicon.svg", self.favicon),
                 web.get("/assets/admin.js", self.admin_script),
+                web.get("/api/admin/status", self.runtime_status),
                 web.get("/accounts", self.accounts_page),
                 web.get("/accounts/delete", self.delete_account_page),
                 web.post("/accounts/import", self.import_accounts),
@@ -193,6 +212,36 @@ class WebAdmin:
 
     async def health(self, _request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})
+
+    def handle_account_event(self, event: dict) -> None:
+        merge_account_event(self.account_states, event)
+
+    def set_account_connection_state(self, state: str, error_code: str = "") -> None:
+        for number in self.account_states:
+            self.handle_account_event({
+                "type": "status", "account": number,
+                "state": state, "error_code": error_code,
+            })
+
+    def _runtime_account(self, account: dict) -> dict:
+        return public_account_state(
+            self.account_states.get(_account_key(account)) or initial_account_state(account, -1)
+        )
+
+    async def runtime_status(self, request: web.Request) -> web.Response:
+        if self._session(request) is None:
+            return web.json_response({"error": "网页登录已失效"}, status=401)
+        accounts = _safe_accounts(self.config.accounts)
+        return web.json_response({
+            "accounts": [
+                {**self._runtime_account(account), "html": self._account_live_status(account)}
+                for account in accounts
+            ],
+            "mobile": {
+                "summary": self._mobile_summary(),
+                "devices_html": self._mobile_devices(),
+            },
+        })
 
     async def favicon(self, _request: web.Request) -> web.Response:
         return web.Response(text=_FAVICON_SVG, content_type="image/svg+xml")
@@ -294,9 +343,7 @@ class WebAdmin:
             raise web.HTTPFound("/login")
         try:
             _, accounts = load_account_document(self.config.accounts)
-            index = int(request.query.get("index", "-1"))
-            if index < 0 or index >= len(accounts):
-                raise ValueError("账户不存在")
+            index = _resolve_account_index(accounts, request.query.get("index", "-1"), request.query.get("account_key"))
         except (TypeError, ValueError, OSError) as error:
             return self._page(
                 "账户管理",
@@ -317,6 +364,7 @@ class WebAdmin:
             <form method="post" action="/accounts/update">
               <input type="hidden" name="csrf" value="{_h(session[1])}">
               <input type="hidden" name="index" value="{index}">
+              <input type="hidden" name="account_key" value="{_h(_account_key(account))}">
               <input type="hidden" name="action" value="delete">
               <input type="hidden" name="confirm" value="delete">
               <button class="danger" type="submit">确认删除</button>
@@ -334,9 +382,7 @@ class WebAdmin:
         reload_started = False
         try:
             document, accounts = load_account_document(self.config.accounts)
-            index = int(str(form.get("index", "-1")))
-            if index < 0 or index >= len(accounts):
-                raise ValueError("账户不存在")
+            index = _resolve_account_index(accounts, form.get("index", "-1"), form.get("account_key"))
             action = str(form.get("action", "update"))
             if action == "delete":
                 if not secrets.compare_digest(str(form.get("confirm", "")), "delete"):
@@ -471,33 +517,44 @@ class WebAdmin:
             return web.json_response({"token": self.config.mobile.api_token})
         return self._page("iOS 接入", self._mobile_view(session[1], reveal_token=True))
 
-    def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False, notice: str = "", form=None) -> str:
-        config = self.config
-        enabled = " checked" if ("mobile_enabled" in form if form is not None else config.mobile.enabled) else ""
-        bundle_id = str(form.get("apns_bundle_id", config.apns.bundle_id)) if form is not None else config.apns.bundle_id
-        new_token = str(form.get("mobile_api_token", "")) if form is not None else ""
+    def _mobile_summary(self) -> str:
         apns_status = "未启用"
-        if config.apns.enabled:
+        if self.config.apns.enabled:
             try:
-                validate_apns(config.apns)
-                apns_status = "已启用，配置项目齐全"
+                validate_apns(self.config.apns)
+                apns_status = "已配置"
             except (ValueError, OSError):
                 apns_status = "配置未就绪，请联系服务器管理员"
+        service = "已启用" if self.config.mobile.enabled else "未启用"
+        return f"接入服务：{service}；APNs：{apns_status}"
+
+    def _mobile_devices(self) -> str:
         status = self.mobile.status() if self.mobile is not None else {"devices": []}
         rows = []
         for device in status.get("devices", []):
             accounts = "、".join(str(account) for account in device.get("accounts", [])) or "尚未选择号码"
             environment = "生产 / TestFlight" if device.get("environment") == "production" else "开发测试"
-            connected = "在线" if device.get("connected") else "离线"
+            connected = "已连接" if device.get("connected") else "未连接"
             apns = "已注册" if device.get("apns_registered") else "未注册"
-            voip = "已注册" if device.get("voip_registered") else "未注册 / CallKit 已关闭"
-            rows.append(f"""<tr><td>{_h(str(device.get('device_id', ''))[:12])}<br><span class="muted">{_h(environment)}</span></td>
-                <td>{_h(accounts)}</td><td>{connected}</td><td>通知：{apns}<br>来电：{voip}</td></tr>""")
-        devices = (
-            '<div class="table-scroll"><table><thead><tr><th>设备</th><th>关联号码</th><th>连接</th><th>推送令牌</th></tr></thead><tbody>'
+            voip = "已注册" if device.get("voip_registered") else "未注册"
+            media = {
+                "direct": "本机语音已连接", "connecting": "正在连接本机语音",
+                "relay": "服务器转接", "switching": "正在切换服务器语音",
+                "reconnecting": "等待手机重连",
+            }.get(device.get("media_state"), "无通话")
+            rows.append(f"""<tr><td data-label="设备"><div>{_h(str(device.get('device_id', ''))[:12])}<br><span class="muted">{_h(environment)}</span></div></td>
+                <td data-label="关联号码"><div>{_h(accounts)}</div></td><td data-label="App 连接"><div>{connected}</div></td><td data-label="推送令牌"><div>通知：{apns}<br>来电：{voip}</div></td><td data-label="通话音频"><div>{media}</div></td></tr>""")
+        return (
+            '<div class="table-scroll"><table class="device-table"><thead><tr><th>设备</th><th>关联号码</th><th>App 连接</th><th>推送令牌</th><th>通话音频</th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>"
-            if rows else '<p class="muted">还没有设备接入。完成下方步骤后刷新本页。</p>'
+            if rows else '<p class="muted">还没有设备接入。连接后会自动显示。</p>'
         )
+
+    def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False, notice: str = "", form=None) -> str:
+        config = self.config
+        enabled = " checked" if ("mobile_enabled" in form if form is not None else config.mobile.enabled) else ""
+        bundle_id = str(form.get("apns_bundle_id", config.apns.bundle_id)) if form is not None else config.apns.bundle_id
+        new_token = str(form.get("mobile_api_token", "")) if form is not None else ""
         token = (
             f'<label>设备接入令牌<input readonly value="{_h(config.mobile.api_token)}" aria-label="设备接入令牌"></label>'
             if reveal_token and config.mobile.api_token else ""
@@ -522,8 +579,9 @@ class WebAdmin:
             <p class="error" data-token-error role="alert" hidden></p>
           </section>
           <section class="card"><h2>连接状态</h2>
-            <p>接入服务：{"已启用" if config.mobile.enabled else "未启用"}；APNs：{apns_status}</p>
-            {devices}<p class="muted">通知已注册不代表已允许通知，请同时检查 App 中的通知权限。手机进入后台后显示离线，不代表无法接收推送通知。</p>
+            <p data-live-mobile-summary>{_h(self._mobile_summary())}</p>
+            <p class="inline-feedback" data-live-status-feedback role="status" hidden></p>
+            <div data-live-devices>{self._mobile_devices()}</div><p class="muted">通知已注册不代表已允许通知，请同时检查 App 中的通知权限。手机进入后台后显示离线，不代表无法接收推送通知。</p>
           </section>
           <section class="card guide"><h2>在手机上连接</h2>
             <ol>
@@ -823,38 +881,63 @@ class WebAdmin:
             for row in rows
         ], total, page
 
+    def _account_live_status(self, account: dict) -> str:
+        state = self._runtime_account(account)
+        labels = {
+            "online": "语音已连接", "connecting": "语音正在连接",
+            "reconnecting": "语音正在重新连接", "failed": "语音连接失败", "offline": "语音未连接",
+        }
+        label = labels.get(state.get("state"), "未连接")
+        tone = "" if state.get("state") == "online" else " warning" if state.get("state") == "failed" else " neutral"
+        tags = [f'<span class="tag{tone}">{label}</span>']
+        expired = state.get("auth_expired") is True
+        complete = _account_has_credentials(account)
+        if expired:
+            tags.append('<span class="tag warning">登录已失效</span>')
+        elif complete:
+            tags.append('<span class="tag">凭据完整</span>')
+        else:
+            tags.append('<span class="tag warning">凭据不完整</span>')
+        hint = connection_hint(state)
+        content = f'<div class="tags">{"".join(tags)}</div>'
+        if hint and not expired:
+            content += f'<p class="status-hint">{_h(hint)}</p>'
+        if expired or not complete:
+            content += '<details class="account-renew"><summary>在 Rindt 重新登录</summary>'
+            content += '<p>在 Rindt 重新登录此号码，再同步到 Jochen；也可<a href="#account-import">导入更新后的凭据</a>。</p></details>'
+        return content
+
     def _accounts_view(self, csrf: str, accounts: list[dict], error: str, *, notice: str = "") -> str:
         cards = []
         for index, account in enumerate(accounts):
             number = _account_number(account)
             label = str(account.get("label", ""))
             avatar = _account_avatar(account)
-            states = []
-            if account.get("login_expired") is True:
-                states.append('<span class="tag warning">登录已过期</span>')
-            elif _account_has_credentials(account):
-                states.append('<span class="tag">凭据完整</span>')
-            else:
-                states.append('<span class="tag warning">凭据不完整</span>')
             hosting = "已开启托管" if str(account.get("cs_forward", "")) == "2" else "未开启托管"
-            states.append(f'<span class="tag">{hosting}</span>')
+            account_key = _account_key(account)
+            delete_query = urlencode({"index": index, "account_key": account_key})
             cards.append(
                 f"""<form method="post" action="/accounts/update" class="account-card" data-account-form>
                 <input type="hidden" name="csrf" value="{_h(csrf)}">
                 <input type="hidden" name="index" value="{index}">
+                <input type="hidden" name="account_key" value="{_h(account_key)}">
                 <div class="account-head"><div class="account-identity">{avatar}<div>
-                <p class="account-number">{_h(number)}</p><div class="tags">{''.join(states)}</div>
+                <p class="account-number">{_h(number)}</p>
+                <span class="tag" title="托管状态来自上次账户同步">{hosting}</span>
                 </div></div><span class="index">#{index + 1}</span></div>
+                <div data-live-account="{_h(account_key)}">{self._account_live_status(account)}</div>
                 <div class="account-edit"><input name="label" value="{_h(label)}" aria-label="账户名称" placeholder="账户名称（可选）">
                 <button name="action" value="update">保存</button>
-                <a class="button danger" href="/accounts/delete?index={index}">删除</a></div>
+                <a class="button danger" href="/accounts/delete?{_h(delete_query)}">删除</a></div>
                 <span class="inline-feedback" data-inline-result role="status" hidden></span></form>"""
             )
         account_list = "".join(cards) or '<p class="empty">暂无账户。可在 Rindt 中连接此服务器并上传账户，或在下方导入。</p>'
         return f"""{self._navigation("accounts", csrf)}{_error(error)}{_notice(notice)}
         <section class="page-intro"><h1>账户管理</h1><p>共 {len(accounts)} 个账户</p></section>
-        <section class="account-list">{account_list}</section>
-        <section class="card account-import"><h2>导入 Rindt 账户</h2>
+        <p class="inline-feedback" data-live-status-feedback role="status" hidden></p>
+        <p class="muted" data-live-account-changes hidden>账户列表已更新。<a href="/accounts">重新打开账户页</a>可查看更改。</p>
+        <section class="account-list" data-live-accounts>{account_list}</section>
+        <section class="card account-import" id="account-import"><h2>导入 Rindt 账户</h2>
         <p class="muted">从 Rindt 导出账户 JSON，在此选择文件或粘贴。</p>
         <form method="post" action="/accounts/import" enctype="multipart/form-data" class="import-form">
           <input type="hidden" name="csrf" value="{_h(csrf)}">
@@ -1297,7 +1380,7 @@ button,.button{border:0;border-radius:10px;background:var(--accent);color:#fff;p
 .actions{display:flex;align-items:center;justify-content:space-between;gap:20px}.actions p{margin:0;max-width:550px}.login{max-width:440px;margin:12vh auto}.login form,.import-form,.provider-login{display:grid;gap:18px;margin-top:24px}.file-picker{position:relative;border:1px dashed #9fb4a7;border-radius:10px;padding:14px;text-align:center;color:var(--accent);cursor:pointer}.file-picker input{position:absolute;inset:0;opacity:0;cursor:pointer}.mark{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:white;margin-bottom:24px}
 .error,.notice{border-radius:10px;padding:10px 12px}.error{background:#fff0f0;color:var(--danger);border:1px solid #f1cccc}.notice{background:var(--soft);color:var(--accent);border:1px solid #cce6d5}.check{grid-column:1/-1;display:flex;align-items:center;padding:13px;border:1px solid var(--line);border-radius:10px}.check input,.inline-check input,.rule-options input{width:18px;height:18px;margin:0 10px 0 0}.check span{display:grid}.check-stack{display:grid;gap:8px}.check-stack .check{grid-column:auto}.check small{color:var(--muted)}
 .rule-list{display:grid;gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}.rule-row,.record-rule{display:grid;grid-template-columns:190px 1fr;gap:18px;align-items:center;padding:16px}.rule-row+.rule-row,.record-rule{border-top:1px solid var(--line)}.rule-options{display:flex;flex-wrap:wrap;gap:10px 20px}.rule-options label,.inline-check{display:flex;align-items:center}.record-rule{grid-template-columns:1fr auto}.seconds{display:flex;align-items:center;gap:8px}.seconds input{width:84px}.provider-head{display:flex;justify-content:space-between;gap:20px;align-items:start;margin-bottom:18px}.provider-head h2,.provider-head p{margin-top:0}.provider-head h2{margin-bottom:6px}.provider-head p{margin-bottom:0}.provider-status{margin-top:0}
-.centered{text-align:center;max-width:560px;margin:15vh auto}.centered .button{margin-top:12px}.success{color:var(--accent);letter-spacing:.12em;font-size:12px}.account-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:15px;display:grid;gap:13px}.account-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.account-identity{display:flex;align-items:center;gap:11px;min-width:0}.account-avatar{width:42px;height:42px;border-radius:50%;object-fit:cover;flex:0 0 auto;background:var(--soft);border:1px solid var(--line)}.account-avatar-fallback{display:grid;place-items:center;color:var(--accent);font-size:12px}.account-number{font-size:17px;line-height:1.2;margin:0 0 5px;white-space:nowrap}.index{color:var(--muted);font-size:12px}.tags{display:flex;flex-wrap:wrap;gap:5px}.tag{background:var(--soft);color:var(--accent);border-radius:999px;padding:2px 7px;font-size:11px}.tag.warning{background:#fff2df;color:#8c5818}.account-edit{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:7px}.account-edit input{min-width:0;padding:8px 10px}.account-edit button,.account-edit .button{padding:8px 11px}.confirm-card{max-width:520px;margin:10vh auto}.confirm-account{font-size:20px;margin:20px 0 4px}.confirm-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:24px}.confirm-actions form{margin:0}.filters{display:grid;grid-template-columns:220px 1fr auto;align-items:end;gap:14px;margin-bottom:18px}.message-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px 20px}.message-meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--muted);font-size:13px}.message-card p{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.empty{border:1px dashed #bdccc3;border-radius:14px;padding:30px;text-align:center;color:var(--muted)}
+.centered{text-align:center;max-width:560px;margin:15vh auto}.centered .button{margin-top:12px}.success{color:var(--accent);letter-spacing:.12em;font-size:12px}.account-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:15px;display:grid;gap:13px}.account-head{display:flex;justify-content:space-between;align-items:start;gap:12px}.account-identity{display:flex;align-items:center;gap:11px;min-width:0}.account-avatar{width:42px;height:42px;border-radius:50%;object-fit:cover;flex:0 0 auto;background:var(--soft);border:1px solid var(--line)}.account-avatar-fallback{display:grid;place-items:center;color:var(--accent);font-size:12px}.account-number{font-size:17px;line-height:1.2;margin:0 0 5px;white-space:nowrap}.index{color:var(--muted);font-size:12px}.tags{display:flex;flex-wrap:wrap;gap:5px}.tag{background:var(--soft);color:var(--accent);border-radius:999px;padding:2px 7px;font-size:11px}.tag.neutral{background:#eff2f0;color:var(--muted)}.tag.warning{background:#fff2df;color:#8c5818}.account-edit{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:7px}.status-hint{font-size:12px;color:var(--muted);margin:6px 0 0}.account-renew{font-size:13px;margin-top:7px}.account-renew summary{cursor:pointer;color:var(--accent)}.account-renew p{margin:7px 0 0;color:var(--muted)}.account-renew a{color:var(--accent)}.account-edit input{min-width:0;padding:8px 10px}.account-edit button,.account-edit .button{padding:8px 11px}.confirm-card{max-width:520px;margin:10vh auto}.confirm-account{font-size:20px;margin:20px 0 4px}.confirm-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:24px}.confirm-actions form{margin:0}.filters{display:grid;grid-template-columns:220px 1fr auto;align-items:end;gap:14px;margin-bottom:18px}.message-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px 20px}.message-meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--muted);font-size:13px}.message-card p{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.empty{border:1px dashed #bdccc3;border-radius:14px;padding:30px;text-align:center;color:var(--muted)}
 /* Allow grid and flex content to shrink without hiding long messages. */
 .card,.account-card,.message-card,.grid>*,.filters>*,.provider-head>*,.account-identity>div{min-width:0}
 input,textarea,select{min-width:0;max-width:100%}
@@ -1315,4 +1398,5 @@ button:not(:disabled):active,.button:active{box-shadow:inset 0 0 0 100px rgba(0,
 @media(prefers-reduced-motion:no-preference){main{animation:content-appear 160ms ease-out}button,.button,nav a{transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 150ms ease}input,textarea,select{transition:border-color 150ms ease,box-shadow 150ms ease}}
 @media(max-width:720px){input,textarea,select{font-size:16px}main{margin-top:20px}header{gap:10px;align-items:center;flex-wrap:wrap}nav{gap:0;flex-wrap:wrap}nav a{padding:7px 9px}.grid,.filters,.rule-row,.record-rule,.account-list{grid-template-columns:1fr}.wide{grid-column:auto}.actions{align-items:stretch;flex-direction:column}.actions button{width:100%}.card{padding:20px}.account-edit{grid-template-columns:minmax(0,1fr) auto auto}.provider-head{align-items:center}}
 @media(max-width:400px){.account-edit{grid-template-columns:1fr 1fr}.account-edit input{grid-column:1/-1}.account-edit .button{text-align:center}}
+@media(max-width:720px){.device-table thead{display:none}.device-table,.device-table tbody,.device-table tr{display:block;width:100%}.device-table tr{padding:8px 0;border-bottom:1px solid var(--line)}.device-table tr:last-child{border-bottom:0}.device-table td{display:grid;grid-template-columns:5em minmax(0,1fr);gap:12px;border:0;padding:8px 0}.device-table td::before{content:attr(data-label);color:var(--muted)}.device-table td>div{min-width:0;overflow-wrap:anywhere}}
 """

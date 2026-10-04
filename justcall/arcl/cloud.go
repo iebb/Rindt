@@ -305,7 +305,11 @@ func RefreshPhoneLoginToken(ctx context.Context, account Account) (string, error
 	if err := json.Unmarshal(responseData, &result); err != nil {
 		return "", fmt.Errorf("decode cloud credential response: %w", err)
 	}
-	if code := strings.Trim(string(result.Code), `"`); code != "0" {
+	code := strings.Trim(string(result.Code), `"`)
+	if code == "429" {
+		return "", fmt.Errorf("cloud credential refresh: %w", ErrCloudAuthenticationExpired)
+	}
+	if code != "0" {
 		return "", fmt.Errorf("cloud credential refresh: API code %s", code)
 	}
 	plain, err := decryptCloudBody(result.Body, result.Sec)

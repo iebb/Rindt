@@ -32,6 +32,7 @@ type monitorEvent struct {
 	Peer             string            `json:"peer,omitempty"`
 	Metadata         map[string]string `json:"metadata,omitempty"`
 	Error            string            `json:"error,omitempty"`
+	ErrorCode        string            `json:"error_code,omitempty"`
 	EventID          string            `json:"event_id,omitempty"`
 	RequestID        string            `json:"request_id,omitempty"`
 	Direction        string            `json:"direction,omitempty"`
@@ -65,21 +66,6 @@ func main() {
 	if *accountIndex < -1 || *accountIndex >= len(accounts) {
 		fatal(fmt.Errorf("account index %d is out of range", *accountIndex))
 	}
-	for index := range accounts {
-		if *accountIndex >= 0 && index != *accountIndex {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		authRefreshErr := arcl.RefreshHTTPTokenSession(ctx, accounts[index].HTTPToken)
-		cancel()
-		if authRefreshErr != nil {
-			log.Printf("account %d: JegoTrip authentication refresh failed: %v", index, publicError(authRefreshErr))
-		} else {
-			log.Printf("account %d: JegoTrip authentication refreshed", index)
-		}
-		go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil)
-
-	}
 	encoder := json.NewEncoder(os.Stdout)
 	var output sync.Mutex
 	emit := func(event monitorEvent) {
@@ -91,6 +77,23 @@ func main() {
 		if err := encoder.Encode(event); err != nil {
 			log.Printf("encode event: %v", err)
 		}
+	}
+	for index := range accounts {
+		if *accountIndex >= 0 && index != *accountIndex {
+			continue
+		}
+		emit(connectionAttemptEvent(index, false))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		authRefreshErr := arcl.RefreshHTTPTokenSession(ctx, accounts[index].HTTPToken)
+		cancel()
+		emit(authenticationEvent(index, authRefreshErr))
+		if authRefreshErr != nil {
+			log.Printf("account %d: JegoTrip authentication refresh failed: %v", index, publicError(authRefreshErr))
+		} else {
+			log.Printf("account %d: JegoTrip authentication refreshed", index)
+		}
+		go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil, emit)
+
 	}
 	commands := make([]chan monitorCommand, len(accounts))
 	for index := range commands {
@@ -111,10 +114,16 @@ func main() {
 			backoff := time.Second
 			everReady := false
 			credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
+			reconnecting := false
 			for {
+				emit(connectionAttemptEvent(index, reconnecting))
+				reconnecting = true
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				refreshed, err := credentials.refresh(ctx, &account, time.Now())
 				cancel()
+				if refreshed || err != nil {
+					emit(authenticationEvent(index, err))
+				}
 				if err != nil {
 					log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
 				} else if refreshed {
@@ -131,7 +140,7 @@ func main() {
 						}()
 					}
 				}, emit); err != nil {
-					emit(monitorEvent{Type: "status", AccountIndex: index, Error: publicError(err)})
+					emit(connectionFailureEvent(index, err))
 					if everReady {
 						if errors.Is(err, io.EOF) {
 							log.Printf("account %d: Router polling route closed (%s); reconnecting", index, publicError(err))
@@ -175,7 +184,7 @@ func monitorCallBalance(index int, account arcl.Account, emit func(monitorEvent)
 	}
 }
 
-func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
+func maintainHTTPTokenSession(index int, token string, initialSucceeded bool, emit func(monitorEvent)) {
 	if token == "" {
 		return
 	}
@@ -190,6 +199,7 @@ func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		err := arcl.RefreshHTTPTokenSession(ctx, token)
 		cancel()
+		emit(authenticationEvent(index, err))
 		if err == nil {
 			log.Printf("account %d: JegoTrip authentication refreshed", index)
 			retry = 0
@@ -536,7 +546,7 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 	emitOfflineMessages(index, result.Offline, emit)
 	log.Printf("account %d: monitoring", index)
 	onReady()
-	emit(monitorEvent{Type: "ready", AccountIndex: index})
+	emit(monitorEvent{Type: "ready", AccountIndex: index, State: "online"})
 	calls := newCallController(index, account, swap, callMedia{
 		primary:         tlsConn,
 		secondary:       accountConn,
@@ -559,7 +569,7 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 		if healthy, err := heartbeat.poll(swap, time.Now(), aliveClient.Endpoint() != ""); err != nil {
 			return err
 		} else if healthy {
-			emit(monitorEvent{Type: "ready", AccountIndex: index})
+			emit(monitorEvent{Type: "ready", AccountIndex: index, State: "online"})
 		}
 		if err := swap.Maintain(); err != nil {
 			return fmt.Errorf("maintain Router polling route: %w", err)

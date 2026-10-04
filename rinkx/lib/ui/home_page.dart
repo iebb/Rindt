@@ -810,7 +810,7 @@ class _VoiceTabState extends State<_VoiceTab> {
             account != null &&
             voice.loggedIn &&
             router.online &&
-            !account.loginExpired &&
+            !state.accountNeedsRelogin(account) &&
             !state.currentNeedsJochenSync;
         final canDial = state.canDial && number.text.trim().isNotEmpty;
         return CupertinoPageScaffold(
@@ -1091,6 +1091,7 @@ class _VoiceTabState extends State<_VoiceTab> {
 
 String _routerStatusLabel(L10n l10n, RouterAccountStatus status) {
   if (status.online) return l10n.routerOnline;
+  if (status.state == 'reconnecting') return l10n.routerReconnecting;
   if (status.connecting) return l10n.routerConnecting;
   if (status.failed) return l10n.routerFailed;
   return l10n.routerOffline;
@@ -1110,12 +1111,31 @@ class _DialConnectionStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final expired = state.current?.loginExpired == true;
+    final expired =
+        state.current != null && state.accountNeedsRelogin(state.current!);
     final needsSync = state.currentNeedsJochenSync;
+    final checkServer =
+        state.usesIosBackend &&
+        !state.iosBackend.connected &&
+        {
+          'unauthorized',
+          'invalid_configuration',
+          'tls_error',
+          'unsupported_server',
+          'invalid_response',
+        }.contains(state.iosBackend.errorCode);
+    final automaticRetry =
+        state.usesIosBackend &&
+        state.iosBackend.connected &&
+        status.failed &&
+        !expired &&
+        !needsSync;
     final availability = expired
         ? l10n.loginExpired
         : needsSync
-        ? l10n.jochenPendingAccounts
+        ? l10n.jochenSyncPending
+        : automaticRetry
+        ? l10n.connectionRetryingAutomatically
         : canCall
         ? l10n.callAvailable
         : l10n.callUnavailable;
@@ -1123,6 +1143,8 @@ class _DialConnectionStatus extends StatelessWidget {
         ? l10n.relogin
         : needsSync
         ? l10n.jochenUpload
+        : checkServer
+        ? l10n.jochenServer
         : l10n.retry;
     return Row(
       children: [
@@ -1143,19 +1165,23 @@ class _DialConnectionStatus extends StatelessWidget {
             ),
           ),
         ),
-        if (!canCall && (!status.connecting || expired || needsSync))
+        if (!canCall &&
+            !automaticRetry &&
+            (!status.connecting || expired || needsSync))
           CupertinoButton(
             padding: const EdgeInsets.only(left: 12),
             onPressed: state.accountActionsBlocked
                 ? null
                 : expired
                 ? () => state.beginRelogin(state.current!)
-                : needsSync
+                : needsSync || checkServer
                 ? () => Navigator.of(context).push(
                     CupertinoPageRoute<void>(
                       builder: (_) => JochenSettingsPage(state: state),
                     ),
                   )
+                : state.usesIosBackend
+                ? state.iosBackend.refresh
                 : state.connectVoice,
             child: Text(action, style: const TextStyle(fontSize: 13)),
           ),
@@ -1302,7 +1328,7 @@ class _AccountsTab extends StatelessWidget {
                           leading: _AccountAvatar(account: account, size: 36),
                           title: Text(
                             account.display,
-                            style: account.loginExpired
+                            style: s.accountNeedsRelogin(account)
                                 ? const TextStyle(
                                     color: CupertinoColors.destructiveRed,
                                     fontWeight: FontWeight.w600,
@@ -1320,11 +1346,12 @@ class _AccountsTab extends StatelessWidget {
                               const SizedBox(height: 3),
                               _AccountConnectionLabel(
                                 status: s.routerStatusFor(account),
-                                expired: account.loginExpired,
+                                expired: s.accountNeedsRelogin(account),
+                                needsSync: s.accountNeedsJochenSync(account),
                               ),
                             ],
                           ),
-                          trailing: account.loginExpired
+                          trailing: s.accountNeedsRelogin(account)
                               ? CupertinoButton(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
@@ -1333,6 +1360,21 @@ class _AccountsTab extends StatelessWidget {
                                       ? null
                                       : () => s.beginRelogin(account),
                                   child: Text(l10n.relogin),
+                                )
+                              : s.accountNeedsJochenSync(account)
+                              ? CupertinoButton(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  onPressed: s.accountActionsBlocked
+                                      ? null
+                                      : () => Navigator.of(context).push(
+                                          CupertinoPageRoute<void>(
+                                            builder: (_) =>
+                                                JochenSettingsPage(state: s),
+                                          ),
+                                        ),
+                                  child: Text(l10n.jochenUpload),
                                 )
                               : CupertinoSwitch(
                                   value: account.parkingOn,
@@ -1490,20 +1532,26 @@ class _AccountsTab extends StatelessWidget {
 }
 
 class _AccountConnectionLabel extends StatelessWidget {
-  const _AccountConnectionLabel({required this.status, required this.expired});
+  const _AccountConnectionLabel({
+    required this.status,
+    required this.expired,
+    required this.needsSync,
+  });
 
   final RouterAccountStatus status;
   final bool expired;
+  final bool needsSync;
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    var label = _routerStatusLabel(l10n, status);
-    if (status.failed && status.detail.isNotEmpty) {
-      label = '$label: ${status.detail}';
-    }
+    final label = needsSync && !expired
+        ? l10n.jochenSyncPending
+        : _routerStatusLabel(l10n, status);
     final color = expired
         ? CupertinoColors.destructiveRed
+        : needsSync
+        ? CupertinoColors.secondaryLabel
         : status.online
         ? CupertinoColors.activeGreen
         : status.failed

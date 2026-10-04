@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,7 +44,10 @@ void main() {
         state.voice
           ..callId = 9
           ..callState = 'connected'
-          ..callNumber = '10086';
+          ..callNumber = '10086'
+          ..callMediaMode = defaultTargetPlatform == TargetPlatform.iOS
+              ? 'direct_mobile'
+              : '';
         await tester.pumpWidget(
           CupertinoApp(
             locale: const Locale('en'),
@@ -74,6 +78,25 @@ void main() {
         expect(find.text('Earpiece'), findsNothing);
         expect(find.text('10086'), findsOneWidget);
         expect(find.textContaining('Connected'), findsOneWidget);
+        expect(
+          find.text('On-device audio'),
+          defaultTargetPlatform == TargetPlatform.iOS
+              ? findsOneWidget
+              : findsNothing,
+        );
+        if (defaultTargetPlatform == TargetPlatform.iOS) {
+          for (final entry in {
+            'direct_pending': 'Connecting on-device audio',
+            'relay_pending': 'Connecting server audio',
+            'relay': 'Server-relayed audio',
+          }.entries) {
+            state.voice.callMediaMode = entry.key;
+            state.flash(null);
+            await tester.pumpAndSettle();
+            expect(find.text(entry.value), findsOneWidget);
+            expect(find.text('On-device audio'), findsNothing);
+          }
+        }
         expect(find.text('Back to call').hitTestable(), findsOneWidget);
         expect(
           find.byIcon(CupertinoIcons.phone_down_fill).hitTestable(),

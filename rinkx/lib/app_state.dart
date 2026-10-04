@@ -133,16 +133,28 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool get canDial =>
       current != null &&
       !accountActionsBlocked &&
-      !current!.loginExpired &&
+      !accountNeedsRelogin(current!) &&
       !currentNeedsJochenSync &&
       voice.loggedIn &&
       routerStatusFor(current!).online;
   bool get currentNeedsJochenSync =>
+      current != null && accountNeedsJochenSync(current!);
+
+  bool accountNeedsJochenSync(SavedAccount account) =>
       supportsIosBackend &&
-      current != null &&
-      (current!.pendingJochenSync ||
-          (usesIosBackend && current!.jochenUrl != iosBackend.url) ||
-          (!usesIosBackend && current!.jochenUrl.isNotEmpty));
+      (account.pendingJochenSync ||
+          (usesIosBackend && account.jochenUrl != iosBackend.url) ||
+          (!usesIosBackend && account.jochenUrl.isNotEmpty));
+
+  bool accountNeedsRelogin(SavedAccount account) {
+    if (account.loginExpired) return true;
+    // The server still has the old credentials until this verified local
+    // account is uploaded. Do not send the user around the login flow again.
+    if (account.pendingJochenSync) return false;
+    return usesIosBackend &&
+        account.jochenUrl == iosBackend.url &&
+        routerStatusFor(account).authExpired;
+  }
 
   List<SavedAccount> accountsForJochenUpload(String url) =>
       accounts.where((a) => a.jochenUrl != url || a.pendingJochenSync).toList();
@@ -535,6 +547,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   RouterAccountStatus routerStatusFor(SavedAccount account) {
+    final status =
+        voice.accountStatuses[_messageAccountKey(account)] ??
+        voice.accountStatuses[account.e164];
     if (usesIosBackend &&
         account.jochenUrl == iosBackend.url &&
         !account.pendingJochenSync &&
@@ -542,14 +557,23 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       switch (iosBackend.connectionState) {
         case 'connecting':
         case 'reconnecting':
-          return const RouterAccountStatus('connecting');
+          return RouterAccountStatus(
+            'connecting',
+            authExpired: status?.authExpired ?? false,
+          );
         case 'failed':
-          return RouterAccountStatus('failed', detail: iosBackend.errorCode);
+          return RouterAccountStatus(
+            'failed',
+            authExpired: status?.authExpired ?? false,
+            errorCode: iosBackend.errorCode,
+          );
         default:
-          return const RouterAccountStatus('offline');
+          return RouterAccountStatus(
+            'offline',
+            authExpired: status?.authExpired ?? false,
+          );
       }
     }
-    final status = voice.accountStatuses[_messageAccountKey(account)];
     if (status != null) return status;
     if (account.mobile == current?.mobile) {
       return RouterAccountStatus(
@@ -1210,7 +1234,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (current == null || accountActionsBlocked) return;
     await _guard(() async {
       await _syncSmsAccounts();
-      await _connectVoiceSession();
+      await _connectVoiceSession(force: true);
       _flash(voice.lastError);
     });
   }
@@ -1415,7 +1439,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       var token = account.phoneLoginToken;
       // Android recreates the SDK session when its service reconnects. Fetch a
       // current token for every such login, even when a cached value exists.
-      if ((!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ||
+      if (force ||
+          (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ||
           token.isEmpty) {
         final result = await client
             .csbToken(e164)
@@ -1443,6 +1468,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         csbToken: token,
         sipPwd: password,
         accountKey: _messageAccountKey(current!),
+        forceReconnect: force,
       );
     } catch (error) {
       if (!stillCurrent()) return false;

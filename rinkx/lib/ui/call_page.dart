@@ -35,10 +35,34 @@ class _CallPageState extends State<CallPage> {
     _ => l10n.callConnecting,
   };
 
+  String _mediaStatus(L10n l10n) {
+    if (widget.voice.incomingCall) return '';
+    return switch (widget.voice.callMediaMode) {
+      'local' || 'direct_mobile' => l10n.callMediaLocal,
+      'direct_pending' => l10n.callMediaConnectingLocal,
+      'relay' => l10n.callMediaRelay,
+      'relay_pending' => l10n.callMediaConnectingRelay,
+      _ => '',
+    };
+  }
+
+  Widget _mediaLabel(String label) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Text(
+      label,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+        fontSize: 13,
+        color: CupertinoColors.secondaryLabel,
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final voice = widget.voice;
     final l10n = L10n.of(context);
+    final mediaStatus = _mediaStatus(l10n);
     return CupertinoPageScaffold(
       backgroundColor: CupertinoColors.systemGroupedBackground,
       navigationBar: CupertinoNavigationBar(
@@ -97,6 +121,8 @@ class _CallPageState extends State<CallPage> {
                                     _CallDuration(voice: voice)
                                   else
                                     Text(_status(l10n)),
+                                  if (mediaStatus.isNotEmpty)
+                                    _mediaLabel(mediaStatus),
                                   const SizedBox(height: 12),
                                   Expanded(child: widget.keypad),
                                 ],
@@ -136,6 +162,8 @@ class _CallPageState extends State<CallPage> {
                                                   .secondaryLabel,
                                             ),
                                           ),
+                                        if (mediaStatus.isNotEmpty)
+                                          _mediaLabel(mediaStatus),
                                       ],
                                     ),
                                   ),

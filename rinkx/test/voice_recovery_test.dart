@@ -125,6 +125,26 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  test('iOS manual retry refreshes its cached Router credential', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final state = await loaded(_account);
+    failedLogins = 1;
+    await state.connectVoice();
+    await state.connectVoice();
+    final logins = calls.where((call) => call.method == 'login').toList();
+    expect(logins, hasLength(2));
+    expect(logins[0].arguments['password'], 'fresh-router-token-1');
+    expect(logins[1].arguments['password'], 'fresh-router-token-2');
+    expect(state.client.requests, 2);
+    expect(
+      logins.every((call) => call.arguments['forceReconnect'] == true),
+      isTrue,
+    );
+    expect(state.current!.phoneLoginToken, 'fresh-router-token-2');
+    expect(state.voice.loggedIn, isTrue);
+    state.dispose();
+  });
+
   test(
     'Android recovery refreshes a cached Router token through the injected client',
     () async {

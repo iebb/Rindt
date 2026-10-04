@@ -184,7 +184,7 @@ class L10nEn extends L10n {
   String get ok => 'OK';
 
   @override
-  String get justalkRouter => 'Justalk router';
+  String get justalkRouter => 'Voice and messages';
 
   @override
   String get connectRouter => 'Connect';
@@ -301,13 +301,13 @@ class L10nEn extends L10n {
   String get loginExpired => 'Login expired';
 
   @override
-  String get routerOnline => 'Router online';
+  String get routerOnline => 'Voice connected';
 
   @override
-  String get routerConnecting => 'Router offline, connecting…';
+  String get routerConnecting => 'Voice disconnected, connecting…';
 
   @override
-  String get routerOffline => 'Router offline';
+  String get routerOffline => 'Voice disconnected';
 
   @override
   String get callAvailable => 'Calls available';
@@ -316,7 +316,7 @@ class L10nEn extends L10n {
   String get callUnavailable => 'Calls unavailable';
 
   @override
-  String get routerFailed => 'Router offline, connection failed';
+  String get routerFailed => 'Voice connection failed';
 
   @override
   String get useAccount => 'Use';
@@ -509,4 +509,25 @@ class L10nEn extends L10n {
   @override
   String get accountOperationInProgress =>
       'Wait for the current operation to finish';
+
+  @override
+  String get routerReconnecting => 'Voice disconnected, reconnecting…';
+
+  @override
+  String get jochenSyncPending => 'Waiting to sync';
+
+  @override
+  String get callMediaLocal => 'On-device audio';
+
+  @override
+  String get callMediaConnectingLocal => 'Connecting on-device audio';
+
+  @override
+  String get callMediaRelay => 'Server-relayed audio';
+
+  @override
+  String get callMediaConnectingRelay => 'Connecting server audio';
+
+  @override
+  String get connectionRetryingAutomatically => 'Retrying automatically';
 }

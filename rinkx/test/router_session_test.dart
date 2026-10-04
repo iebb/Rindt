@@ -101,6 +101,66 @@ void main() {
     },
   );
 
+  test('connection updates retain independent authentication state', () async {
+    final voice = RouterSession();
+    await event({
+      'accountKey': 'one',
+      'state': 'online',
+      'authExpired': true,
+    }, method: 'accountStatus');
+    expect(voice.accountStatuses['one']!.online, isTrue);
+    expect(voice.accountStatuses['one']!.authExpired, isTrue);
+    await event({
+      'accountKey': 'one',
+      'state': 'reconnecting',
+      'errorCode': 'connection_failed',
+    }, method: 'accountStatus');
+    expect(voice.accountStatuses['one']!.connecting, isTrue);
+    expect(voice.accountStatuses['one']!.authExpired, isTrue);
+    await event({
+      'accountKey': 'one',
+      'state': 'online',
+    }, method: 'accountStatus');
+    expect(voice.accountStatuses['one']!.authExpired, isTrue);
+    await event({
+      'accountKey': 'one',
+      'state': 'online',
+      'authExpired': false,
+    }, method: 'accountStatus');
+    expect(voice.accountStatuses['one']!.authExpired, isFalse);
+    await voice.dispose();
+  });
+
+  test(
+    'native media path updates remain separate from CallKit presentation',
+    () async {
+      final voice = RouterSession();
+      for (final mode in [
+        'local',
+        'direct_pending',
+        'direct_mobile',
+        'relay_pending',
+        'relay',
+      ]) {
+        await event({
+          'callId': 27,
+          'state': 'connected',
+          'mediaMode': mode,
+          'systemIncomingPresentation': true,
+        });
+        expect(voice.callMediaMode, mode);
+        expect(voice.showInAppCall, isTrue);
+      }
+      await event({'callId': 27, 'state': 'connected'});
+      expect(
+        voice.callMediaMode,
+        isEmpty,
+        reason: 'Android sends no media mode',
+      );
+      await voice.dispose();
+    },
+  );
+
   test('login waiting states do not become connection failures', () async {
     final voice = RouterSession();
     for (final state in [

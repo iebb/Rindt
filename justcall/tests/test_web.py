@@ -139,7 +139,8 @@ notify_calls = true
         assert response.status == 200
         assert "账户管理" in accounts_body
         assert "138 0000 0001" in accounts_body
-        assert "+8613800000001" not in accounts_body
+        assert '<p class="account-number">+8613800000001</p>' not in accounts_body
+        assert 'data-live-account="+8613800000001"' in accounts_body
         assert 'src="https://example.com/avatar.png"' in accounts_body
         assert "已开启托管" in accounts_body
         assert "停泊" not in accounts_body

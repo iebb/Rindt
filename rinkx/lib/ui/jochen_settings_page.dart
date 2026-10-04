@@ -161,7 +161,21 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
   }
 
   Widget? _accountAction(SavedAccount account) {
-    if (!account.loginExpired && account.httpToken.isNotEmpty) return null;
+    final state = widget.state;
+    if (!state.accountNeedsRelogin(account)) {
+      if (state.iosBackend.connected &&
+          !state.accountNeedsJochenSync(account) &&
+          state.routerStatusFor(account).failed) {
+        return Text(
+          L10n.of(context).connectionRetryingAutomatically,
+          style: const TextStyle(
+            fontSize: 13,
+            color: CupertinoColors.secondaryLabel,
+          ),
+        );
+      }
+      return null;
+    }
     return CupertinoButton(
       padding: EdgeInsets.zero,
       onPressed: _busy || widget.state.accountActionsBlocked
@@ -173,6 +187,33 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
       child: Text(L10n.of(context).relogin),
     );
   }
+
+  String _accountStatus(SavedAccount account) {
+    final l = L10n.of(context), state = widget.state;
+    if (state.accountNeedsRelogin(account)) return l.loginExpired;
+    if (state.accountNeedsJochenSync(account)) return l.jochenSyncPending;
+    final status = state.routerStatusFor(account);
+    if (status.online) return l.routerOnline;
+    if (status.state == 'reconnecting') return l.routerReconnecting;
+    if (status.connecting) return l.routerConnecting;
+    if (status.failed) return l.routerFailed;
+    return l.routerOffline;
+  }
+
+  Widget _accountSubtitle(SavedAccount account) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(account.e164),
+      Text(
+        _accountStatus(account),
+        style: TextStyle(
+          color: widget.state.accountNeedsRelogin(account)
+              ? CupertinoColors.destructiveRed
+              : CupertinoColors.secondaryLabel,
+        ),
+      ),
+    ],
+  );
 
   @override
   void dispose() {
@@ -201,7 +242,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
         _callkit != backend.callkitEnabled;
     final status = switch (backend.connectionState) {
       'connected' => l.jochenConnected,
-      'connecting' => l.jochenConnecting,
+      'connecting' || 'reconnecting' => l.jochenConnecting,
       'failed' => l.jochenConnectionFailed,
       _ => l.jochenDisconnected,
     };
@@ -250,7 +291,32 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                 children: [
                   CupertinoListTile(
                     title: Text(l.jochenConnection),
+                    subtitle:
+                        backend.connectionState == 'failed' &&
+                            {
+                              'unauthorized',
+                              'invalid_configuration',
+                              'tls_error',
+                              'unsupported_server',
+                              'invalid_response',
+                            }.contains(backend.errorCode)
+                        ? Text(_errorText(backend.errorCode))
+                        : null,
                     additionalInfo: Text(status),
+                    trailing:
+                        !backend.connected &&
+                            !{
+                              'connecting',
+                              'reconnecting',
+                            }.contains(backend.connectionState)
+                        ? CupertinoButton(
+                            padding: EdgeInsets.zero,
+                            onPressed: _busy
+                                ? null
+                                : () => _run(backend.refresh),
+                            child: Text(l.retry),
+                          )
+                        : null,
                   ),
                   CupertinoListTile(
                     title: Text(l.jochenNotificationPermission),
@@ -289,7 +355,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                   for (final account in uploadAccounts)
                     CupertinoListTile(
                       title: Text(account.display),
-                      subtitle: Text(account.e164),
+                      subtitle: _accountSubtitle(account),
                       trailing: _accountAction(account),
                     ),
                 ],
@@ -303,7 +369,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                   for (final account in serverAccounts)
                     CupertinoListTile(
                       title: Text(account.display),
-                      subtitle: Text(account.e164),
+                      subtitle: _accountSubtitle(account),
                       trailing: _accountAction(account),
                     ),
                 ],

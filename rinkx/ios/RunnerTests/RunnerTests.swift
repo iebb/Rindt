@@ -259,6 +259,55 @@ final class RunnerTests: XCTestCase {
     backend.disconnect(); stub.session.invalidateAndCancel()
   }
 
+  func testConnectionStatesNeverGuessOrClearAuthenticationExpiry() {
+    let backend = MediaBackendSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy())
+    let account = "+85212345678"
+    var result: [String: Any] = [:]
+    func select() {
+      bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": account, "accountKey": "saved"])) {
+        result = $0 as? [String: Any] ?? [:]
+      }
+    }
+    bridge.event(["type": "status", "account": account, "state": "connecting"])
+    select(); XCTAssertEqual(result["status"] as? String, "connecting")
+    bridge.event(["type": "auth", "account": account, "state": "expired", "error_code": "authentication_expired"])
+    bridge.event(["type": "ready", "account": account, "auth_expired": false])
+    select()
+    XCTAssertEqual(result["loggedIn"] as? Bool, true)
+    XCTAssertEqual(result["authExpired"] as? Bool, true)
+    bridge.event(["type": "auth", "account": account, "state": "unknown"])
+    bridge.event(["type": "status", "account": account, "state": "reconnecting"])
+    select()
+    XCTAssertEqual(result["status"] as? String, "reconnecting")
+    XCTAssertEqual(result["authExpired"] as? Bool, true)
+    bridge.event(["type": "status", "account": account, "state": "failed", "error_code": "connection_failed", "error": "EOF"])
+    select()
+    XCTAssertEqual(result["status"] as? String, "failed")
+    XCTAssertEqual(result["errorCode"] as? String, "connection_failed")
+    bridge.event(["type": "auth", "account": account, "state": "valid"])
+    select()
+    XCTAssertEqual(result["status"] as? String, "failed")
+    XCTAssertEqual(result["authExpired"] as? Bool, false)
+  }
+
+  func testSnapshotAuthenticationStateDoesNotEndAnOngoingCall() {
+    let backend = MediaBackendSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy())
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "auth-expired-live-call"; call.state = "connected"; bridge.current = call
+    bridge.event(["type": "snapshot", "accounts": [["account": call.account, "state": "online", "auth_expired": true, "error_code": ""]], "calls": [["account": call.account, "call_id": call.id, "state": "ringing"]]])
+    var result: [String: Any] = [:]
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": call.account])) { result = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(result["authExpired"] as? Bool, true)
+    XCTAssertEqual(result["loggedIn"] as? Bool, true)
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertEqual(call.state, "connected")
+    bridge.event(["type": "auth", "account": call.account, "state": "valid"])
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": call.account])) { result = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(result["authExpired"] as? Bool, false)
+  }
+
   func testEmptyBackendSnapshotClearsDeletedAccountReadiness() {
     let stub = stubSession(statuses: [401])
     let backend = JochenClient(configuration: ["url": "https://original.test", "token": "token", "deviceId": "test-device", "accounts": ["+85212345678"]], session: stub.session)

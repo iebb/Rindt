@@ -41,6 +41,7 @@ async def serve(config_path: pathlib.Path) -> None:
                 if admin is None:
                     raise
                 log.error("call bridge is stopped: %s", error)
+                admin.set_account_connection_state("offline", "configuration_required")
                 await reload_requested.wait()
                 log.info("configuration saved; retrying call bridge")
                 continue
@@ -60,8 +61,7 @@ async def serve(config_path: pathlib.Path) -> None:
                     await bridge
                 except Exception as error:
                     log.error("call bridge failed: %s; restarting in %.0fs", error, BRIDGE_RESTART_DELAY)
-                    if mobile is not None:
-                        await _reset_mobile_bridge(mobile)
+                    await _reset_mobile_bridge(mobile, admin)
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(reload_requested.wait(), BRIDGE_RESTART_DELAY)
                     # Keep the web server and its pending Telegram login alive
@@ -84,8 +84,12 @@ async def serve(config_path: pathlib.Path) -> None:
                 await admin.close()
 
 
-async def _reset_mobile_bridge(mobile: MobileBackend) -> None:
+async def _reset_mobile_bridge(mobile: MobileBackend | None, admin: WebAdmin | None = None) -> None:
     """End state tied to the failed monitor while keeping mobile connections."""
+    if admin is not None:
+        admin.set_account_connection_state("offline", "bridge_stopped")
+    if mobile is None:
+        return
     for task in list(mobile.voip_push_tasks):
         task.cancel()
     for event in list(mobile.calls.values()):
@@ -100,6 +104,7 @@ async def _reset_mobile_bridge(mobile: MobileBackend) -> None:
     for index, account in accounts.items():
         await mobile.handle_event({
             "type": "status", "account_index": index, "account": account,
+            "state": "offline", "error_code": "bridge_stopped",
             "error": "Jochen 通话连接已断开",
         })
 
@@ -240,6 +245,8 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         process_environment = os.environ.copy()
         if config.verbose:
             process_environment["JOCHEN_VERBOSE"] = "1"
+        if admin is not None:
+            admin.set_account_connection_state("connecting")
         process = await asyncio.create_subprocess_exec(
             str(config.monitor),
             "-accounts",
@@ -268,7 +275,7 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         async for line in process.stdout:
             try:
                 event = json.loads(line)
-                await _dispatch(event, sink, deliveries, notifications, mobile)
+                await _dispatch(event, sink, deliveries, notifications, mobile, admin)
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
@@ -304,8 +311,11 @@ async def _dispatch(
     deliveries: DeliveryStore,
     notifications: NotificationManager | None = None,
     mobile: MobileBackend | None = None,
+    admin: WebAdmin | None = None,
 ) -> None:
     event_type = event.get("type")
+    if admin is not None:
+        admin.handle_account_event(event)
     if mobile is not None and mobile.reloading and event_type in {"call", "call_audio"}:
         return
     if event_type == "sms":
@@ -338,6 +348,9 @@ async def _dispatch(
         if mobile is not None:
             await mobile.handle_event(event)
         await sink.status(event)
+    elif event_type == "auth":
+        if mobile is not None:
+            await mobile.handle_event(event)
     elif event_type == "balance":
         if mobile is not None:
             await mobile.handle_event(event)

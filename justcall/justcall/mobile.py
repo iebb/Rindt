@@ -28,6 +28,7 @@ from .accounts import (
     validate_mobile_import,
 )
 from .config import Config
+from .runtime_status import initial_account_state, merge_account_event, mobile_account_event, public_account_state
 
 log = logging.getLogger(__name__)
 TERMINAL_STATES = {"ended", "dial_rejected", "prepare_dial", "prepare_answer", "media_connect", "media_closed"}
@@ -80,7 +81,7 @@ class MobileBackend:
             # Mirror the monitor's loader, which skips entries without mobile.
             for index, account in enumerate(account for account in accounts if isinstance(account, dict) and str(account.get("mobile") or "").strip()):
                 number = _account_number(account)
-                self.accounts[number] = {"account": number, "account_index": index, "state": "offline"}
+                self.accounts[number] = initial_account_state(account, index)
         except (OSError, ValueError, TypeError, AttributeError):
             pass  # The web UI remains available while an installation is configured.
         self.calls: dict[tuple[int, str], dict[str, Any]] = {}
@@ -142,7 +143,7 @@ class MobileBackend:
         return device_id, device
 
     def _visible_accounts(self, device: dict[str, Any]) -> list[dict[str, Any]]:
-        return [dict(value) for key, value in self.accounts.items() if key in device["accounts"]]
+        return [public_account_state(value) for key, value in self.accounts.items() if key in device["accounts"]]
 
     def _require_available(self) -> None:
         if self.reloading:
@@ -461,6 +462,16 @@ class MobileBackend:
                 raise ValueError("Invalid DTMF digit")
             command["digit"] = digit
         await self._write(command)
+        if kind in {"call_media_ready", "call_media_fallback"}:
+            # The write can yield while a new revision or hangup arrives.
+            # Only update the offer this command actually acknowledged.
+            current_route = self.media_routes.get(key)
+            if current_route is route and current_route.get("state") == "offer":
+                if kind == "call_media_fallback":
+                    current_route["ready"] = False
+                    current_route["fallback_pending"] = True
+                elif not current_route.get("fallback_pending"):
+                    current_route["ready"] = True
 
     async def _write(self, command: dict) -> None:
         if self.writer is None or self.writer.is_closing():
@@ -516,14 +527,16 @@ class MobileBackend:
                 or (revision == previous["media_revision"] and previous["state"] == "relay" and event["state"] == "offer")
             ):
                 return True
+            if previous and revision == previous["media_revision"] and event["state"] == "offer":
+                for field in ("ready", "fallback_pending"):
+                    if field in previous:
+                        event[field] = previous[field]
             call["media_mode"] = "direct_mobile" if event["state"] == "offer" else "relay"
             self.media_routes[key] = event
             self._enqueue(owner, event)
             return True
-        if kind in {"ready", "status", "balance"} and account in self.accounts:
-            self.accounts[account].update({k: v for k, v in event.items() if k in {"remaining_minutes", "total_minutes", "error"}})
-            if kind in {"ready", "status"}:
-                self.accounts[account]["state"] = "offline" if event.get("error") else "online"
+        if merged := merge_account_event(self.accounts, event):
+            event = mobile_account_event(event, merged)
         subscribers = [(device_id, device) for device_id, device in self.devices.items() if account in device.get("accounts", [])]
         fresh_call = False
         if kind == "call":
@@ -633,9 +646,26 @@ class MobileBackend:
 
     def status(self) -> dict:
         return {"enabled": self.config.mobile.enabled, "connected_devices": len(self.connections), "devices": [
-            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": [account for account in device.get("accounts", []) if account in self.accounts], "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token"))}
+            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": [account for account in device.get("accounts", []) if account in self.accounts], "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token")), "media_state": self._device_media_state(device_id)}
             for device_id, device in self.devices.items()
         ]}
+
+    def _device_media_state(self, device_id: str) -> str:
+        for key, owner in self.owners.items():
+            if owner != device_id or key not in self.calls:
+                continue
+            if device_id not in self.connections:
+                return "reconnecting"
+            route = self.media_routes.get(key)
+            if route and route.get("state") == "offer":
+                if route.get("fallback_pending"):
+                    return "switching"
+                return "direct" if route.get("ready") else "connecting"
+            if self.calls[key].get("media_mode") == "direct_mobile":
+                return "connecting"
+            if self.calls[key].get("state") in {"connected", "answering", "dialing", "ringing"}:
+                return "relay"
+        return ""
 
     async def close(self) -> None:
         self.reloading = True

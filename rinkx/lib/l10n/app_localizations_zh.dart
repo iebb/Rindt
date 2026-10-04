@@ -178,7 +178,7 @@ class L10nZh extends L10n {
   String get ok => '好';
 
   @override
-  String get justalkRouter => 'Justalk 路由';
+  String get justalkRouter => '语音与短信';
 
   @override
   String get connectRouter => '连接';
@@ -295,13 +295,13 @@ class L10nZh extends L10n {
   String get loginExpired => '登录已失效';
 
   @override
-  String get routerOnline => '路由已连接';
+  String get routerOnline => '语音已连接';
 
   @override
-  String get routerConnecting => '路由未连接，正在连接…';
+  String get routerConnecting => '语音未连接，正在连接…';
 
   @override
-  String get routerOffline => '路由未连接';
+  String get routerOffline => '语音未连接';
 
   @override
   String get callAvailable => '可通话';
@@ -310,7 +310,7 @@ class L10nZh extends L10n {
   String get callUnavailable => '暂不可通话';
 
   @override
-  String get routerFailed => '路由未连接，连接失败';
+  String get routerFailed => '语音连接失败';
 
   @override
   String get useAccount => '切换';
@@ -498,4 +498,25 @@ class L10nZh extends L10n {
 
   @override
   String get accountOperationInProgress => '请等待当前操作完成';
+
+  @override
+  String get routerReconnecting => '语音未连接，正在重新连接…';
+
+  @override
+  String get jochenSyncPending => '等待同步';
+
+  @override
+  String get callMediaLocal => '本机语音';
+
+  @override
+  String get callMediaConnectingLocal => '正在连接本机语音';
+
+  @override
+  String get callMediaRelay => '服务器转接';
+
+  @override
+  String get callMediaConnectingRelay => '正在连接服务器语音';
+
+  @override
+  String get connectionRetryingAutomatically => '正在自动重试';
 }

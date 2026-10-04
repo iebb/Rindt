@@ -7,10 +7,17 @@ import 'package:uuid/uuid.dart';
 import '../protocol/justalk.dart';
 
 class RouterAccountStatus {
-  const RouterAccountStatus(this.state, {this.detail = ''});
+  const RouterAccountStatus(
+    this.state, {
+    this.detail = '',
+    this.authExpired = false,
+    this.errorCode = '',
+  });
 
   final String state;
   final String detail;
+  final bool authExpired;
+  final String errorCode;
 
   bool get online => state == 'online';
   bool get connecting =>
@@ -36,6 +43,7 @@ class RouterSession {
   int? callId;
   String callState = 'idle';
   bool systemIncomingPresentation = false;
+  String callMediaMode = '';
   String callNumber = '';
   String? recordingPath;
   bool recording = false;
@@ -93,7 +101,13 @@ class RouterSession {
           lastError = detail;
         }
       }
-      updateAccountStatus(accountKey, state, detail: detail);
+      updateAccountStatus(
+        accountKey,
+        state,
+        detail: detail,
+        authExpired: event['authExpired'] as bool?,
+        errorCode: event['errorCode'] as String?,
+      );
     } else if (call.method == 'callState' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       _callRevision++;
@@ -105,6 +119,7 @@ class RouterSession {
       }
       callState = '${event['state'] ?? callState}';
       systemIncomingPresentation = event['systemIncomingPresentation'] == true;
+      callMediaMode = '${event['mediaMode'] ?? ''}';
       if (callState == 'incoming') lastError = null;
       callNumber = '${event['number'] ?? callNumber}'.trim().isEmpty
           ? callNumber
@@ -200,6 +215,7 @@ class RouterSession {
     required String accountKey,
     String? historyAccountKey,
     bool registerGateway = true,
+    bool forceReconnect = false,
   }) async {
     final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
@@ -220,6 +236,7 @@ class RouterSession {
         'rootDer': rootDer,
         'accountKey': accountKey,
         'registerGateway': registerGateway,
+        'forceReconnect': forceReconnect,
       });
       if (generation != _loginGeneration) return false;
       if (_activeAccountKey != accountKey) return false;
@@ -245,6 +262,8 @@ class RouterSession {
             ? status
             : 'failed',
         detail: detail,
+        authExpired: result?['authExpired'] as bool?,
+        errorCode: result?['errorCode'] as String?,
       );
       return loggedIn;
     } on PlatformException catch (error) {
@@ -319,6 +338,7 @@ class RouterSession {
         callState = '${result?['state'] ?? 'dialing'}';
         callNumber = number;
         systemIncomingPresentation = false;
+        callMediaMode = '';
         _updateCallRecord();
         _changes.add(null);
       }
@@ -459,6 +479,7 @@ class RouterSession {
     callId = null;
     callState = 'idle';
     systemIncomingPresentation = false;
+    callMediaMode = '';
     _callClock.stop();
     _updateCallRecord();
     _callClock.reset();
@@ -474,9 +495,18 @@ class RouterSession {
     String accountKey,
     String state, {
     String detail = '',
+    bool? authExpired,
+    String? errorCode,
   }) {
     if (accountKey.isEmpty) return;
-    accountStatuses[accountKey] = RouterAccountStatus(state, detail: detail);
+    final previous = accountStatuses[accountKey];
+    accountStatuses[accountKey] = RouterAccountStatus(
+      state,
+      detail: detail,
+      authExpired: authExpired ?? previous?.authExpired ?? false,
+      errorCode:
+          errorCode ?? (state == 'failed' ? previous?.errorCode ?? '' : ''),
+    );
     smsOnlineAccounts = accountStatuses.values
         .where((item) => item.online)
         .length;

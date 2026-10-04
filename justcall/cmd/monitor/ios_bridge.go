@@ -62,13 +62,16 @@ func RindtStart(configuration *C.char) C.longlong {
 	}
 	go func() {
 		defer mobileSessions.Delete(handle)
+		reconnecting := false
 		for ctx.Err() == nil {
+			emit(connectionAttemptEvent(0, reconnecting))
+			reconnecting = true
 			err := monitorAccountContext(ctx, config.RegisterGateway, 0, config.Account, config.CAPath, arcl.DefaultRouterEndpoints[0], arcl.DefaultRouterID, 30*time.Second, 15*time.Second, session.commands, func() {}, emit)
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil {
-				emit(monitorEvent{Type: "status", Error: publicError(err)})
+				emit(connectionFailureEvent(0, err))
 			}
 			select {
 			case <-ctx.Done():
