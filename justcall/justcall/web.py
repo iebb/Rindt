@@ -51,6 +51,7 @@ from .accounts import (
 )
 from .web_help import USAGE_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
+from .account_sessions import SessionError
 from .web_assets import ADMIN_SCRIPT
 from .runtime_status import initial_account_state, merge_account_event, public_account_state, connection_hint
 
@@ -224,8 +225,10 @@ class WebAdmin:
             })
 
     def _runtime_account(self, account: dict) -> dict:
+        number = _account_key(account)
+        ownership = self.mobile.account_sessions.status(number) if self.mobile is not None else None
         return public_account_state(
-            self.account_states.get(_account_key(account)) or initial_account_state(account, -1)
+            {**(self.account_states.get(number) or initial_account_state(account, -1)), **(ownership or {})}
         )
 
     async def runtime_status(self, request: web.Request) -> web.Response:
@@ -384,7 +387,31 @@ class WebAdmin:
             document, accounts = load_account_document(self.config.accounts)
             index = _resolve_account_index(accounts, form.get("index", "-1"), form.get("account_key"))
             action = str(form.get("action", "update"))
-            if action == "delete":
+            if action == "resume":
+                if self.mobile is None:
+                    raise ValueError("手机接入服务尚未启用")
+                if self.reloading or self.mobile.reloading:
+                    raise ValueError("服务正在更新，请稍后重试")
+                if not secrets.compare_digest(str(form.get("confirm", "")), "resume"):
+                    if _wants_json(request):
+                        return web.json_response({"error": "请确认手机已结束通话", "code": "confirmation_required"}, status=409)
+                    return self._page("恢复服务器接听", f"""{self._navigation("accounts", session[1])}
+                        <section class="card confirm-card"><h1>恢复服务器接听</h1>
+                        <p class="confirm-account">{_h(_account_number(accounts[index]))}</p>
+                        <p>确认手机已结束通话</p>
+                        <div class="confirm-actions"><a class="button quiet" href="/accounts">取消</a>
+                        <form method="post" action="/accounts/update">
+                          <input type="hidden" name="csrf" value="{_h(session[1])}">
+                          <input type="hidden" name="account_key" value="{_h(_account_key(accounts[index]))}">
+                          <input type="hidden" name="action" value="resume">
+                          <input type="hidden" name="confirm" value="resume">
+                          <button type="submit">确认恢复</button>
+                        </form></div></section>""")
+                await self.mobile.account_sessions.release(_account_key(accounts[index]), "", "", force=True)
+                if _wants_json(request):
+                    return web.json_response({"message": "正在恢复服务器接听"})
+                return self._page("账户管理", self._accounts_view(session[1], accounts, "", notice="正在恢复服务器接听"))
+            elif action == "delete":
                 if not secrets.compare_digest(str(form.get("confirm", "")), "delete"):
                     raise ValueError("请先确认删除账户")
                 accounts.pop(index)
@@ -399,7 +426,7 @@ class WebAdmin:
             if action == "delete":
                 reload_started = self._begin_reload()
             save_account_document(self.config.accounts, document)
-        except (TypeError, ValueError, OSError) as error:
+        except (TypeError, ValueError, OSError, SessionError) as error:
             self._abort_reload(reload_started)
             if _wants_json(request):
                 return web.json_response({"error": str(error)}, status=400)
@@ -541,6 +568,7 @@ class WebAdmin:
                 "direct": "本机语音已连接", "connecting": "正在连接本机语音",
                 "relay": "服务器转接", "switching": "正在切换服务器语音",
                 "reconnecting": "等待手机重连",
+                "local_session": "手机完整接管", "local_session_offline": "手机接管，等待归还",
             }.get(device.get("media_state"), "无通话")
             rows.append(f"""<tr><td data-label="设备"><div>{_h(str(device.get('device_id', ''))[:12])}<br><span class="muted">{_h(environment)}</span></div></td>
                 <td data-label="关联号码"><div>{_h(accounts)}</div></td><td data-label="App 连接"><div>{connected}</div></td><td data-label="推送令牌"><div>通知：{apns}<br>来电：{voip}</div></td><td data-label="通话音频"><div>{media}</div></td></tr>""")
@@ -821,6 +849,8 @@ class WebAdmin:
         )
 
     def _begin_reload(self) -> bool:
+        if self.mobile is not None and self.mobile.account_sessions.owners:
+            raise ValueError("请先结束本地接管或恢复服务器接听，再保存")
         if self.calls_active is None:
             return False  # No running bridge is attached to this admin instance.
         if self.reloading or (self.mobile is not None and self.mobile.reloading):
@@ -886,6 +916,7 @@ class WebAdmin:
         labels = {
             "online": "语音已连接", "connecting": "语音正在连接",
             "reconnecting": "语音正在重新连接", "failed": "语音连接失败", "offline": "语音未连接",
+            "paused": "手机接管中" if state.get("error_code") == "local_ownership" else "等待恢复服务器接听",
         }
         label = labels.get(state.get("state"), "未连接")
         tone = "" if state.get("state") == "online" else " warning" if state.get("state") == "failed" else " neutral"
@@ -905,6 +936,11 @@ class WebAdmin:
         if expired or not complete:
             content += '<details class="account-renew"><summary>在 Rindt 重新登录</summary>'
             content += '<p>在 Rindt 重新登录此号码，再同步到 Jochen；也可<a href="#account-import">导入更新后的凭据</a>。</p></details>'
+        if state.get("state") == "paused":
+            content += '<button class="secondary" name="action" value="resume" data-account-resume formnovalidate>恢复服务器接听</button>'
+            content += '<div data-resume-confirm hidden><div class="inline-action"><span class="status-hint">确认手机已结束通话</span>'
+            content += '<button name="confirm" value="resume" data-resume-confirm-submit formnovalidate>确认恢复</button>'
+            content += '<button type="button" class="secondary" data-resume-cancel>取消</button></div></div>'
         return content
 
     def _accounts_view(self, csrf: str, accounts: list[dict], error: str, *, notice: str = "") -> str:

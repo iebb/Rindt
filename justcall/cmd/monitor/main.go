@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"sort"
@@ -54,6 +53,8 @@ func main() {
 	probeAfter := flag.Duration("probe-after", 0, "send a read-only session probe after monitoring starts (diagnostic)")
 	heartbeatInterval := flag.Duration("keepalive-interval", 30*time.Second, "account session heartbeat interval")
 	heartbeatTimeout := flag.Duration("keepalive-timeout", 15*time.Second, "heartbeat and AccountAlive outage timeout before reconnecting")
+	ownershipPath := flag.String("ownership-state", "", "persisted mobile account ownership JSON")
+	yieldOnDisconnect := flag.Bool("yield-on-disconnect", false, "pause when provider explicitly replaces the account session")
 	flag.Parse()
 	if *heartbeatInterval < time.Second || *heartbeatTimeout < time.Second {
 		fatal(errors.New("keepalive interval and timeout must be at least one second"))
@@ -65,6 +66,10 @@ func main() {
 	}
 	if *accountIndex < -1 || *accountIndex >= len(accounts) {
 		fatal(fmt.Errorf("account index %d is out of range", *accountIndex))
+	}
+	pausedAccounts, err := loadPausedAccounts(*ownershipPath)
+	if err != nil {
+		fatal(err)
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	var output sync.Mutex
@@ -110,54 +115,42 @@ func main() {
 		if *accountIndex >= 0 && index != *accountIndex {
 			continue
 		}
-		go func() {
-			backoff := time.Second
-			everReady := false
-			credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
-			reconnecting := false
-			for {
-				emit(connectionAttemptEvent(index, reconnecting))
-				reconnecting = true
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				refreshed, err := credentials.refresh(ctx, &account, time.Now())
-				cancel()
-				if refreshed || err != nil {
-					emit(authenticationEvent(index, err))
-				}
-				if err != nil {
-					log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
-				} else if refreshed {
-					log.Printf("account %d: Router token refreshed for connection", index)
-				}
-				ready := false
-				if err := monitorAccount(index, account, *caPath, *endpoint, uint32(*routerID), *heartbeatInterval, *heartbeatTimeout, commands[index], func() {
-					ready = true
-					everReady = true
-					if *probeAfter > 0 {
-						go func() {
-							time.Sleep(*probeAfter)
-							commands[index] <- monitorCommand{Type: "probe_session", AccountIndex: index}
-						}()
-					}
-				}, emit); err != nil {
-					emit(connectionFailureEvent(index, err))
-					if everReady {
-						if errors.Is(err, io.EOF) {
-							log.Printf("account %d: Router polling route closed (%s); reconnecting", index, publicError(err))
-						} else {
-							log.Printf("account %d: Router reconnect failed: %v", index, publicError(err))
-						}
-					}
-				}
-				if ready {
-					backoff = time.Second
-				}
-				time.Sleep(backoff)
-				if !ready {
-					backoff = minDuration(backoff*2, 5*time.Second)
-				}
+		_, initiallyPaused := pausedAccounts[accountNumber(account)]
+		credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
+		reconnecting := false
+		run := func(ctx context.Context, commands chan monitorCommand, onReady func()) error {
+			emit(connectionAttemptEvent(index, reconnecting))
+			reconnecting = true
+			refreshCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			refreshed, err := credentials.refresh(refreshCtx, &account, time.Now())
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-		}()
+			if refreshed || err != nil {
+				emit(authenticationEvent(index, err))
+			}
+			if err != nil {
+				log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
+			}
+			return monitorAccountContext(ctx, true, index, account, *caPath, *endpoint, uint32(*routerID), *heartbeatInterval, *heartbeatTimeout, commands, func() {
+				onReady()
+				if *probeAfter > 0 {
+					go func() {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(*probeAfter):
+						}
+						select {
+						case commands <- monitorCommand{Type: "probe_session", AccountIndex: index}:
+						case <-ctx.Done():
+						}
+					}()
+				}
+			}, emit)
+		}
+		go runAccountOwnership(context.Background(), index, initiallyPaused, *yieldOnDisconnect, commands[index], run, emit)
 	}
 	select {}
 }
@@ -228,12 +221,12 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 	if err != nil {
 		return err
 	}
-	tlsConn, err := arcl.DialTLS(endpoint, caPath, 8*time.Second)
+	tlsConn, err := arcl.DialTLSContext(ctx, endpoint, caPath, 8*time.Second)
 	if err != nil {
 		return fmt.Errorf("TLS handshake: %w", err)
 	}
-	defer tlsConn.Close()
-	stopClose := context.AfterFunc(ctx, func() { _ = tlsConn.Close() })
+	defer tlsConn.Abort()
+	stopClose := context.AfterFunc(ctx, func() { _ = tlsConn.Abort() })
 	defer stopClose()
 	log.Printf("account %d: TLS connected", index)
 
@@ -296,12 +289,12 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 		return fmt.Errorf("clientConnect2 rejected: %s", connect2Status.Reason)
 	}
 	if accountConn == nil {
-		accountConn, accountClientID, accountRouterID, err = dialOtherRouter(endpoint, caPath, routerID)
+		accountConn, accountClientID, accountRouterID, err = dialOtherRouterContext(ctx, endpoint, caPath, routerID)
 		if err != nil {
 			return err
 		}
-		defer accountConn.Close()
-		stopSecondary := context.AfterFunc(ctx, func() { _ = accountConn.Close() })
+		defer accountConn.Abort()
+		stopSecondary := context.AfterFunc(ctx, func() { _ = accountConn.Abort() })
 		defer stopSecondary()
 	}
 	secondaryConnectArgs := (arcl.Connect2Request{
@@ -381,9 +374,10 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 	}
 	log.Printf("account %d: Router login complete", index)
 	aliveContext, cancelAlive := context.WithCancel(ctx)
-	defer cancelAlive()
 	aliveClient := arcl.NewAccountAliveClient(caPath)
 	aliveErrors := make(chan error, 1)
+	aliveDone := make(chan struct{})
+	defer func() { cancelAlive(); <-aliveDone }()
 	aliveClient.OnNotification = func(command string) {
 		log.Printf("account %d: AccountAlive acknowledged %s", index, command)
 	}
@@ -395,6 +389,7 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 		}
 	}
 	go func() {
+		defer close(aliveDone)
 		if err := aliveClient.Run(aliveContext, login.AccountSession, login.Token, login.Account["mainAccount"]); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("account %d: AccountAlive stopped: %v", index, publicError(err))
 			aliveErrors <- err
@@ -546,6 +541,9 @@ func monitorAccountContext(ctx context.Context, registerGateway bool, index int,
 	emitOfflineMessages(index, result.Offline, emit)
 	log.Printf("account %d: monitoring", index)
 	onReady()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	emit(monitorEvent{Type: "ready", AccountIndex: index, State: "online"})
 	calls := newCallController(index, account, swap, callMedia{
 		primary:         tlsConn,
@@ -853,6 +851,10 @@ func connectEndpoint(conn *arcl.TLSConn, clientID, routerID, endpoint uint32) (a
 }
 
 func dialOtherRouter(endpoint, caPath string, primaryRouter uint32) (*arcl.TLSConn, uint32, uint32, error) {
+	return dialOtherRouterContext(context.Background(), endpoint, caPath, primaryRouter)
+}
+
+func dialOtherRouterContext(ctx context.Context, endpoint, caPath string, primaryRouter uint32) (*arcl.TLSConn, uint32, uint32, error) {
 	candidates := make([]string, 0, len(arcl.DefaultRouterEndpoints)+1)
 	for _, candidate := range arcl.DefaultRouterEndpoints {
 		if candidate != endpoint {
@@ -866,13 +868,18 @@ func dialOtherRouter(endpoint, caPath string, primaryRouter uint32) (*arcl.TLSCo
 	}
 	for attempt := 0; attempt < 6; attempt++ {
 		candidate := candidates[attempt%len(candidates)]
-		conn, err := arcl.DialTLS(candidate, caPath, 8*time.Second)
+		if err := ctx.Err(); err != nil {
+			return nil, 0, 0, err
+		}
+		conn, err := arcl.DialTLSContext(ctx, candidate, caPath, 8*time.Second)
 		if err != nil {
 			continue
 		}
+		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Abort() })
 		clientID, routerID, ok, err := connectRouter(conn, requested)
-		if err != nil || !ok || routerID == primaryRouter {
-			conn.Close()
+		stopCancel()
+		if err != nil || !ok || routerID == primaryRouter || ctx.Err() != nil {
+			conn.Abort()
 			continue
 		}
 		log.Printf("secondary Router connected")

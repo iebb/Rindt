@@ -7,8 +7,8 @@ from typing import Any
 from .accounts import account_key
 
 
-CONNECTION_STATES = {"connecting", "reconnecting", "online", "failed", "offline"}
-CONNECTION_ERRORS = {"connection_failed", "configuration_required", "bridge_stopped"}
+CONNECTION_STATES = {"connecting", "reconnecting", "online", "failed", "offline", "paused"}
+CONNECTION_ERRORS = {"connection_failed", "configuration_required", "bridge_stopped", "local_ownership", "session_replaced"}
 
 
 def initial_account_state(account: dict, index: int) -> dict[str, Any]:
@@ -22,7 +22,9 @@ def initial_account_state(account: dict, index: int) -> dict[str, Any]:
 def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
     account = accounts.get(str(event.get("account") or ""))
     kind = event.get("type")
-    if account is None or kind not in {"ready", "status", "auth", "balance"}:
+    if account is None or kind not in {"ready", "status", "auth", "balance", "account_control"}:
+        return None
+    if kind == "account_control" and event.get("state") == "rejected":
         return None
     if kind == "auth":
         # A failed check is not evidence that an expired login became valid.
@@ -35,6 +37,8 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
                 account[key] = event[key]
         return account
     state = "online" if kind == "ready" else event.get("state")
+    if state == "resuming":
+        state = "connecting"
     if state not in CONNECTION_STATES:
         # Older monitors only sent a status error, without a state field.
         state = "failed" if event.get("error") else "online"
@@ -44,7 +48,7 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
         code if code in CONNECTION_ERRORS else "connection_failed"
     ) if state == "failed" else (
         code if code in CONNECTION_ERRORS else ""
-    ) if state == "offline" else ""
+    ) if state in {"offline", "paused"} else ""
     # Provider error details belong in the monitor log, not in account snapshots.
     account.pop("error", None)
     return account
@@ -52,6 +56,8 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
 
 def connection_hint(account: dict) -> str:
     code = account.get("error_code")
+    if code == "session_replaced":
+        return "另一端已接管此号码，需要时可恢复服务器接听"
     if code == "configuration_required":
         return "请检查服务配置"
     if code == "bridge_stopped":
@@ -78,7 +84,7 @@ def public_account_state(account: dict) -> dict:
 def mobile_account_event(event: dict, account: dict) -> dict:
     result = {**event, "auth_expired": bool(account.get("auth_expired"))}
     result.pop("error", None)
-    if event.get("type") in {"ready", "status"}:
+    if event.get("type") in {"ready", "status", "account_control"}:
         result.update(state=account["state"], error_code=account.get("error_code", ""))
         if hint := connection_hint(account):
             result["error"] = hint

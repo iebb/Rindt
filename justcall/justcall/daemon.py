@@ -90,6 +90,8 @@ async def _reset_mobile_bridge(mobile: MobileBackend | None, admin: WebAdmin | N
         admin.set_account_connection_state("offline", "bridge_stopped")
     if mobile is None:
         return
+    mobile.writer = None
+    mobile.account_sessions.monitor_changed()
     for task in list(mobile.voip_push_tasks):
         task.cancel()
     for event in list(mobile.calls.values()):
@@ -242,6 +244,8 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
             "JUSTCALL_PROBE_AFTER"
         ):
             diagnostic_args = ["-probe-after", probe_after]
+        if mobile is not None:
+            diagnostic_args += ["-ownership-state", str(mobile.account_sessions.path), "-yield-on-disconnect"]
         process_environment = os.environ.copy()
         if config.verbose:
             process_environment["JOCHEN_VERBOSE"] = "1"
@@ -283,6 +287,7 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
     finally:
         if mobile is not None:
             mobile.writer = None
+            mobile.account_sessions.monitor_changed()
         if process is not None and process.returncode is None:
             process.terminate()
             try:
@@ -348,7 +353,7 @@ async def _dispatch(
         if mobile is not None:
             await mobile.handle_event(event)
         await sink.status(event)
-    elif event_type == "auth":
+    elif event_type in {"auth", "account_control"}:
         if mobile is not None:
             await mobile.handle_event(event)
     elif event_type == "balance":

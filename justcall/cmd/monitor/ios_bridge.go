@@ -19,10 +19,13 @@ import (
 )
 
 type mobileSession struct {
-	cancel    context.CancelFunc
-	commands  chan monitorCommand
-	events    chan monitorEvent
-	mediaDone <-chan struct{}
+	cancel         context.CancelFunc
+	commands       chan monitorCommand
+	events         chan monitorEvent
+	mediaDone      <-chan struct{}
+	accountSession bool
+	ready          atomic.Bool
+	stopping       atomic.Bool
 }
 
 var mobileSessions sync.Map
@@ -43,10 +46,14 @@ func RindtStart(configuration *C.char) C.longlong {
 		return 0
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	session := &mobileSession{cancel: cancel, commands: make(chan monitorCommand, 128), events: make(chan monitorEvent, 256)}
+	done := make(chan struct{})
+	session := &mobileSession{cancel: cancel, commands: make(chan monitorCommand, 128), events: make(chan monitorEvent, 256), mediaDone: done, accountSession: true}
 	handle := mobileSequence.Add(1)
 	mobileSessions.Store(handle, session)
 	emit := func(event monitorEvent) {
+		if session.stopping.Load() {
+			return
+		}
 		event.Account = accountNumber(config.Account)
 		if event.Type == "call_audio" {
 			select {
@@ -61,13 +68,16 @@ func RindtStart(configuration *C.char) C.longlong {
 		}
 	}
 	go func() {
+		defer close(done)
 		defer mobileSessions.Delete(handle)
 		reconnecting := false
-		for ctx.Err() == nil {
+		for ctx.Err() == nil && !session.stopping.Load() {
+			session.ready.Store(false)
 			emit(connectionAttemptEvent(0, reconnecting))
 			reconnecting = true
-			err := monitorAccountContext(ctx, config.RegisterGateway, 0, config.Account, config.CAPath, arcl.DefaultRouterEndpoints[0], arcl.DefaultRouterID, 30*time.Second, 15*time.Second, session.commands, func() {}, emit)
-			if ctx.Err() != nil {
+			err := monitorAccountContext(ctx, config.RegisterGateway, 0, config.Account, config.CAPath, arcl.DefaultRouterEndpoints[0], arcl.DefaultRouterID, 30*time.Second, 15*time.Second, session.commands, func() { session.ready.Store(true) }, emit)
+			session.ready.Store(false)
+			if ctx.Err() != nil || session.stopping.Load() {
 				return
 			}
 			if err != nil {
@@ -162,9 +172,14 @@ func RindtPoll(handle C.longlong) *C.char {
 func RindtStop(handle C.longlong) {
 	if value, ok := mobileSessions.LoadAndDelete(int64(handle)); ok {
 		session := value.(*mobileSession)
-		session.cancel()
-		if session.mediaDone != nil {
-			<-session.mediaDone
+		session.stopping.Store(true)
+		if session.accountSession {
+			stopAccountSession(session.cancel, session.commands, session.mediaDone, session.ready.Load(), accountStopGracePeriod)
+		} else {
+			session.cancel()
+			if session.mediaDone != nil {
+				<-session.mediaDone
+			}
 		}
 	}
 }

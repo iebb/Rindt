@@ -71,10 +71,34 @@ if (tokenForm) {
   });
 }
 
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-account-resume],[data-resume-cancel]");
+  if (!button) return;
+  event.preventDefault();
+  const node = button.closest("[data-live-account]");
+  const panel = node.querySelector("[data-resume-confirm]");
+  const start = node.querySelector("[data-account-resume]");
+  const opening = button.matches("[data-account-resume]");
+  panel.hidden = !opening;
+  start.hidden = opening;
+  start.disabled = opening;
+  if (opening) node.dataset.resumePending = "true";
+  else delete node.dataset.resumePending;
+  (opening ? panel.querySelector("[data-resume-confirm-submit]") : start).focus({preventScroll: true});
+});
+
+document.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || !event.target.matches("form[data-account-form] input[name=label]")) return;
+  event.preventDefault();
+  const form = event.target.form;
+  form.requestSubmit(form.querySelector('button[name="action"][value="update"]'));
+});
+
 document.addEventListener("submit", async event => {
   const form = event.target;
   const button = event.submitter;
   const bark = button?.matches("[data-bark-test]");
+  const resume = button?.matches("[data-resume-confirm-submit]");
   const account = form.matches("[data-account-form]");
   if (!bark && !account) return;
   event.preventDefault();
@@ -88,22 +112,35 @@ document.addEventListener("submit", async event => {
       if (name !== "csrf" && !name.startsWith("bark_")) body.delete(name);
     }
   } else {
-    body.set("action", "update");
+    body.set("action", resume ? "resume" : "update");
+    if (resume) body.set("confirm", "resume");
   }
   const label = submit.textContent;
+  const resumeNode = resume ? submit.closest("[data-live-account]") : null;
+  const cancel = resumeNode?.querySelector("[data-resume-cancel]");
+  if (cancel) cancel.disabled = true;
   submit.disabled = true;
-  submit.textContent = bark ? "发送中…" : "保存中…";
+  submit.textContent = bark ? "发送中…" : resume ? "正在恢复…" : "保存中…";
   showFeedback(feedback, "");
   try {
     const data = await requestJSON(bark ? submit.formAction : form.getAttribute("action"), {method: "POST", body});
-    if (bark || form.elements.namedItem("label").value === body.get("label")) {
+    if (bark || resume || form.elements.namedItem("label").value === body.get("label")) {
       showFeedback(feedback, data.message);
+    }
+    if (resumeNode) {
+      delete resumeNode.dataset.resumePending;
+      resumeNode.querySelector("[data-resume-confirm]").hidden = true;
+      const start = resumeNode.querySelector("[data-account-resume]");
+      start.hidden = false;
+      start.disabled = true;
+      document.dispatchEvent(new Event("account-status-refresh"));
     }
   } catch (error) {
     showFeedback(feedback, error.message, error);
   } finally {
     submit.disabled = false;
     submit.textContent = label;
+    if (cancel) cancel.disabled = false;
   }
 });
 
@@ -187,6 +224,7 @@ if (liveAccounts || liveDevices) {
   let pending = null;
   let needsLogin = false;
   function updateFragment(node, html) {
+    if (node.dataset.resumePending === "true") return;
     if ((node.dataset.liveHtml ?? node.innerHTML) === html) return;
     const expanded = node.querySelector("details[open]") !== null;
     const focused = node.contains(document.activeElement);
@@ -235,6 +273,7 @@ if (liveAccounts || liveDevices) {
     if (document.visibilityState === "visible") refreshStatus();
     else { pending?.abort(); pending = null; }
   });
+  document.addEventListener("account-status-refresh", refreshStatus);
   addEventListener("pagehide", () => { clearTimeout(timer); pending?.abort(); pending = null; });
   addEventListener("pageshow", () => refreshStatus());
   refreshStatus();

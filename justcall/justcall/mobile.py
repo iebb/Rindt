@@ -28,6 +28,7 @@ from .accounts import (
     validate_mobile_import,
 )
 from .config import Config
+from .account_sessions import AccountSessions, SessionError
 from .runtime_status import initial_account_state, merge_account_event, mobile_account_event, public_account_state
 
 log = logging.getLogger(__name__)
@@ -96,6 +97,10 @@ class MobileBackend:
         self.pending_pushes: dict[tuple[str, str], asyncio.Task] = {}
         self.writer: asyncio.StreamWriter | None = None
         self.writer_lock = asyncio.Lock()
+        self.account_sessions = AccountSessions(
+            config.session.parent / "account-ownership.json", _atomic_json,
+            self._write, self.accounts, self._account_busy,
+        )
 
     def add_routes(self, app: web.Application) -> None:
         if self.config.mobile.enabled:
@@ -103,6 +108,8 @@ class MobileBackend:
             app.add_routes([
                 web.get("/api/mobile/bootstrap", self.bootstrap),
                 web.post("/api/mobile/accounts/import", self.import_accounts),
+                web.post("/api/mobile/session/acquire", self.acquire_session),
+                web.post("/api/mobile/session/release", self.release_session),
                 web.post("/api/mobile/register", self.register),
                 web.delete("/api/mobile/register", self.unregister),
                 web.get("/api/mobile/accounts", self.account_list),
@@ -114,6 +121,8 @@ class MobileBackend:
     async def _api_errors(self, request: web.Request, handler):
         try:
             return await handler(request)
+        except SessionError as error:
+            return web.json_response({"error": str(error), "code": error.code}, status=error.status, headers={"Cache-Control": "no-store"})
         except web.HTTPException as error:
             if request.path.startswith("/api/mobile/"):
                 code = {401: "invalid_token", 409: "call_in_progress", 503: "reloading"}.get(error.status, "invalid_request")
@@ -126,7 +135,36 @@ class MobileBackend:
         self.provider.start()
 
     def attach_monitor(self, writer: asyncio.StreamWriter) -> None:
+        self.account_sessions.monitor_changed()
         self.writer = writer
+
+    def _account_busy(self, account: str) -> bool:
+        index = self.accounts[account]["account_index"]
+        return any(key[0] == index for key in self.calls) or any(key[0] == index for key in self.outgoing)
+
+    async def _session_request(self, request: web.Request) -> tuple[str, str, str]:
+        self._authorize(request)
+        self._require_available()
+        try:
+            value = await request.json()
+            device_id, account, session_id = (str(value.get(field) or "") for field in ("device_id", "account", "session_id"))
+            uuid.UUID(session_id)
+        except (ValueError, TypeError, AttributeError) as error:
+            raise web.HTTPBadRequest(text="A device, account and UUID session_id are required") from error
+        device = self.devices.get(device_id)
+        if device is None or account not in device.get("accounts", []) or account not in self.accounts:
+            raise web.HTTPForbidden(text="Register this device for the account first")
+        return device_id, account, session_id
+
+    async def acquire_session(self, request: web.Request) -> web.Response:
+        device_id, account, session_id = await self._session_request(request)
+        await self.account_sessions.acquire(account, device_id, session_id)
+        return web.json_response({"ok": True, "state": "local", "account": account, "session_id": session_id}, headers={"Cache-Control": "no-store"})
+
+    async def release_session(self, request: web.Request) -> web.Response:
+        device_id, account, session_id = await self._session_request(request)
+        await self.account_sessions.release(account, device_id, session_id)
+        return web.json_response({"ok": True, "state": "server", "connection_state": "connecting", "account": account, "session_id": session_id}, headers={"Cache-Control": "no-store"})
 
     def _authorize(self, request: web.Request) -> None:
         supplied = request.headers.get("Authorization", "")
@@ -143,7 +181,7 @@ class MobileBackend:
         return device_id, device
 
     def _visible_accounts(self, device: dict[str, Any]) -> list[dict[str, Any]]:
-        return [public_account_state(value) for key, value in self.accounts.items() if key in device["accounts"]]
+        return [public_account_state({**value, **(self.account_sessions.status(key) or {})}) for key, value in self.accounts.items() if key in device["accounts"]]
 
     def _require_available(self) -> None:
         if self.reloading:
@@ -179,6 +217,8 @@ class MobileBackend:
         self._require_available()
         if self.calls or self.outgoing or self.other_calls_active():
             raise web.HTTPConflict(text="请在通话结束后重试")
+        if self.account_sessions.owners:
+            raise SessionError(409, "session_owned", "请先结束本地接管，再同步账户")
         self.reloading = True
         try:
             save_account_document(self.config.accounts, document)
@@ -225,6 +265,7 @@ class MobileBackend:
             self._require_available()
             if previous and set(previous["accounts"]) != set(accounts) and (
                 device_id in self.owners.values() or device_id in self.outgoing.values()
+                or any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values())
             ):
                 raise web.HTTPConflict(text="请在通话结束后修改关联号码")
             self.devices[device_id] = {
@@ -243,6 +284,8 @@ class MobileBackend:
             device_id = str(value.get("device_id") or "")
         except (ValueError, AttributeError) as error:
             raise web.HTTPBadRequest(text="Invalid registration") from error
+        if any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values()):
+            raise SessionError(409, "session_owned", "请先结束本地接管，再退出服务器")
         await self._release_device_calls(device_id)
         self.devices.pop(device_id, None)
         self._save_devices()
@@ -370,6 +413,8 @@ class MobileBackend:
             raise ValueError("Account is not registered for this device")
         index = self.accounts[account]["account_index"]
         kind = value.get("type")
+        if account in self.account_sessions.owners and kind in {"dial_call", "answer_call"}:
+            raise ValueError("该号码正在本地接管，请先恢复服务器接听")
         if kind not in {"dial_call", "answer_call", "hangup_call", "call_audio", "call_dtmf", "call_media_ready", "call_media_fallback"}:
             raise ValueError("Unsupported mobile command")
         request_id = str(value.get("request_id") or "")[:128]
@@ -513,6 +558,12 @@ class MobileBackend:
         account = str(event.get("account") or "")
         index = int(event.get("account_index", -1))
         key = (index, str(event.get("call_id") or ""))
+        if kind == "account_control":
+            self.account_sessions.event(event)
+            if event.get("state") == "rejected":
+                return True
+            owner_status = self.account_sessions.status(account)
+            event = {**event, "state": "paused" if owner_status else "connecting", "error_code": (owner_status or {}).get("error_code", "")}
         if kind == "call_media":
             owner = self.owners.get(key)
             call = self.calls.get(key)
@@ -536,6 +587,10 @@ class MobileBackend:
             self._enqueue(owner, event)
             return True
         if merged := merge_account_event(self.accounts, event):
+            if ownership := self.account_sessions.status(account):
+                merged.update(ownership)
+                if event.get("type") == "ready":
+                    event["type"] = "status"
             event = mobile_account_event(event, merged)
         subscribers = [(device_id, device) for device_id, device in self.devices.items() if account in device.get("accounts", [])]
         fresh_call = False
@@ -651,6 +706,8 @@ class MobileBackend:
         ]}
 
     def _device_media_state(self, device_id: str) -> str:
+        if any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values()):
+            return "local_session" if device_id in self.connections else "local_session_offline"
         for key, owner in self.owners.items():
             if owner != device_id or key not in self.calls:
                 continue
@@ -670,6 +727,7 @@ class MobileBackend:
     async def close(self) -> None:
         self.reloading = True
         self.writer = None
+        self.account_sessions.monitor_changed()
         # VoIP invitations belong to the bridge that is stopping. SMS already
         # entered in the delivery store must finish their APNs fallback instead
         # of being silently cancelled by a settings reload.

@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import re
+from types import SimpleNamespace
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -30,6 +31,8 @@ async def _exercise_mobile_setup(tmp_path) -> None:
     save_config(config)
 
     class Backend:
+        account_sessions = SimpleNamespace(owners={})
+
         def add_routes(self, app):
             app.add_routes([web.get("/api/mobile/example", self.example)])
 

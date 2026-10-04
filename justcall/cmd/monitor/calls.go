@@ -28,6 +28,7 @@ const (
 )
 
 type monitorCommand struct {
+	pauseRejected func() `json:"-"`
 	Type          string `json:"type"`
 	AccountIndex  int    `json:"account_index"`
 	CallID        string `json:"call_id"`
@@ -105,6 +106,7 @@ type callController struct {
 	emit                func(monitorEvent)
 	active              *activeCall
 	restartErr          error
+	stopping            bool
 	probeID             uint32
 	probeAt             time.Time
 	lastDiagnostic      time.Time
@@ -199,7 +201,30 @@ func (controller *callController) exchangeTimeout() time.Duration {
 }
 
 func (controller *callController) processCommand(command monitorCommand) {
+	if controller.restartErr != nil {
+		return
+	}
 	call := controller.active
+	if command.Type == "stop_account" {
+		controller.stopping = true
+		if call == nil {
+			controller.restartErr = errAccountStopped
+		} else {
+			controller.releaseCall("local_hangup")
+		}
+		return
+	}
+	if command.Type == "account_suspend" {
+		if call != nil {
+			if command.pauseRejected != nil {
+				command.pauseRejected()
+			}
+			controller.emit(accountControlEvent(controller.index, "rejected", command.RequestID, "call_in_progress"))
+		} else {
+			controller.restartErr = &accountPaused{requestID: command.RequestID}
+		}
+		return
+	}
 	if command.Type == "probe_session" {
 		if controller.probeID == 0 {
 			controller.probeID = controller.session.Queue("getRelations.User.User", arcl.RequestPreamble[:], map[string]string{"id": "#User"}, []string{"id"})
@@ -289,7 +314,7 @@ func (controller *callController) processCommand(command monitorCommand) {
 }
 
 func (controller *callController) dial(command monitorCommand) {
-	if controller.active != nil || command.RequestID == "" || !isE164(command.Number) {
+	if controller.stopping || controller.restartErr != nil || controller.active != nil || command.RequestID == "" || !isE164(command.Number) {
 		controller.emit(monitorEvent{
 			Type: "call", AccountIndex: controller.index, State: "dial_rejected",
 			Direction: "outgoing", RequestID: command.RequestID,
@@ -344,6 +369,10 @@ func (controller *callController) emitDialFailure(requestID, state string, err e
 
 func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 	if request.Command == arcl.CmdCallInvited {
+		if controller.stopping || controller.restartErr != nil {
+			controller.session.Respond(request.ID, 0, arcl.EncodeCallInviteResponse(false))
+			return true
+		}
 		invite, err := arcl.DecodeCallInvite(request.Arguments)
 		if err != nil {
 			log.Printf("account %d: decode incoming call invitation: %v", controller.index, publicError(err))
@@ -456,6 +485,10 @@ func (controller *callController) checkCreateResponse() {
 		return
 	}
 	call.callID = callID
+	if call.releaseReason != "" {
+		controller.releaseCall(call.releaseReason)
+		return
+	}
 	call.keepAliveNext = time.Now().Add(arcl.CallKeepAliveInterval)
 	log.Printf("account %d: outgoing call created", controller.index)
 	controller.emitCall("dialing", call.peer)
@@ -534,6 +567,9 @@ func (controller *callController) checkReleaseResponse() {
 
 func (controller *callController) poll() {
 	controller.processCommands()
+	if controller.restartErr != nil {
+		return
+	}
 	if controller.probeID != 0 {
 		if response, ok := controller.session.TakeResponse(controller.probeID); ok {
 			log.Printf("account %d: session probe completed status=%d elapsed=%s", controller.index, response.Status, time.Since(controller.probeAt).Round(time.Millisecond))
@@ -550,16 +586,22 @@ func (controller *callController) poll() {
 	}
 	call := controller.active
 	if call == nil {
+		if controller.stopping {
+			controller.restartErr = errAccountStopped
+		}
 		return
 	}
-	controller.maintainCall(time.Now())
-	if call.releaseRequestID != 0 {
+	if controller.stopping && call.releaseReason == "" {
+		controller.releaseCall("local_hangup")
+	}
+	if call.releaseReason != "" {
 		if time.Since(call.releaseQueuedAt) >= releaseLimit {
 			log.Printf("account %d: call release response timed out", controller.index)
 			controller.finishCall(call.releaseReason, true)
 		}
 		return
 	}
+	controller.maintainCall(time.Now())
 	controller.connectSavedMedia()
 	if controller.restartErr != nil {
 		return
@@ -661,7 +703,16 @@ func (controller *callController) releaseCall(reason string) {
 		return
 	}
 	if call.callID == 0 {
-		controller.finishCall(reason, true)
+		// A create request may already be in flight. Keep its request ID so
+		// its reply can be matched and the created call released immediately.
+		if call.createRequestID != 0 {
+			if call.releaseReason == "" {
+				call.releaseReason = reason
+				call.releaseQueuedAt = time.Now()
+			}
+		} else {
+			controller.finishCall(reason, true)
+		}
 		return
 	}
 	arguments, err := arcl.EncodeReleaseCall(call.callID)
