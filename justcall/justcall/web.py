@@ -299,11 +299,11 @@ class WebAdmin:
         account = accounts[index]
         number = _account_number(account)
         label = str(account.get("label", "")).strip()
-        description = f"{label} · {number}" if label else number
+        description = f"{label}（{number}）" if label else number
         return self._page(
             "确认删除账户",
             f"""{self._navigation("accounts", session[1])}
-            <section class="card confirm-card"><p class="eyebrow">删除账户</p>
+            <section class="card confirm-card">
             <h1>确认删除这个账户？</h1><p class="confirm-account">{_h(description)}</p>
             <p class="muted">删除后，该账户将停止接收短信和来电。</p>
             <div class="confirm-actions"><a class="button quiet" href="/accounts">取消</a>
@@ -471,7 +471,7 @@ class WebAdmin:
             if reveal_token and config.mobile.api_token else ""
         )
         return f"""{self._navigation("mobile", csrf)}{_error(error)}{_notice(notice)}
-        <section class="page-intro"><h1>iOS 接入</h1><p>连接 Rindt 后，由 Jochen 接收账户事件并通知手机。</p></section>
+        <section class="page-intro"><h1>iOS 接入</h1></section>
         <div class="settings">
           <section class="card"><h2>设备接入</h2>
             <form method="post" action="/mobile/save" class="import-form">
@@ -489,7 +489,7 @@ class WebAdmin:
             </form><div class="top-gap">{token}</div>
           </section>
           <section class="card"><h2>连接状态</h2>
-            <p>接入服务：{"已启用" if config.mobile.enabled else "未启用"} · APNs：{apns_status}</p>
+            <p>接入服务：{"已启用" if config.mobile.enabled else "未启用"}；APNs：{apns_status}</p>
             {devices}<p class="muted">通知已注册不代表已允许通知，请同时检查 App 中的通知权限。手机进入后台后显示离线，不代表无法接收推送通知。</p>
           </section>
           <section class="card guide"><h2>在手机上连接</h2>
@@ -801,10 +801,10 @@ class WebAdmin:
             )
         account_list = "".join(cards) or '<p class="empty">暂无账户。可在 Rindt 中连接此服务器并上传账户，或在下方导入。</p>'
         return f"""{self._navigation("accounts", csrf)}{_error(error)}{_notice(notice)}
-        <section class="page-intro"><h1>账户管理</h1><p>当前共有 {len(accounts)} 个账户。敏感凭据不会显示在网页中。</p></section>
+        <section class="page-intro"><h1>账户管理</h1><p>共 {len(accounts)} 个账户</p></section>
         <section class="account-list">{account_list}</section>
         <section class="card account-import"><h2>导入 Rindt 账户</h2>
-        <p class="muted">从 Rindt 导出账户 JSON，然后选择文件或直接粘贴。导入后会自动重新载入通话桥接。</p>
+        <p class="muted">从 Rindt 导出账户 JSON，在此选择文件或粘贴。</p>
         <form method="post" action="/accounts/import" enctype="multipart/form-data" class="import-form">
           <input type="hidden" name="csrf" value="{_h(csrf)}">
           <label class="file-picker"><span>选择 JSON 文件（最大 512 KB）</span><input type="file" name="account_file" accept="application/json,.json"></label>
@@ -834,7 +834,7 @@ class WebAdmin:
             account_name = str(message["account"])
             items.append(
                 f"""<article class="message-card"><div class="message-meta">
-                <span>{_h(message['sender'] or '未知号码')}</span><span>账户 · {_h(account_name)}</span>
+                <span>{_h(message['sender'] or '未知号码')}</span><span>账户：{_h(account_name)}</span>
                 <time>{_h(message['received_at'])}</time></div>
                 <p>{_h(message['text'])}</p></article>"""
             )
@@ -873,10 +873,9 @@ class WebAdmin:
               {_field("Telegram 验证码", "code", "", "text", placeholder="12345", required=True)}
               <button type="submit">验证并登录</button></form>"""
         return f"""{self._navigation("settings", csrf)}
-        <section class="page-intro"><h1>Telegram 用户登录</h1>
-        <p>登录会话用于接收和桥接来电，也可直接接收短信通知。</p></section>
+        <section class="page-intro"><h1>Telegram 用户登录</h1></section>
         {feedback}<section class="card"><p class="provider-status">状态：{status}</p>
-        <p class="muted">登录前请先在设置中保存 API ID 和 API Hash。验证码和两步验证密码不会写入配置或日志。</p>
+        <p class="muted">登录前请先在设置中保存 API ID 和 API Hash。</p>
         {form}</section>"""
 
     def _telegram_session_saved(self) -> bool:
@@ -986,8 +985,7 @@ class WebAdmin:
 
     def _login_form(self, error: str) -> str:
         return f"""<section class="card login"><div class="mark">JC</div>
-        <p class="eyebrow">Jochen 桥接</p><h1>管理中心</h1>
-        <p class="muted">登录后管理 Telegram 转发、账户和短信。</p>
+        <h1>管理中心</h1>
         {_error(error)}
         <form method="post" action="/login">
           <label>密码<input name="password" type="password" autocomplete="current-password" autofocus required></label>
@@ -1032,7 +1030,7 @@ class WebAdmin:
             )
         )
         return f"""{self._navigation("settings", csrf)}{_error(error)}{_notice(notice)}
-        <section class="page-intro"><h1>设置</h1><p>选择短信和来电的通知方式，并配置对应服务。</p></section>
+        <section class="page-intro"><h1>设置</h1></section>
         <form method="post" action="/save" class="settings">
           <input type="hidden" name="csrf" value="{_h(csrf)}">
           <section class="card"><h2>通知规则</h2>
@@ -1052,13 +1050,13 @@ class WebAdmin:
             </div>
             <p class="muted">来电只能由 Telegram 或 iOS Rindt 接听，不影响 Rindt 主动拨号。使用 Rindt 前，请在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。</p>
           </section>
-          <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 机器人</h2><p class="muted">用于短信通知和网页外的账户操作。</p></div></div>
+          <section class="card provider-card"><div class="provider-head"><h2>Telegram 机器人</h2></div>
             <div class="grid">
               {field("机器人令牌", "bot_token", "", "password", placeholder="留空保留当前令牌", wide=True)}
               {field("允许使用机器人的用户 ID", "allowed_user_ids", allowed, placeholder="123456789, 987654321", wide=True)}
             </div>
           </section>
-          <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 用户</h2><p class="muted">用于来电桥接，也可直接接收短信通知。</p></div><span class="tag">{telegram_status}</span></div>
+          <section class="card provider-card"><div class="provider-head"><h2>Telegram 用户</h2><span class="tag">{telegram_status}</span></div>
             <div class="grid">
               {field("API ID", "api_id", str(config.api_id), "number", required=True)}
               {field("API Hash", "api_key", config.api_key, placeholder="Telegram API Hash")}
@@ -1066,7 +1064,7 @@ class WebAdmin:
             </div>
             <a class="button secondary top-gap" href="/providers/telegram-user">登录 Telegram 用户</a>
           </section>
-          <section class="card provider-card"><div class="provider-head"><div><h2>Bark</h2><p class="muted">设备密钥不会显示在网页中，留空可保留当前值。</p></div></div>
+          <section class="card provider-card"><div class="provider-head"><h2>Bark</h2></div>
             <div class="grid">
               {field("服务器地址", "bark_server_url", config.bark.server_url, placeholder="https://api.day.app", wide=True)}
               {field("设备密钥", "bark_device_key", "", "password", placeholder="留空保留当前设备密钥", wide=True)}
@@ -1090,7 +1088,7 @@ class WebAdmin:
 
     def _page(self, title: str, body: str, status: int = 200) -> web.Response:
         document = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} · Jochen</title>
+        <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} - Jochen</title>
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
         <style>{_CSS}</style></head><body><main>{body}
         <footer class="site-footer">Jochen {_h(__version__)}</footer></main></body></html>"""

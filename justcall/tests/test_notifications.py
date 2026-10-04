@@ -66,13 +66,13 @@ async def _exercise_bark_delivery() -> None:
     assert len(received) == 2
     assert received[0] == {
         "device_key": "synthetic-device-key",
-        "title": "短信 · 138 0000 0001",
+        "title": "短信 138 0000 0001",
         "body": "10086\n测试短信",
         "level": "timeSensitive",
         "group": "Jochen",
         "sound": "minuet",
     }
-    assert received[1]["title"] == "来电 · 138 0000 0001"
+    assert received[1]["title"] == "来电 138 0000 0001"
     assert received[1]["call"] == "1"
 
 

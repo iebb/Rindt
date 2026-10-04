@@ -2,7 +2,7 @@
 
 
 USAGE_GUIDE = """
-<section class="page-intro"><h1>使用帮助</h1><p>连接 Rindt、管理账户，以及选择短信和来电的接收方式。</p></section>
+<section class="page-intro"><h1>使用帮助</h1></section>
 <div class="settings guide">
   <section class="card"><h2>服务器已有账户：用 Jochen 登录</h2>
     <ol>

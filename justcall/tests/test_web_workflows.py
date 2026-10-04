@@ -59,8 +59,8 @@ def test_sms_filter_and_identity_survive_account_deletion(tmp_path):
             assert "second-account-only" in page
             assert "first-account-only" not in page
             page = await (await client.get("/messages")).text()
-            assert f"账户 · {ACCOUNT}" in page
-            assert f"账户 · {other}" in page
+            assert f"账户：{ACCOUNT}" in page
+            assert f"账户：{other}" in page
         finally:
             await client.close()
             await admin.close()
