@@ -622,6 +622,197 @@ final class RunnerTests: XCTestCase {
     wait(for: [gone], timeout: 5)
   }
 
+  private func mediaOffer(for call: VoiceCall, revision: Int = 1, state: String = "offer") -> [String: Any] {
+    ["type": "call_media", "account": call.account, "call_id": call.id,
+     "request_id": call.requestID, "media_revision": revision, "state": state,
+     "media_fields": ["endpoint": "endpoint.test:123", "content": "content.test:123"], "codec_payload_type": 8]
+  }
+
+  private func drainMainQueue() {
+    let drained = expectation(description: "Queued audio delivered")
+    DispatchQueue.main.async { drained.fulfill() }
+    wait(for: [drained], timeout: 1)
+  }
+
+  func testDirectMediaWorksForForegroundAndBackgroundCallKitAnswers() {
+    for state in [UIApplication.State.active, .background] {
+      let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
+      let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media, applicationState: { state })
+      let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+      call.id = "7001"; call.state = "connecting"; call.systemReported = true; call.mediaRoute = .awaitingDirect
+      bridge.current = call
+      bridge.event(mediaOffer(for: call))
+      let handle = call.mediaHandle
+      XCTAssertNotEqual(handle, 0)
+      XCTAssertEqual(media.starts[0]["accepted"] as? Bool, false)
+      media.enqueue(handle, call: call, type: "media_state", state: "ready")
+      bridge.poll()
+      XCTAssertEqual(call.mediaRoute, .direct)
+      XCTAssertTrue(media.commands.isEmpty, "Do not transmit before the provider accepts the call")
+      bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected", "media_mode": "direct_mobile"])
+      XCTAssertEqual(media.commands.last?["type"] as? String, "call_media_accept")
+      XCTAssertTrue(audio.starts.isEmpty, "Keep CallKit's audio activation timing")
+      let provider = IncomingProviderSpy()
+      bridge.provider(provider, didActivate: AVAudioSession.sharedInstance())
+      XCTAssertEqual(audio.starts, [false])
+      let pcm = Data([1, 2, 3, 4])
+      audio.onPCM?(pcm); drainMainQueue()
+      XCTAssertEqual(media.commands.last?["type"] as? String, "call_audio")
+      XCTAssertEqual(media.commands.last?["audio"] as? String, pcm.base64EncodedString())
+      XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_audio" })
+      bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
+      XCTAssertTrue(audio.received.isEmpty, "A relay packet must not duplicate direct playback")
+      media.enqueue(handle, call: call, type: "call_audio", audio: pcm)
+      bridge.poll()
+      XCTAssertEqual(audio.received, [pcm])
+      bridge.handle(FlutterMethodCall(methodName: "sendDtmf", arguments: ["digit": "5"])) { _ in }
+      XCTAssertEqual(media.commands.last?["type"] as? String, "call_dtmf")
+      XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_dtmf" })
+      bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
+      XCTAssertEqual(media.stopped, [handle])
+    }
+  }
+
+  func testDirectMediaOfferArrivingAfterConnectedDoesNotSendAudioViaRelay() {
+    let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
+    let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: false)
+    call.id = "7002"; bridge.current = call
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "request_id": call.requestID, "direction": "outgoing", "state": "connected", "media_mode": "direct_mobile"])
+    XCTAssertEqual(call.mediaRoute, .awaitingDirect)
+    audio.onPCM?(Data([1, 2])); drainMainQueue()
+    XCTAssertTrue(backend.sent.isEmpty)
+    bridge.event(mediaOffer(for: call))
+    XCTAssertEqual(media.starts[0]["accepted"] as? Bool, true)
+    media.enqueue(call.mediaHandle, call: call, type: "media_state", state: "ready")
+    bridge.poll()
+    XCTAssertEqual(call.mediaRoute, .direct)
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_media_ready")
+  }
+
+  func testOldMediaRevisionsAndOtherCallsCannotReplaceCurrentTransport() {
+    let backend = MediaBackendSpy(), media = DirectMediaSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), directMedia: media)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: false)
+    call.id = "7003"; call.state = "connected"; bridge.current = call
+    bridge.event(mediaOffer(for: call))
+    let oldHandle = call.mediaHandle
+    bridge.event(mediaOffer(for: call, revision: 2))
+    let handle = call.mediaHandle
+    XCTAssertEqual(media.stopped, [oldHandle])
+    XCTAssertNotEqual(handle, oldHandle)
+    bridge.event(mediaOffer(for: call, revision: 1))
+    var foreign = mediaOffer(for: call, revision: 3)
+    foreign["request_id"] = "old-request"
+    bridge.event(foreign)
+    XCTAssertEqual(media.starts.count, 2)
+    media.enqueue(handle, call: call, type: "media_state", state: "failed", revision: 1)
+    bridge.poll()
+    XCTAssertEqual(call.mediaRoute, .awaitingDirect)
+    XCTAssertTrue(backend.sent.isEmpty)
+    media.enqueue(handle, call: call, type: "media_state", state: "ready")
+    bridge.poll()
+    XCTAssertEqual(call.mediaRoute, .direct)
+    XCTAssertEqual(call.mediaHandle, handle)
+  }
+
+  func testDirectMediaFailureWaitsForRelayAuthorizationAfterStoppingNativeMedia() {
+    let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
+    let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "7004"; call.state = "connected"; bridge.current = call
+    bridge.event(mediaOffer(for: call))
+    let handle = call.mediaHandle
+    media.enqueue(handle, call: call, type: "media_state", state: "ready")
+    bridge.poll()
+    backend.onSend = { event in
+      if event["type"] as? String == "call_media_fallback" {
+        XCTAssertEqual(media.stopped, [handle], "Close the direct endpoint before requesting server relay")
+      }
+    }
+    media.enqueue(handle, call: call, type: "media_state", state: "failed")
+    bridge.poll()
+    XCTAssertEqual(call.mediaRoute, .awaitingRelay)
+    XCTAssertEqual(call.mediaHandle, 0)
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_media_fallback")
+    let pcm = Data([1, 2])
+    audio.onPCM?(pcm); drainMainQueue()
+    bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
+    XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_audio" })
+    XCTAssertTrue(audio.received.isEmpty)
+    bridge.event(mediaOffer(for: call, revision: 2, state: "relay"))
+    XCTAssertEqual(call.mediaRoute, .awaitingRelay)
+    bridge.event(mediaOffer(for: call, state: "relay"))
+    XCTAssertEqual(call.mediaRoute, .relay)
+    audio.onPCM?(pcm); drainMainQueue()
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
+    bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
+    XCTAssertEqual(audio.received, [pcm])
+  }
+
+  func testOldFallbackSendFailureCannotEndNewMediaRevision() {
+    let backend = MediaBackendSpy(), media = DirectMediaSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), directMedia: media)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "7010"; call.state = "connected"; bridge.current = call
+    bridge.event(mediaOffer(for: call))
+    backend.delayCompletions = true
+    media.enqueue(call.mediaHandle, call: call, type: "media_state", state: "failed")
+    bridge.poll()
+    XCTAssertEqual(call.mediaRoute, .awaitingRelay)
+    let staleCompletion = backend.completions.last!
+    bridge.event(mediaOffer(for: call, revision: 2))
+    staleCompletion?(NSError(domain: "test", code: 1))
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertEqual(call.mediaRevision, 2)
+    XCTAssertEqual(call.mediaRoute, .awaitingDirect)
+  }
+
+  func testHangupStopsMediaWithoutFallbackAndLateEventsCannotAffectNextCall() {
+    let backend = MediaBackendSpy(), media = DirectMediaSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), directMedia: media)
+    let old = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    old.id = "7005"; old.state = "connected"; bridge.current = old
+    bridge.event(mediaOffer(for: old))
+    let handle = old.mediaHandle
+    bridge.handle(FlutterMethodCall(methodName: "hangup", arguments: nil)) { _ in }
+    XCTAssertNil(bridge.current)
+    XCTAssertEqual(media.stopped, [handle])
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "hangup_call")
+    let next = VoiceCall(account: old.account, number: "+85287650000", incoming: true)
+    next.id = "7006"; next.state = "connected"; bridge.current = next
+    bridge.event(mediaOffer(for: next))
+    media.enqueue(next.mediaHandle, call: old, type: "media_state", state: "failed")
+    bridge.event(mediaOffer(for: old, revision: 2))
+    bridge.poll()
+    XCTAssertTrue(bridge.current === next)
+    XCTAssertEqual(next.mediaRoute, .awaitingDirect)
+    XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_media_fallback" })
+  }
+
+  func testOldServerWithoutMediaModeContinuesExistingRelayPath() {
+    let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
+    let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "7007"; call.mediaRoute = .awaitingDirect; bridge.current = call
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected"])
+    XCTAssertEqual(call.mediaRoute, .relay)
+    let pcm = Data([1, 2])
+    audio.onPCM?(pcm); drainMainQueue()
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
+    bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
+    XCTAssertEqual(audio.received, [pcm])
+    XCTAssertTrue(media.starts.isEmpty)
+  }
+
+  func testMediaBootstrapUsesBundledPinnedCAWithoutFlutterAccountPreparation() throws {
+    let path = try DirectCallMedia().pinnedCAPath()
+    let certificate = try String(contentsOfFile: path, encoding: .utf8)
+    XCTAssertTrue(certificate.hasPrefix("-----BEGIN CERTIFICATE-----"))
+    XCTAssertTrue(path.contains("flutter_assets"))
+    XCTAssertEqual("{}".withCString { RindtStartMedia($0) }, 0)
+  }
+
   func testRecordingHasReadableStereoWAVHeader() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: url) }
@@ -654,6 +845,41 @@ private final class BackendHTTPFixture {
     lock.lock(); defer { lock.unlock() }
     count += 1
     return (statuses.isEmpty ? 401 : statuses.removeFirst(), body)
+  }
+}
+
+private final class MediaBackendSpy: JochenClient {
+  var sent: [[String: Any]] = []
+  var onSend: (([String: Any]) -> Void)?
+  var delayCompletions = false
+  var completions: [((Error?) -> Void)?] = []
+  init() { super.init(configuration: ["url": "https://test.invalid", "token": "fixture", "callkitEnabled": false]) }
+  override func connect() {}
+  override func send(_ event: [String: Any], completion: ((Error?) -> Void)? = nil) {
+    sent.append(event); onSend?(event); completions.append(completion)
+    if !delayCompletions { completion?(nil) }
+  }
+}
+
+private final class DirectMediaSpy: DirectCallMedia {
+  var starts: [[String: Any]] = []
+  var commands: [[String: Any]] = []
+  var stopped: [Int64] = []
+  private var events: [Int64: [[String: Any]]] = [:]
+  override func pinnedCAPath() throws -> String { "/fixture/router-ca.pem" }
+  override func start(_ configuration: [String: Any]) -> Int64 {
+    starts.append(configuration); return Int64(starts.count)
+  }
+  override func send(_ handle: Int64, event: [String: Any]) -> Bool { commands.append(event); return true }
+  override func poll(_ handle: Int64) -> [String: Any]? {
+    guard var queued = events[handle], !queued.isEmpty else { return nil }
+    let event = queued.removeFirst(); events[handle] = queued; return event
+  }
+  override func stop(_ handle: Int64) { stopped.append(handle); events.removeValue(forKey: handle) }
+  func enqueue(_ handle: Int64, call: VoiceCall, type: String, state: String = "", audio: Data? = nil, revision: Int? = nil) {
+    var event: [String: Any] = ["type": type, "state": state, "account": call.account, "call_id": call.id, "media_revision": revision ?? call.mediaRevision]
+    if let audio { event["audio"] = audio.base64EncodedString() }
+    events[handle, default: []].append(event)
   }
 }
 
@@ -692,6 +918,8 @@ private final class AudioSpy: VoiceAudio {
   var starts: [Bool] = []
   var preparations = 0
   var tones: [(String, Bool)] = []
+  var received: [Data] = []
+  override func receive(_ data: Data) { received.append(data) }
   override var isSpeaker: Bool { speakerOutput }
   override func prepareSession() throws { preparations += 1 }
   override func start(activate: Bool) { starts.append(activate) }

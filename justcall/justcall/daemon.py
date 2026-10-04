@@ -327,6 +327,9 @@ async def _dispatch(
         handled = await mobile.handle_event(event) if mobile is not None else False
         if not handled:
             await sink.incoming_call(event)
+    elif event_type == "call_media":
+        if mobile is not None:
+            await mobile.handle_event(event)
     elif event_type == "call_audio":
         handled = await mobile.handle_event(event) if mobile is not None else False
         if not handled:

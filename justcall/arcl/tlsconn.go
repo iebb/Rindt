@@ -1,6 +1,7 @@
 package arcl
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -39,6 +40,11 @@ type routedDatagram struct {
 }
 
 func DialTLS(endpoint, caPath string, timeout time.Duration) (*TLSConn, error) {
+	return DialTLSContext(context.Background(), endpoint, caPath, timeout)
+}
+
+// DialTLSContext also cancels the protocol hello after the TLS handshake.
+func DialTLSContext(ctx context.Context, endpoint, caPath string, timeout time.Duration) (*TLSConn, error) {
 	pem, err := os.ReadFile(caPath)
 	if err != nil {
 		return nil, err
@@ -56,13 +62,19 @@ func DialTLS(endpoint, caPath string, timeout time.Duration) (*TLSConn, error) {
 			ServerName: RouterCertificateName,
 		},
 	}
-	conn, err := dialer.Dial("tcp", endpoint)
+	conn, err := dialer.DialContext(ctx, "tcp", endpoint)
 	if err != nil {
 		return nil, err
 	}
 	tlsConn := conn.(*tls.Conn)
 	session := &TLSConn{conn: tlsConn}
+	stopCancel := context.AfterFunc(ctx, func() { _ = tlsConn.NetConn().Close() })
+	defer stopCancel()
 	if err := session.handshake(); err != nil {
+		tlsConn.Close()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		tlsConn.Close()
 		return nil, err
 	}
@@ -70,6 +82,10 @@ func DialTLS(endpoint, caPath string, timeout time.Duration) (*TLSConn, error) {
 }
 
 func (c *TLSConn) Close() error { return c.conn.Close() }
+
+// Abort closes the socket without waiting for a TLS close-notify write. The
+// media-only client uses it when its owner switches transports or hangs up.
+func (c *TLSConn) Abort() error { return c.conn.NetConn().Close() }
 
 func (c *TLSConn) handshake() error {
 	c.conn.SetDeadline(time.Now().Add(8 * time.Second))

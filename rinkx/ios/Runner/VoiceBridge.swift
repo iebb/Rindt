@@ -9,6 +9,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   static let shared = VoiceBridge()
   let backend: JochenClient
   private let audio: VoiceAudio
+  private let directMedia: DirectCallMedia
   private let applicationState: () -> UIApplication.State
   private var channel: FlutterMethodChannel?
   private var dartReady = false
@@ -41,10 +42,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var disconnectedCall: UUID?
   private var disconnectTimeout: DispatchWorkItem?
 
-  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }) {
+  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }) {
     self.backend = backend
     self.backendDisconnectGrace = backendDisconnectGrace
     self.audio = audio
+    self.directMedia = directMedia
     self.provider = provider
     self.calls = calls
     self.applicationState = applicationState
@@ -88,6 +90,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   deinit {
     observers.forEach(NotificationCenter.default.removeObserver)
     pollTimer?.invalidate()
+    if let call = current, call.mediaHandle != 0 { directMedia.stop(call.mediaHandle) }
   }
 
   private func refreshAudioRoute() {
@@ -100,7 +103,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     configureSystemCalling()
     backend.connect()
     if pollTimer == nil {
-      pollTimer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] _ in self?.poll() }
+      let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in self?.poll() }
+      pollTimer = timer
+      RunLoop.main.add(timer, forMode: .common)
     }
   }
   func attach(_ messenger: FlutterBinaryMessenger) {
@@ -358,12 +363,20 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     for handle in handles.values { RindtStop(handle) }; handles.removeAll(); online.removeAll()
     for callback in loginResults.values { callback(FlutterError(code: "connection_changed", message: "语音连接已切换", details: nil)) }; loginResults.removeAll(); loginRequests.removeAll()
   }
-  private func poll() {
+  func poll() {
     for (account, handle) in handles {
       for _ in 0..<128 {
         guard let value = RindtPoll(handle) else { break }
         let string = String(cString: value); RindtFree(value)
         if let data = string.data(using: .utf8), var event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { event["account"] = account; self.event(event) }
+      }
+    }
+    if let call = current, call.mediaHandle != 0 {
+      let handle = call.mediaHandle, revision = call.mediaRevision
+      for _ in 0..<128 {
+        guard current === call, call.mediaHandle == handle, call.mediaRevision == revision,
+              let event = directMedia.poll(handle) else { break }
+        localMediaEvent(event, call: call)
       }
     }
   }
@@ -416,8 +429,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       let received = (event["received_at"] as? String).flatMap(formatter.date(from:))
       let time = received.map { Int64($0.timeIntervalSince1970 * 1000) } ?? now
       emit("smsMessage", ["accountKey": accountKeys[account] ?? account, "messageId": id, "userId": sender, "text": text, "time": time, "sentTime": time, "read": false, "source": source, "notificationPresented": notificationPresented, "deliveryId": event["delivery_id"] as? String ?? ""])
+    case "call_media": mediaOffer(event, account: account)
     case "call_audio":
       guard let call = current, call.account == account, call.id == event["call_id"] as? String,
+            !usesBackend(account) || call.mediaRoute == .relay,
             let encoded = event["audio"] as? String, let data = Data(base64Encoded: encoded) else { return }
       audio.receive(data)
     case "call": callEvent(event, account: account)
@@ -463,12 +478,21 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     if !id.isEmpty { call.id = id }
     if incoming, state == "ringing", ["connecting", "connected"].contains(call.state) { return }
     if let number = event["peer"] as? String, !number.isEmpty { call.number = Self.peerNumber(number) }
+    if usesBackend(account), ["dialing", "answering", "connected"].contains(state) {
+      if event["media_mode"] as? String == "direct_mobile" {
+        if call.mediaRoute == .relay { call.mediaRoute = .awaitingDirect }
+      } else if call.mediaRevision == 0 {
+        // Older servers have no media_mode and continue relaying audio.
+        call.mediaRoute = .relay
+      }
+    }
     switch state {
     case "ringing": call.state = call.incoming ? "incoming" : "ringing"
     case "dialing": call.state = "dialing"
     case "answering": call.state = "connecting"
     case "connected":
       call.state = "connected"; answerAction?.fulfill(); answerAction = nil
+      if call.mediaRoute == .direct { sendDirectMedia("call_media_accept", call: call) }
       if call.systemReported && !call.incoming { provider?.reportOutgoingCall(with: call.uuid, connectedAt: Date()) }
       if !call.systemReported || didActivate { audio.start(activate: !call.systemReported) }
     case "ended": endCall(reason: event["reason"] as? String); return
@@ -487,13 +511,100 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     var event: [String: Any] = ["type": type, "account": call.account, "call_id": call.id, "request_id": call.requestID, "mode": "bridge"]
     extra.forEach { event[$0.key] = $0.value }
     if usesBackend(call.account) {
+      if ["dial_call", "answer_call"].contains(type) {
+        event["media_mode"] = "direct_mobile"
+        call.mediaRoute = .awaitingDirect
+      }
+      if ["call_audio", "call_dtmf"].contains(type) {
+        if call.mediaRoute == .direct { sendDirectMedia(type, call: call, extra: extra); return }
+        guard call.mediaRoute == .relay else { return }
+      }
+      let mediaRevision = event["media_revision"] as? Int
       backend.send(event) { [weak self] error in
-        if let error, type != "call_audio", self?.current?.uuid == call.uuid { self?.endCall(reason: error.localizedDescription) }
+        guard let self, let error, !["call_audio", "call_media_ready"].contains(type),
+              self.current?.uuid == call.uuid else { return }
+        if type == "call_media_fallback" {
+          guard call.mediaRevision == mediaRevision, call.mediaRoute == .awaitingRelay else { return }
+        }
+        self.endCall(reason: error.localizedDescription)
       }
     } else if let handle = handles[call.account], let data = try? JSONSerialization.data(withJSONObject: event), let text = String(data: data, encoding: .utf8) {
       let ok = text.withCString { RindtCommand(handle, $0) }
       if ok == 0 && type != "call_audio" { endCall(reason: "语音连接不可用") }
     }
+  }
+  private func stopCallMedia(_ call: VoiceCall) {
+    let handle = call.mediaHandle
+    call.mediaHandle = 0
+    if handle != 0 { directMedia.stop(handle) }
+  }
+  private func mediaOffer(_ event: [String: Any], account: String) {
+    guard let call = current, usesBackend(account), call.account == account,
+          let id = event["call_id"] as? String, !id.isEmpty, id != "0",
+          call.id.isEmpty || call.id == id,
+          let revision = event["media_revision"] as? Int, revision > 0 else { return }
+    if !call.incoming {
+      guard event["request_id"] as? String == call.requestID else { return }
+    }
+    if event["state"] as? String == "relay" {
+      guard revision == call.mediaRevision, call.mediaRoute == .awaitingRelay else { return }
+      stopCallMedia(call)
+      call.mediaRoute = .relay; emitCall(); return
+    }
+    guard event["state"] as? String == "offer", revision > call.mediaRevision else { return }
+    stopCallMedia(call)
+    backend.discardMediaCommands(account: call.account, callID: call.id)
+    call.id = id; call.mediaRevision = revision; call.mediaRoute = .awaitingDirect
+    do {
+      let value: [String: Any] = [
+        "ca_path": try directMedia.pinnedCAPath(), "account": call.account,
+        "call_id": call.id, "media_revision": revision,
+        "media_fields": event["media_fields"] ?? [:],
+        "codec_payload_type": event["codec_payload_type"] ?? -1,
+        "accepted": call.state == "connected"
+      ]
+      call.mediaHandle = directMedia.start(value)
+      if call.mediaHandle == 0 { requestMediaFallback(call) }
+    } catch { requestMediaFallback(call) }
+    emitCall()
+  }
+  private func localMediaEvent(_ event: [String: Any], call: VoiceCall) {
+    guard current === call, call.mediaHandle != 0,
+          event["account"] as? String == call.account,
+          event["call_id"] as? String == call.id,
+          event["media_revision"] as? Int == call.mediaRevision else { return }
+    switch event["type"] as? String {
+    case "media_state":
+      if event["state"] as? String == "ready", call.mediaRoute == .awaitingDirect {
+        call.mediaRoute = .direct
+        if call.state == "connected" { sendDirectMedia("call_media_accept", call: call) }
+        command("call_media_ready", extra: ["media_revision": call.mediaRevision])
+        emitCall()
+      } else if event["state"] as? String == "failed", [.awaitingDirect, .direct].contains(call.mediaRoute) {
+        // The native worker reports failure only after both TLS connections
+        // have closed. The server then explicitly authorizes its relay route.
+        stopCallMedia(call); requestMediaFallback(call)
+      }
+    case "call_audio":
+      guard call.mediaRoute == .direct, let encoded = event["audio"] as? String,
+            let pcm = Data(base64Encoded: encoded) else { return }
+      audio.receive(pcm)
+    default: break
+    }
+  }
+  private func requestMediaFallback(_ call: VoiceCall) {
+    guard current === call, call.mediaRoute != .awaitingRelay else { return }
+    call.mediaRoute = .awaitingRelay
+    command("call_media_fallback", extra: ["media_revision": call.mediaRevision])
+    emitCall()
+  }
+  private func sendDirectMedia(_ type: String, call: VoiceCall, extra: [String: Any] = [:]) {
+    guard current === call, call.mediaHandle != 0, call.mediaRoute == .direct else { return }
+    var value: [String: Any] = ["type": type, "call_id": call.id, "media_revision": call.mediaRevision]
+    extra.forEach { value[$0.key] = $0.value }
+    // A full native input queue can drop a real-time frame. Transport failure
+    // is reported separately after closure, so it must not start relay here.
+    _ = directMedia.send(call.mediaHandle, event: value)
   }
   private func answer() {
     guard let call = current, call.state == "incoming" else { return }
@@ -502,11 +613,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
-    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "description": description])
+    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": call.mediaRoute.rawValue, "description": description])
   }
   private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
     guard let call = current else { return }
     cancelDisconnectTimeout()
+    stopCallMedia(call)
+    backend.discardMediaCommands(account: call.account, callID: call.id)
     rememberEndedCall(call)
     call.state = "ended"; emitCall(reason ?? "")
     if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: systemReason) }
@@ -724,6 +837,9 @@ final class VoiceCall {
   let account: String
   let incoming: Bool
   var id = ""
+  var mediaRoute = CallMediaRoute.relay
+  var mediaHandle: Int64 = 0
+  var mediaRevision = 0
   var number: String
   var state: String
   var systemReported = false
@@ -738,4 +854,41 @@ final class VoiceCall {
   init(account: String, number: String, incoming: Bool, uuid: UUID? = nil) {
     self.account = account; self.number = number; self.incoming = incoming; self.uuid = uuid ?? UUID(); state = incoming ? "incoming" : "dialing"
   }
+}
+
+
+enum CallMediaRoute: String {
+  case relay
+  case awaitingDirect = "direct_pending"
+  case direct = "direct_mobile"
+  case awaitingRelay = "relay_pending"
+}
+
+class DirectCallMedia {
+  func pinnedCAPath() throws -> String {
+    // This must work in a PushKit cold start before Dart supplies rootDer.
+    let asset = "certs/juphoon-ca.pem"
+    let key = FlutterDartProject.lookupKey(forAsset: asset)
+    if let path = Bundle.main.path(forResource: key, ofType: nil) { return path }
+    let appFramework = Bundle.main.privateFrameworksURL?.appendingPathComponent("App.framework")
+    if let framework = appFramework.flatMap(Bundle.init(url:)),
+       let path = framework.path(forResource: "flutter_assets/" + asset, ofType: nil) { return path }
+    throw NSError(domain: "RindtMedia", code: 1, userInfo: [NSLocalizedDescriptionKey: "语音证书不可用"])
+  }
+  func start(_ configuration: [String: Any]) -> Int64 {
+    guard let data = try? JSONSerialization.data(withJSONObject: configuration),
+          let json = String(data: data, encoding: .utf8) else { return 0 }
+    return json.withCString { RindtStartMedia($0) }
+  }
+  func send(_ handle: Int64, event: [String: Any]) -> Bool {
+    guard let data = try? JSONSerialization.data(withJSONObject: event),
+          let json = String(data: data, encoding: .utf8) else { return false }
+    return json.withCString { RindtCommand(handle, $0) } != 0
+  }
+  func poll(_ handle: Int64) -> [String: Any]? {
+    guard let value = RindtPoll(handle) else { return nil }
+    let data = Data(String(cString: value).utf8); RindtFree(value)
+    return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+  }
+  func stop(_ handle: Int64) { RindtStop(handle) }
 }

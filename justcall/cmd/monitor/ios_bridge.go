@@ -19,13 +19,15 @@ import (
 )
 
 type mobileSession struct {
-	cancel   context.CancelFunc
-	commands chan monitorCommand
-	events   chan monitorEvent
+	cancel    context.CancelFunc
+	commands  chan monitorCommand
+	events    chan monitorEvent
+	mediaDone <-chan struct{}
 }
 
 var mobileSessions sync.Map
 var mobileSequence atomic.Int64
+var mobileMediaSessions mobileMediaCoordinator
 
 // RindtStart starts a cancellable instance of the same Router used by Jochen.
 // The account credentials and pinned CA path are supplied by the iOS app.
@@ -78,6 +80,45 @@ func RindtStart(configuration *C.char) C.longlong {
 	return C.longlong(handle)
 }
 
+// RindtStartMedia opens media without a second account login. Failed sessions
+// remain pollable until RindtStop so the final event cannot disappear before
+// Swift consumes it.
+//
+//export RindtStartMedia
+func RindtStartMedia(configuration *C.char) C.longlong {
+	var config mobileMediaConfig
+	if json.Unmarshal([]byte(C.GoString(configuration)), &config) != nil || config.validate() != nil {
+		return 0
+	}
+	lease, err := mobileMediaSessions.acquire(context.Background(), config)
+	if err != nil {
+		return 0
+	}
+	session := &mobileSession{
+		cancel:    lease.cancel,
+		commands:  make(chan monitorCommand, 128),
+		events:    make(chan monitorEvent, 256),
+		mediaDone: lease.done,
+	}
+	handle := mobileSequence.Add(1)
+	mobileSessions.Store(handle, session)
+	emit := func(event monitorEvent) {
+		if event.Type == "call_audio" {
+			select {
+			case session.events <- event:
+			default:
+			}
+		} else {
+			select {
+			case session.events <- event:
+			case <-lease.ctx.Done():
+			}
+		}
+	}
+	go mobileMediaSessions.run(config, lease, session.commands, emit, connectMobileMedia)
+	return C.longlong(handle)
+}
+
 //export RindtCommand
 func RindtCommand(handle C.longlong, body *C.char) C.int {
 	value, ok := mobileSessions.Load(int64(handle))
@@ -117,7 +158,11 @@ func RindtPoll(handle C.longlong) *C.char {
 //export RindtStop
 func RindtStop(handle C.longlong) {
 	if value, ok := mobileSessions.LoadAndDelete(int64(handle)); ok {
-		value.(*mobileSession).cancel()
+		session := value.(*mobileSession)
+		session.cancel()
+		if session.mediaDone != nil {
+			<-session.mediaDone
+		}
 	}
 }
 

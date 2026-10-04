@@ -87,6 +87,7 @@ class MobileBackend:
         self.owners: dict[tuple[int, str], str] = {}
         self.outgoing: dict[tuple[int, str], str] = {}
         self.mobile_calls: set[tuple[int, str]] = set()
+        self.media_routes: dict[tuple[int, str], dict[str, Any]] = {}
         self.connections: dict[str, tuple[web.WebSocketResponse, asyncio.Queue]] = {}
         self.disconnects: dict[str, asyncio.Task] = {}
         self.push_tasks: set[asyncio.Task] = set()
@@ -297,6 +298,11 @@ class MobileBackend:
             "type": "snapshot", "accounts": self._visible_accounts(device),
             "calls": [self._for_device(event, device_id) for key, event in self.calls.items() if key in self.mobile_calls and event.get("account") in device["accounts"]],
         })
+        # Reconnects restore the current media decision only to its owner. A
+        # relay decision supersedes an offer and must never restart local media.
+        for key, event in self.media_routes.items():
+            if self.owners.get(key) == device_id and event.get("account") in device["accounts"]:
+                self._enqueue(device_id, event)
         sender = asyncio.create_task(self._send_events(ws, queue))
         try:
             async for message in ws:
@@ -363,10 +369,16 @@ class MobileBackend:
             raise ValueError("Account is not registered for this device")
         index = self.accounts[account]["account_index"]
         kind = value.get("type")
-        if kind not in {"dial_call", "answer_call", "hangup_call", "call_audio", "call_dtmf"}:
+        if kind not in {"dial_call", "answer_call", "hangup_call", "call_audio", "call_dtmf", "call_media_ready", "call_media_fallback"}:
             raise ValueError("Unsupported mobile command")
         request_id = str(value.get("request_id") or "")[:128]
         command: dict[str, Any] = {"type": kind, "account_index": index, "request_id": request_id}
+        if kind in {"dial_call", "answer_call"}:
+            media_mode = value.get("media_mode", "relay")
+            if media_mode not in {"relay", "direct_mobile"}:
+                raise ValueError("Unsupported media mode")
+            if media_mode == "direct_mobile":
+                command["media_mode"] = media_mode
         if kind == "dial_call":
             number = str(value.get("number") or "")
             if not re.fullmatch(r"\+[1-9][0-9]{5,14}", number) or not request_id:
@@ -412,6 +424,28 @@ class MobileBackend:
             raise ValueError("Call is controlled by another service")
         if kind in {"call_audio", "call_dtmf"} and owner != device_id:
             raise ValueError("Answer this call before sending audio")
+        if kind in {"call_media_ready", "call_media_fallback"}:
+            if owner != device_id or key not in self.mobile_calls:
+                raise ValueError("Call is not controlled by this device")
+            route = self.media_routes.get(key)
+            revision = value.get("media_revision")
+            if type(revision) is not int or revision <= 0 or not route or revision > route.get("media_revision", 0):
+                raise ValueError("Media route is no longer current")
+            if revision < route["media_revision"]:
+                # The provider may replace a route while the phone is still
+                # closing its previous attempt. That is not a call failure.
+                self._enqueue(device_id, route)
+                return
+            if route.get("state") == "relay":
+                # A delayed ready/fallback after the acknowledged switch must
+                # not reopen either transport. Replay the established decision.
+                self._enqueue(device_id, route)
+                return
+            command["media_revision"] = revision
+        if kind in {"call_audio", "call_dtmf"} and call.get("media_mode") == "direct_mobile":
+            # The phone owns media. Never forward duplicate PCM or DTMF into
+            # the monitor while its CallEx signaling remains on the server.
+            return
         if kind == "call_audio":
             audio = str(value.get("audio") or "")
             try:
@@ -461,13 +495,31 @@ class MobileBackend:
         """Publish monitor events, returning whether the call belongs to mobile."""
         event = dict(source)
         kind = event.get("type")
-        if self.reloading and kind in {"call", "call_audio"}:
+        if self.reloading and kind in {"call", "call_audio", "call_media"}:
             return True
         if kind == "sms":
             event["delivery_id"] = str(uuid.uuid4())
         account = str(event.get("account") or "")
         index = int(event.get("account_index", -1))
         key = (index, str(event.get("call_id") or ""))
+        if kind == "call_media":
+            owner = self.owners.get(key)
+            call = self.calls.get(key)
+            if not owner or call is None or key not in self.mobile_calls:
+                return True
+            revision = event.get("media_revision")
+            if type(revision) is not int or revision <= 0 or event.get("state") not in {"offer", "relay"}:
+                return True
+            previous = self.media_routes.get(key)
+            if previous and (
+                revision < previous["media_revision"]
+                or (revision == previous["media_revision"] and previous["state"] == "relay" and event["state"] == "offer")
+            ):
+                return True
+            call["media_mode"] = "direct_mobile" if event["state"] == "offer" else "relay"
+            self.media_routes[key] = event
+            self._enqueue(owner, event)
+            return True
         if kind in {"ready", "status", "balance"} and account in self.accounts:
             self.accounts[account].update({k: v for k, v in event.items() if k in {"remaining_minutes", "total_minutes", "error"}})
             if kind in {"ready", "status"}:
@@ -495,10 +547,13 @@ class MobileBackend:
                             self.calls.pop(old_key, None)
                             self.owners.pop(old_key, None)
                             self.mobile_calls.discard(old_key)
+                            self.media_routes.pop(old_key, None)
             self.calls[key] = event
         mobile_call = key in self.mobile_calls
         for device_id, device in subscribers:
             if kind == "call_audio" and self.owners.get(key) != device_id:
+                continue
+            if kind == "call_audio" and self.calls.get(key, {}).get("media_mode") == "direct_mobile":
                 continue
             if kind in {"call", "call_audio"} and not mobile_call:
                 continue
@@ -515,6 +570,7 @@ class MobileBackend:
             self.calls.pop(key, None)
             self.owners.pop(key, None)
             self.mobile_calls.discard(key)
+            self.media_routes.pop(key, None)
             self.outgoing.pop((index, str(event.get("request_id") or "")), None)
         # The selected destination applies only to incoming calls. Outgoing
         # calls and their audio follow the client that initiated them.
@@ -601,4 +657,5 @@ class MobileBackend:
             await asyncio.gather(*list(self.push_tasks), return_exceptions=True)
         self.disconnects.clear()
         self.pending_pushes.clear()
+        self.media_routes.clear()
         await self.provider.close()

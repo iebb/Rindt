@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-final class JochenClient {
+class JochenClient {
   private(set) var configuration: [String: Any]
   private(set) var connected = false
   private(set) var connectionState = "disconnected"
@@ -246,6 +246,13 @@ final class JochenClient {
       completion?(Self.error("not_connected")); return
     }
     socket.send(.string(text)) { error in DispatchQueue.main.async { completion?(error) } }
+  }
+  func discardMediaCommands(account: String, callID: String) {
+    pendingCommands.removeAll { item in
+      let type = item.1["type"] as? String ?? ""
+      return ["call_media_ready", "call_media_fallback"].contains(type)
+        && item.1["account"] as? String == account && item.1["call_id"] as? String == callID
+    }
   }
   private func failed(_ error: Error, epoch: Int) {
     guard epoch == generation else { return }

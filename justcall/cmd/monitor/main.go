@@ -19,24 +19,28 @@ import (
 )
 
 type monitorEvent struct {
-	Type         string            `json:"type"`
-	AccountIndex int               `json:"account_index"`
-	Account      string            `json:"account,omitempty"`
-	CallID       string            `json:"call_id,omitempty"`
-	State        string            `json:"state,omitempty"`
-	Mode         string            `json:"mode,omitempty"`
-	Audio        string            `json:"audio,omitempty"`
-	SampleRate   int               `json:"sample_rate,omitempty"`
-	Sender       string            `json:"sender,omitempty"`
-	Text         string            `json:"text,omitempty"`
-	Peer         string            `json:"peer,omitempty"`
-	Metadata     map[string]string `json:"metadata,omitempty"`
-	Error        string            `json:"error,omitempty"`
-	EventID      string            `json:"event_id,omitempty"`
-	RequestID    string            `json:"request_id,omitempty"`
-	Direction    string            `json:"direction,omitempty"`
-	Remaining    string            `json:"remaining_minutes,omitempty"`
-	TotalMinutes string            `json:"total_minutes,omitempty"`
+	Type             string            `json:"type"`
+	AccountIndex     int               `json:"account_index"`
+	Account          string            `json:"account,omitempty"`
+	CallID           string            `json:"call_id,omitempty"`
+	State            string            `json:"state,omitempty"`
+	Mode             string            `json:"mode,omitempty"`
+	Audio            string            `json:"audio,omitempty"`
+	SampleRate       int               `json:"sample_rate,omitempty"`
+	Sender           string            `json:"sender,omitempty"`
+	Text             string            `json:"text,omitempty"`
+	Peer             string            `json:"peer,omitempty"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	EventID          string            `json:"event_id,omitempty"`
+	RequestID        string            `json:"request_id,omitempty"`
+	Direction        string            `json:"direction,omitempty"`
+	Remaining        string            `json:"remaining_minutes,omitempty"`
+	TotalMinutes     string            `json:"total_minutes,omitempty"`
+	MediaMode        string            `json:"media_mode,omitempty"`
+	MediaRevision    int               `json:"media_revision,omitempty"`
+	MediaFields      map[string]string `json:"media_fields,omitempty"`
+	CodecPayloadType int               `json:"codec_payload_type,omitempty"`
 }
 
 func main() {
