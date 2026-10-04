@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from aiohttp import web
 from telethon import TelegramClient
@@ -51,6 +51,7 @@ from .accounts import (
 )
 from .web_help import USAGE_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
+from .web_assets import ADMIN_SCRIPT
 
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ def _set_security_headers(response: web.StreamResponse) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
         "default-src 'none'; img-src 'self' https: data:; style-src 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -130,6 +132,7 @@ class WebAdmin:
             [
                 web.get("/", self.index),
                 web.get("/favicon.svg", self.favicon),
+                web.get("/assets/admin.js", self.admin_script),
                 web.get("/accounts", self.accounts_page),
                 web.get("/accounts/delete", self.delete_account_page),
                 web.post("/accounts/import", self.import_accounts),
@@ -193,6 +196,9 @@ class WebAdmin:
 
     async def favicon(self, _request: web.Request) -> web.Response:
         return web.Response(text=_FAVICON_SVG, content_type="image/svg+xml")
+
+    async def admin_script(self, _request: web.Request) -> web.Response:
+        return web.Response(text=ADMIN_SCRIPT, content_type="text/javascript")
 
     async def login_page(self, request: web.Request) -> web.Response:
         if self._session(request) is not None:
@@ -320,6 +326,8 @@ class WebAdmin:
     async def update_account(self, request: web.Request) -> web.Response:
         session = self._session(request)
         if session is None:
+            if _wants_json(request):
+                return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
@@ -347,6 +355,8 @@ class WebAdmin:
             save_account_document(self.config.accounts, document)
         except (TypeError, ValueError, OSError) as error:
             self._abort_reload(reload_started)
+            if _wants_json(request):
+                return web.json_response({"error": str(error)}, status=400)
             return self._page(
                 "账户管理",
                 self._accounts_view(session[1], _safe_accounts(self.config.accounts), str(error)),
@@ -355,23 +365,40 @@ class WebAdmin:
         if action == "delete":
             self._schedule_reload()
         message = "账户已删除" if action == "delete" else "账户名称已保存"
+        if _wants_json(request):
+            return web.json_response({"message": message})
         return self._page("账户管理", self._accounts_view(session[1], accounts, "", notice=message))
 
     async def messages_page(self, request: web.Request) -> web.Response:
         session = self._session(request)
         if session is None:
+            if _wants_json(request):
+                return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         account = request.query.get("account", "").strip()
         query = request.query.get("q", "").strip()[:200]
         try:
-            messages = self._messages(account, query)
+            page = max(1, int(request.query.get("page", "1")))
+        except ValueError:
+            page = 1
+        page_size = 10 if request.query.get("page_size") == "10" else 20
+        try:
+            messages, total, page = self._messages(account, query, page, page_size)
             accounts = _safe_accounts(self.config.accounts)
             error = ""
         except (OSError, sqlite3.Error) as load_error:
-            messages, accounts = [], _safe_accounts(self.config.accounts)
+            messages, total, page, accounts = [], 0, 1, _safe_accounts(self.config.accounts)
             error = f"无法读取短信：{load_error}"
+        if _wants_json(request):
+            if error:
+                return web.json_response({"error": "无法读取短信，请重试"}, status=503)
+            return web.json_response({
+                "html": self._message_results(messages, account, query, page, page_size, total),
+                "page": page, "page_size": page_size, "total": total,
+                "account": account, "q": query,
+            })
         return self._page(
-            "短信", self._messages_view(session[1], accounts, messages, account, query, error)
+            "短信", self._messages_view(session[1], accounts, messages, account, query, error, page, page_size, total)
         )
 
     async def telegram_user_page(self, request: web.Request) -> web.Response:
@@ -435,9 +462,13 @@ class WebAdmin:
     async def show_mobile_token(self, request: web.Request) -> web.Response:
         session = self._session(request)
         if session is None:
+            if _wants_json(request):
+                return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
+        if _wants_json(request):
+            return web.json_response({"token": self.config.mobile.api_token})
         return self._page("iOS 接入", self._mobile_view(session[1], reveal_token=True))
 
     def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False, notice: str = "", form=None) -> str:
@@ -484,10 +515,11 @@ class WebAdmin:
               <p class="muted">填写当前 Rindt App 的包名；使用自定义版本时，向 App 提供者确认。</p>
               <button type="submit">保存接入设置</button>
             </form>
-            <form method="post" action="/mobile/token" class="top-gap">
+            <form method="post" action="/mobile/token" class="top-gap" data-token-form>
               <input type="hidden" name="csrf" value="{_h(csrf)}">
               <button class="secondary" type="submit">显示设备接入令牌</button>
-            </form><div class="top-gap">{token}</div>
+            </form><div class="top-gap" data-token-output>{token}</div>
+            <p class="error" data-token-error role="alert" hidden></p>
           </section>
           <section class="card"><h2>连接状态</h2>
             <p>接入服务：{"已启用" if config.mobile.enabled else "未启用"}；APNs：{apns_status}</p>
@@ -685,23 +717,29 @@ class WebAdmin:
     async def test_bark(self, request: web.Request) -> web.Response:
         session = self._session(request)
         if session is None:
+            if _wants_json(request):
+                return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
         self._check_csrf(form, session[1])
         try:
-            candidate = self._candidate(form)
-            validate_bark(candidate.bark, require_key=True)
+            bark = self._bark_candidate(form)
+            validate_bark(bark, require_key=True)
             await send_bark(
-                candidate.bark,
+                bark,
                 "Jochen 测试通知",
                 "Bark 推送配置正常。",
             )
         except (TypeError, ValueError, OSError, RuntimeError, asyncio.TimeoutError) as error:
+            if _wants_json(request):
+                return web.json_response({"error": _localized_error(error)}, status=400)
             return self._page(
                 "设置",
                 self._configuration_form(session[1], _localized_error(error), form=form),
                 status=400,
             )
+        if _wants_json(request):
+            return web.json_response({"message": "测试通知已发送"})
         return self._page("设置", self._configuration_form(session[1], "", form=form, notice="测试通知已发送，设置尚未保存。"))
 
     async def logout(self, request: web.Request) -> web.Response:
@@ -754,24 +792,23 @@ class WebAdmin:
             request["admin_session_token"] = token
         return session
 
-    def _messages(self, account: str, query: str) -> list[dict]:
+    def _messages(self, account: str, query: str, page: int, page_size: int) -> tuple[list[dict], int, int]:
         database = self.config.session.parent / "events.sqlite3"
+        if not database.exists():
+            return [], 0, 1
         connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
         try:
+            # Count and rows share a snapshot while incoming SMS are being saved.
+            connection.execute("BEGIN")
+            where = """WHERE (? = '' OR account = ?)
+                       AND (? = '' OR sender LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')"""
+            params = (account, account, query, f"%{_like(query)}%", f"%{_like(query)}%")
+            total = connection.execute("SELECT COUNT(*) FROM messages " + where, params).fetchone()[0]
+            page = min(page, max(1, (total + page_size - 1) // page_size))
             rows = connection.execute(
-                """SELECT account_index, account, sender, text, received_at
-                   FROM messages
-                   WHERE (? = '' OR account = ?)
-                     AND (? = '' OR sender LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')
-                   ORDER BY received_at DESC, rowid DESC
-                   LIMIT 200""",
-                (
-                    account,
-                    account,
-                    query,
-                    f"%{_like(query)}%",
-                    f"%{_like(query)}%",
-                ),
+                "SELECT account_index, account, sender, text, received_at FROM messages "
+                + where + " ORDER BY received_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                (*params, page_size, (page - 1) * page_size),
             ).fetchall()
         finally:
             connection.close()
@@ -784,7 +821,7 @@ class WebAdmin:
                 "received_at": row[4],
             }
             for row in rows
-        ]
+        ], total, page
 
     def _accounts_view(self, csrf: str, accounts: list[dict], error: str, *, notice: str = "") -> str:
         cards = []
@@ -802,7 +839,7 @@ class WebAdmin:
             hosting = "已开启托管" if str(account.get("cs_forward", "")) == "2" else "未开启托管"
             states.append(f'<span class="tag">{hosting}</span>')
             cards.append(
-                f"""<form method="post" action="/accounts/update" class="account-card">
+                f"""<form method="post" action="/accounts/update" class="account-card" data-account-form>
                 <input type="hidden" name="csrf" value="{_h(csrf)}">
                 <input type="hidden" name="index" value="{index}">
                 <div class="account-head"><div class="account-identity">{avatar}<div>
@@ -810,7 +847,8 @@ class WebAdmin:
                 </div></div><span class="index">#{index + 1}</span></div>
                 <div class="account-edit"><input name="label" value="{_h(label)}" aria-label="账户名称" placeholder="账户名称（可选）">
                 <button name="action" value="update">保存</button>
-                <a class="button danger" href="/accounts/delete?index={index}">删除</a></div></form>"""
+                <a class="button danger" href="/accounts/delete?index={index}">删除</a></div>
+                <span class="inline-feedback" data-inline-result role="status" hidden></span></form>"""
             )
         account_list = "".join(cards) or '<p class="empty">暂无账户。可在 Rindt 中连接此服务器并上传账户，或在下方导入。</p>'
         return f"""{self._navigation("accounts", csrf)}{_error(error)}{_notice(notice)}
@@ -834,6 +872,9 @@ class WebAdmin:
         selected_account: str,
         query: str,
         error: str,
+        page: int,
+        page_size: int,
+        total: int,
     ) -> str:
         options = ['<option value="">全部账户</option>']
         for index, account in enumerate(accounts):
@@ -842,6 +883,19 @@ class WebAdmin:
             options.append(
                 f'<option value="{_h(number)}"{selected}>#{index + 1} {_h(_account_number(account))}</option>'
             )
+        sizes = "".join(f'<option value="{size}"{" selected" if size == page_size else ""}>{size} 条</option>' for size in (10, 20))
+        results = self._message_results(messages, selected_account, query, page, page_size, total)
+        return f"""{self._navigation("messages", csrf)}
+        <section class="page-intro"><h1>短信</h1></section>
+        <form method="get" action="/messages" class="card filters" data-message-filters>
+          <label>账户<select name="account">{''.join(options)}</select></label>
+          {_field("搜索发送者或内容", "q", query, placeholder="输入关键词")}
+          <label>每页显示<select name="page_size">{sizes}</select></label>
+          <button type="submit">筛选</button>
+        </form><p class="error" data-message-error role="alert"{"" if error else " hidden"}>{_h(error)}</p>
+        <div data-message-results>{results}</div>"""
+
+    def _message_results(self, messages: list[dict], account: str, query: str, page: int, page_size: int, total: int) -> str:
         items = []
         for message in messages:
             account_name = str(message["account"])
@@ -852,13 +906,15 @@ class WebAdmin:
                 <p>{_h(message['text'])}</p></article>"""
             )
         message_list = "".join(items) or '<p class="empty">没有符合条件的短信</p>'
-        return f"""{self._navigation("messages", csrf)}{_error(error)}
-        <section class="page-intro"><h1>短信</h1><p>最多显示最近 200 条已接收短信。</p></section>
-        <form method="get" action="/messages" class="card filters">
-          <label>账户<select name="account">{''.join(options)}</select></label>
-          {_field("搜索发送者或内容", "q", query, placeholder="输入关键词")}
-          <button type="submit">筛选</button>
-        </form><section class="message-list">{message_list}</section>"""
+        pages = max(1, (total + page_size - 1) // page_size)
+        def link(target: int, label: str) -> str:
+            if target < 1 or target > pages:
+                return f'<span class="button quiet disabled" aria-disabled="true">{label}</span>'
+            url = "/messages?" + urlencode({"account": account, "q": query, "page_size": page_size, "page": target})
+            return f'<a class="button quiet" data-page-link href="{_h(url)}">{label}</a>'
+        return f"""<section class="message-list">{message_list}</section>
+        <nav class="message-pagination" aria-label="短信分页">{link(page - 1, "上一页")}
+          <span role="status">第 {page} / {pages} 页，共 {total} 条</span>{link(page + 1, "下一页")}</nav>"""
 
     def _telegram_user_view(
         self,
@@ -920,6 +976,16 @@ class WebAdmin:
         <form method="post" action="/logout"><input type="hidden" name="csrf" value="{_h(csrf)}">
         <button class="quiet">退出</button></form></header>"""
 
+    def _bark_candidate(self, form) -> BarkConfig:
+        return BarkConfig(
+            server_url=str(form.get("bark_server_url", self.config.bark.server_url)).strip(),
+            device_key=str(form.get("bark_device_key", "")).strip() or self.config.bark.device_key,
+            group=str(form.get("bark_group", self.config.bark.group)).strip(),
+            sound=str(form.get("bark_sound", self.config.bark.sound)).strip(),
+            level=str(form.get("bark_level", self.config.bark.level)).strip(),
+            continuous_call="bark_continuous_call" in form,
+        )
+
     def _candidate(self, form) -> Config:
         def integer(name: str) -> int:
             try:
@@ -957,10 +1023,6 @@ class WebAdmin:
             password = new_password
         api_key = str(form.get("api_key", "")).strip() or self.config.api_key
         bot_token = str(form.get("bot_token", "")).strip() or self.config.bot_token
-        bark_device_key = (
-            str(form.get("bark_device_key", "")).strip()
-            or self.config.bark.device_key
-        )
         call_route = form.get("call_route")
         if call_route is not None and call_route not in {"none", "telegram", "ios"}:
             raise ValueError("请选择有效的来电接听方式")
@@ -974,16 +1036,7 @@ class WebAdmin:
             target_user_id=target,
             allowed_user_ids=allowed,
             web=dataclasses.replace(self.config.web, password=password),
-            bark=BarkConfig(
-                server_url=str(
-                    form.get("bark_server_url", self.config.bark.server_url)
-                ).strip(),
-                device_key=bark_device_key,
-                group=str(form.get("bark_group", self.config.bark.group)).strip(),
-                sound=str(form.get("bark_sound", self.config.bark.sound)).strip(),
-                level=str(form.get("bark_level", self.config.bark.level)).strip(),
-                continuous_call="bark_continuous_call" in form,
-            ),
+            bark=self._bark_candidate(form),
             notifications=NotificationRules(
                 message_telegram_bot="message_telegram_bot" in form,
                 message_telegram_user="message_telegram_user" in form,
@@ -1088,7 +1141,10 @@ class WebAdmin:
                 <label class="check"><input name="bark_continuous_call" type="checkbox"{bark_continuous}><span>来电持续响铃 30 秒</span></label>
               </div>
             </div>
-            <button class="secondary top-gap" type="submit" formaction="/notifications/bark/test">发送测试通知</button>
+            <div class="inline-action top-gap">
+              <button class="secondary" type="submit" formaction="/notifications/bark/test" formnovalidate data-bark-test>发送测试通知</button>
+              <span class="inline-feedback" data-bark-result role="status" hidden></span>
+            </div>
           </section>
           <section class="card"><h2>网页密码</h2>
             <div class="grid">
@@ -1103,9 +1159,14 @@ class WebAdmin:
         document = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h(title)} - Jochen</title>
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+        <script defer src="/assets/admin.js"></script>
         <style>{_CSS}</style></head><body><main>{body}
         <footer class="site-footer">Jochen {_h(__version__)}</footer></main></body></html>"""
         return web.Response(text=document, content_type="text/html", status=status)
+
+
+def _wants_json(request: web.Request) -> bool:
+    return "application/json" in request.headers.get("Accept", "")
 
 
 def _field(
@@ -1242,6 +1303,11 @@ input,textarea,select{min-width:0;max-width:100%}
 .message-meta,.error,.notice,.guide,.site-footer{overflow-wrap:anywhere}
 .message-meta>*{min-width:0;max-width:100%}
 .check input,.inline-check input,.rule-options input{flex-shrink:0}
+.filters{grid-template-columns:180px minmax(0,1fr)110px auto}
+.message-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;font-size:14px;color:var(--muted)}
+.message-pagination .disabled{opacity:.45;cursor:default}.inline-action{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.inline-feedback{font-size:13px;color:var(--accent)}.inline-feedback.is-error{color:var(--danger)}
+[data-message-results][aria-busy=true]{opacity:.6}
+@media(prefers-reduced-motion:no-preference){[data-message-results]{transition:opacity 150ms ease}}
 @media(hover:hover){button:not(:disabled):hover,.button:hover{box-shadow:0 0 0 2px rgba(19,122,75,.12)}nav a:hover{background:var(--soft);color:var(--accent)}}
 button:not(:disabled):active,.button:active{box-shadow:inset 0 0 0 100px rgba(0,0,0,.06)}
 @keyframes content-appear{from{opacity:.8}to{opacity:1}}

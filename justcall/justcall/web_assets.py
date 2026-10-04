@@ -1,0 +1,177 @@
+"""Small, same-origin enhancements; forms and links also work without JavaScript."""
+
+ADMIN_SCRIPT = r"""
+"use strict";
+
+async function requestJSON(url, options = {}) {
+  const response = await fetch(url, {
+    ...options, credentials: "same-origin", headers: {Accept: "application/json"},
+  }).catch(error => {
+    if (error.name === "AbortError") throw error;
+    throw new Error("连接失败，请重试");
+  });
+  const json = response.headers.get("content-type")?.includes("application/json");
+  const data = json ? await response.json() : {};
+  if (!response.ok || !json) {
+    const error = new Error(data.error || (response.status === 403
+      ? "页面已失效，请重新打开后重试" : "请求失败，请重试"));
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function showFeedback(element, text, error = null) {
+  element.textContent = text;
+  element.hidden = !text;
+  element.classList.toggle("is-error", Boolean(error));
+  if (error?.status === 401) {
+    const link = document.createElement("a");
+    link.href = "/login";
+    link.textContent = "重新登录";
+    element.append(" ", link);
+  }
+}
+
+const tokenForm = document.querySelector("[data-token-form]");
+if (tokenForm) {
+  const button = tokenForm.querySelector("button");
+  const output = document.querySelector("[data-token-output]");
+  const feedback = document.querySelector("[data-token-error]");
+  if (output.querySelector("input")) button.textContent = "隐藏设备接入令牌";
+  tokenForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    showFeedback(feedback, "");
+    if (output.querySelector("input")) {
+      output.replaceChildren();
+      button.textContent = "显示设备接入令牌";
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "正在读取…";
+    try {
+      const data = await requestJSON(tokenForm.getAttribute("action"), {method: "POST", body: new FormData(tokenForm)});
+      if (!data.token) throw new Error("请先启用 iOS 接入并保存");
+      const label = document.createElement("label");
+      label.textContent = "设备接入令牌";
+      const input = document.createElement("input");
+      input.readOnly = true;
+      input.value = data.token;
+      input.setAttribute("aria-label", "设备接入令牌");
+      label.append(input);
+      output.replaceChildren(label);
+      button.textContent = "隐藏设备接入令牌";
+    } catch (error) {
+      showFeedback(feedback, error.message, error);
+      button.textContent = "显示设备接入令牌";
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+document.addEventListener("submit", async event => {
+  const form = event.target;
+  const button = event.submitter;
+  const bark = button?.matches("[data-bark-test]");
+  const account = form.matches("[data-account-form]");
+  if (!bark && !account) return;
+  event.preventDefault();
+  const submit = button || form.querySelector('button[type="submit"],button[name="action"]');
+  if (submit.disabled) return;
+  const feedback = form.querySelector(bark ? "[data-bark-result]" : "[data-inline-result]");
+  const body = new FormData(form);
+  if (bark) {
+    // A test notification must not submit unrelated credentials being edited.
+    for (const name of [...body.keys()]) {
+      if (name !== "csrf" && !name.startsWith("bark_")) body.delete(name);
+    }
+  } else {
+    body.set("action", "update");
+  }
+  const label = submit.textContent;
+  submit.disabled = true;
+  submit.textContent = bark ? "发送中…" : "保存中…";
+  showFeedback(feedback, "");
+  try {
+    const data = await requestJSON(bark ? submit.formAction : form.getAttribute("action"), {method: "POST", body});
+    if (bark || form.elements.namedItem("label").value === body.get("label")) {
+      showFeedback(feedback, data.message);
+    }
+  } catch (error) {
+    showFeedback(feedback, error.message, error);
+  } finally {
+    submit.disabled = false;
+    submit.textContent = label;
+  }
+});
+
+document.addEventListener("input", event => {
+  const form = event.target.closest("form[data-account-form]");
+  if (form) showFeedback(form.querySelector("[data-inline-result]"), "");
+});
+
+const messageForm = document.querySelector("[data-message-filters]");
+if (messageForm) {
+  const results = document.querySelector("[data-message-results]");
+  const feedback = document.querySelector("[data-message-error]");
+  let controller;
+  let generation = 0;
+  async function loadMessages(url, push, scroll = false) {
+    controller?.abort();
+    controller = new AbortController();
+    const current = ++generation;
+    results.setAttribute("aria-busy", "true");
+    showFeedback(feedback, "");
+    try {
+      const data = await requestJSON(url, {signal: controller.signal});
+      if (current !== generation) return;
+      // This fragment is escaped by the authenticated server renderer.
+      results.innerHTML = data.html;
+      const canonical = new URL(url);
+      for (const name of ["account", "q", "page_size", "page"]) canonical.searchParams.set(name, data[name]);
+      if (canonical.href !== location.href) {
+        if (push) history.pushState(null, "", canonical);
+        else history.replaceState(null, "", canonical);
+      }
+      if (scroll) results.scrollIntoView({
+        block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
+    } catch (error) {
+      if (current === generation && error.name !== "AbortError") showFeedback(feedback, error.message, error);
+    } finally {
+      if (current === generation) results.removeAttribute("aria-busy");
+    }
+  }
+  messageForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const url = new URL(messageForm.getAttribute("action"), location.href);
+    url.search = new URLSearchParams(new FormData(messageForm)).toString();
+    url.searchParams.set("page", "1");
+    loadMessages(url, true);
+  });
+  messageForm.addEventListener("change", event => {
+    if (event.target.matches("select")) messageForm.requestSubmit();
+  });
+  results.addEventListener("click", event => {
+    const link = event.target.closest("a[data-page-link]");
+    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const url = new URL(link.href);
+    if (["account", "q", "page_size"].some(name =>
+      messageForm.elements.namedItem(name).value.trim() !== (url.searchParams.get(name) || ""))) {
+      messageForm.requestSubmit();
+    } else {
+      loadMessages(url, true, true);
+    }
+  });
+  addEventListener("popstate", () => {
+    const url = new URL(location.href);
+    for (const name of ["account", "q", "page_size"]) {
+      messageForm.elements.namedItem(name).value = url.searchParams.get(name) || (name === "page_size" ? "20" : "");
+    }
+    loadMessages(url, false);
+  });
+}
+"""
