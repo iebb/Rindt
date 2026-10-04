@@ -113,6 +113,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _signIn(L10n l10n) async {
+    if (widget.state.accountActionsBlocked) return;
     if (!_phoneOk) {
       widget.state.flash(l10n.enterMobile);
       return;
@@ -171,6 +172,16 @@ class _LoginPageState extends State<LoginPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
             children: [
+              if (!s.addingAccount && s.loginMobile == null) ...[
+                Text(
+                  l10n.welcome,
+                  style: const TextStyle(
+                    color: CupertinoColors.secondaryLabel,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
               if (supportsIosBackend && s.loginMobile == null) ...[
                 CupertinoButton.filled(
                   onPressed: s.busy
@@ -213,6 +224,7 @@ class _LoginPageState extends State<LoginPage> {
                       controller: mobile,
                       placeholder: '138 0000 0000',
                       keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.next,
                       prefix: const Padding(
                         padding: EdgeInsets.only(right: 8),
                         child: Text('+86'),
@@ -230,6 +242,7 @@ class _LoginPageState extends State<LoginPage> {
                       controller: secret,
                       placeholder: mode == _Mode.sms ? '000000' : l10n.password,
                       obscureText: mode == _Mode.password,
+                      textInputAction: TextInputAction.go,
                       keyboardType: mode == _Mode.sms
                           ? TextInputType.number
                           : TextInputType.visiblePassword,

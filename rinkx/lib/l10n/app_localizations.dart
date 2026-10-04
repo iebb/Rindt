@@ -115,11 +115,11 @@ abstract class L10n {
   /// **'Add account'**
   String get addAccount;
 
-  /// No description provided for @signInSubtitle.
+  /// No description provided for @welcome.
   ///
   /// In en, this message translates to:
-  /// **'Use your mainland China mobile number.'**
-  String get signInSubtitle;
+  /// **'Welcome to Rindt'**
+  String get welcome;
 
   /// No description provided for @reloginSubtitle.
   ///

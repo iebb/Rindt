@@ -18,7 +18,7 @@ class L10nZh extends L10n {
   String get addAccount => '添加账号';
 
   @override
-  String get signInSubtitle => '使用中国大陆手机号登录。';
+  String get welcome => '欢迎使用 Rindt';
 
   @override
   String get reloginSubtitle => '请重新登录以续期此账号。';

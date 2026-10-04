@@ -3,7 +3,7 @@
   "appName": "Rindt",
   "signIn": "登录",
   "addAccount": "添加账号",
-  "signInSubtitle": "使用中国大陆手机号登录。",
+  "welcome": "欢迎使用 Rindt",
   "reloginSubtitle": "请重新登录以续期此账号。",
   "mobile": "手机号",
   "smsCode": "短信验证码",

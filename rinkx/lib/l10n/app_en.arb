@@ -3,7 +3,7 @@
   "appName": "Rindt",
   "signIn": "Sign in",
   "addAccount": "Add account",
-  "signInSubtitle": "Use your mainland China mobile number.",
+  "welcome": "Welcome to Rindt",
   "reloginSubtitle": "Sign in again to renew this account's session.",
   "mobile": "Mobile",
   "smsCode": "SMS code",

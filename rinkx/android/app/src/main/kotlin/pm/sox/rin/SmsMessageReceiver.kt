@@ -31,7 +31,7 @@ class SmsMessageReceiver : BroadcastReceiver() {
         )
 
         if (!JustalkBridge.deliverSms(message)) persist(context, accountKey, message)
-        val title = if (account.isEmpty()) sender else "$sender · $account"
+        val title = if (account.isEmpty()) sender else "$sender  $account"
         InboxSyncService.notifyMessage(context, title, text)
     }
 

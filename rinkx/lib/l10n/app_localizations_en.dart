@@ -18,7 +18,7 @@ class L10nEn extends L10n {
   String get addAccount => 'Add account';
 
   @override
-  String get signInSubtitle => 'Use your mainland China mobile number.';
+  String get welcome => 'Welcome to Rindt';
 
   @override
   String get reloginSubtitle =>

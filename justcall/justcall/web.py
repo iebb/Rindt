@@ -985,10 +985,10 @@ class WebAdmin:
 
     def _login_form(self, error: str) -> str:
         return f"""<section class="card login"><div class="mark">JC</div>
-        <h1>管理中心</h1>
+        <h1>欢迎使用 Jochen</h1>
         {_error(error)}
         <form method="post" action="/login">
-          <label>密码<input name="password" type="password" autocomplete="current-password" autofocus required></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" enterkeyhint="go" autofocus required></label>
           <button type="submit">登录</button>
         </form></section>"""
 
