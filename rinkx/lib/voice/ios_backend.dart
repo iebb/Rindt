@@ -26,6 +26,15 @@ class IosBackend extends ChangeNotifier {
   List<String> get accountNumbers =>
       (_value['accounts'] as List? ?? const []).whereType<String>().toList();
   bool get connected => _value['connected'] == true;
+  List<String> get localAccounts =>
+      (_value['localAccounts'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+  bool get takeoverPending => _value['takeoverPending'] == true;
+  List<String> get returningAccounts =>
+      (_value['returningAccounts'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
   bool get callkitEnabled => _value['callkitEnabled'] != false;
   bool get hasApnsToken => '${_value['apnsToken'] ?? ''}'.isNotEmpty;
   bool get hasVoipToken => '${_value['voipToken'] ?? ''}'.isNotEmpty;

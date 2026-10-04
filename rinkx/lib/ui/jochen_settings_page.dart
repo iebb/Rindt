@@ -193,6 +193,8 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     if (state.accountNeedsRelogin(account)) return l.loginExpired;
     if (state.accountNeedsJochenSync(account)) return l.jochenSyncPending;
     final status = state.routerStatusFor(account);
+    if (state.accountIsLocal(account) && status.online) return l.localReception;
+    if (status.state == 'paused') return l.serverReceptionPaused;
     if (status.online) return l.routerOnline;
     if (status.state == 'reconnecting') return l.routerReconnecting;
     if (status.connecting) return l.routerConnecting;

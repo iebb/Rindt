@@ -361,7 +361,7 @@ class L10nZh extends L10n {
   String get jochenDirect => '手机直连';
 
   @override
-  String get jochenConnected => '已连接';
+  String get jochenConnected => 'Jochen 已连接';
 
   @override
   String get jochenConfigured => '未连接';
@@ -455,13 +455,13 @@ class L10nZh extends L10n {
   String get jochenTlsError => '服务器证书无效';
 
   @override
-  String get jochenConnectionFailed => '连接失败，请重试';
+  String get jochenConnectionFailed => 'Jochen 连接失败';
 
   @override
-  String get jochenDisconnected => '未连接';
+  String get jochenDisconnected => 'Jochen 未连接';
 
   @override
-  String get jochenConnecting => '连接中';
+  String get jochenConnecting => 'Jochen 正在连接';
 
   @override
   String get jochenConnection => '服务器连接';
@@ -519,4 +519,25 @@ class L10nZh extends L10n {
 
   @override
   String get connectionRetryingAutomatically => '正在自动重试';
+
+  @override
+  String get localTakeover => '本地接管';
+
+  @override
+  String get restoreServerReception => '恢复服务器接听';
+
+  @override
+  String get localReception => '本机接听已启用';
+
+  @override
+  String get serverReceptionPaused => '服务器接听已暂停';
+
+  @override
+  String get retryConnection => '重试连接';
+
+  @override
+  String get localDialOnDemand => '外呼将在拨号时连接';
+
+  @override
+  String get waitingForServerReception => '等待恢复服务器接听';
 }

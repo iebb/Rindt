@@ -3,13 +3,15 @@ import Security
 
 class JochenClient {
   private(set) var configuration: [String: Any]
-  private(set) var connected = false
+  private var socketReady = false
+  var connected: Bool { socketReady }
   private(set) var connectionState = "disconnected"
   private(set) var errorCode = ""
   private var socket: URLSessionWebSocketTask?
   private var retry: DispatchWorkItem?
   private var generation = 0
   private var connecting = false
+  private var confirmedNetworkUnavailable = false
   private var pendingCommands: [(Date, [String: Any], ((Error?) -> Void)?)] = []
   private let session: URLSession
   private var pendingConfiguration: ConfigurationAttempt?
@@ -18,6 +20,19 @@ class JochenClient {
   var apnsToken: String = UserDefaults.standard.string(forKey: "rinkx.apns") ?? ""
   var voipToken: String = UserDefaults.standard.string(forKey: "rinkx.voip") ?? ""
   var configured: Bool { !(configuration["url"] as? String ?? "").isEmpty }
+  var canTakeOverOffline: Bool { confirmedNetworkUnavailable }
+  static func isNetworkUnavailable(_ error: Error) -> Bool {
+    let value = error as NSError
+    if value.domain == NSURLErrorDomain {
+      return [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+              NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet].contains(value.code)
+    }
+    return value.domain == "Jochen" && code(error) == "connection_timeout"
+  }
+  func markNetworkUnavailable(_ error: Error) {
+    guard Self.isNetworkUnavailable(error) else { return }
+    failed(error, epoch: generation)
+  }
   var callkitEnabled: Bool { configuration["callkitEnabled"] as? Bool ?? true }
   var accounts: [String] { configuration["accounts"] as? [String] ?? [] }
   var deviceID: String { configuration["deviceId"] as? String ?? "" }
@@ -129,7 +144,7 @@ class JochenClient {
     disconnect()
     configuration = attempt.next; socket = attempt.socket; attempt.socket = nil
     pendingConfiguration = nil
-    connected = true
+    socketReady = true; confirmedNetworkUnavailable = false
     setState("connected")
     // VoiceBridge clears its direct sessions before processing this snapshot.
     attempt.completion(.success(()))
@@ -159,6 +174,11 @@ class JochenClient {
     }
   }
   private func setState(_ state: String, error: Error? = nil) {
+    // Automatic retries have a connecting phase. Preserve proven reachability
+    // failure until an authenticated snapshot arrives or a different error
+    // explains why this server must not be taken over locally.
+    if let error { confirmedNetworkUnavailable = Self.isNetworkUnavailable(error) }
+    else if state == "disconnected" { confirmedNetworkUnavailable = false }
     connectionState = state; errorCode = error.map(Self.code) ?? ""; onStatus?()
   }
   func updateAccounts(_ values: [String]) {
@@ -199,7 +219,7 @@ class JochenClient {
         task.sendPing { [weak self] error in DispatchQueue.main.async {
           guard let self, epoch == self.generation else { return }
           if let error { self.failed(error, epoch: epoch) }
-          else { self.connected = true; self.connecting = false; self.setState("connected"); self.flushCommands(); self.backfill(); self.heartbeat(epoch: epoch) }
+          else { self.socketReady = true; self.connecting = false; self.setState("connected"); self.flushCommands(); self.backfill(); self.heartbeat(epoch: epoch) }
         } }
       }
     }
@@ -219,7 +239,10 @@ class JochenClient {
       switch result {
       case .failure(let error): self.failed(error, epoch: epoch)
       case .success(let message):
-        if let event = Self.decode(message) { self.onEvent?(event) }
+        if let event = Self.decode(message) {
+          if event["type"] as? String == "snapshot" { self.confirmedNetworkUnavailable = false }
+          self.onEvent?(event)
+        }
         self.receive(task, epoch: epoch)
       }
     } }
@@ -265,7 +288,7 @@ class JochenClient {
   }
   func disconnect() {
     generation += 1; connecting = false; retry?.cancel(); retry = nil
-    socket?.cancel(with: .goingAway, reason: nil); socket = nil; connected = false
+    socket?.cancel(with: .goingAway, reason: nil); socket = nil; socketReady = false
   }
   private func register(config: [String: Any], timeout: TimeInterval = 15, completion: @escaping (Result<[String: Any], Error>) -> Void) {
     request(config: config, path: "/api/mobile/register", method: "POST", body: [
@@ -280,6 +303,32 @@ class JochenClient {
         }
         completion(.success(value))
       case .failure(let error): completion(.failure(error))
+      }
+    }
+  }
+  // Account ownership is local state. Persist before any provider login so a
+  // terminated app can return ownership on its next launch without logging in.
+  var accountSessions: [String: [String: Any]] { configuration["accountSessions"] as? [String: [String: Any]] ?? [:] }
+  func saveAccountSessions(_ sessions: [String: [String: Any]]) throws {
+    var next = configuration; next["accountSessions"] = sessions
+    try Self.saveSettings(next); configuration = next
+  }
+  func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    sessionRequest("acquire", account: account, sessionID: sessionID, expected: "local", completion: completion)
+  }
+  func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    sessionRequest("release", account: account, sessionID: sessionID, expected: "server", completion: completion)
+  }
+  private func sessionRequest(_ action: String, account: String, sessionID: String, expected: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    request(config: configuration, path: "/api/mobile/session/\(action)", method: "POST",
+            body: ["device_id": deviceID, "account": account, "session_id": sessionID], timeout: 20) { result in
+      switch result {
+      case .failure(let error): completion(.failure(error))
+      case .success(let value):
+        guard value["ok"] as? Bool == true, value["state"] as? String == expected else {
+          completion(.failure(Self.error("invalid_response"))); return
+        }
+        completion(.success(()))
       }
     }
   }
@@ -328,10 +377,14 @@ class JochenClient {
         case 401, 403: code = "unauthorized"
         case 400, 422: code = "invalid_request"
         case 404: code = "unsupported_server"
+        case 409: code = "account_busy"
         case 502, 503, 504: code = "server_unavailable"
         default: code = "server_error"
         }
-        completion(.failure(Self.error(code))); return
+        let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let serverCode = payload?["code"] as? String ?? ""
+        let known = ["account_busy", "session_owned", "session_mismatch", "monitor_unavailable", "handoff_pending"]
+        completion(.failure(Self.error(known.contains(serverCode) ? serverCode : code))); return
       }
       guard let value = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) else { completion(.failure(Self.error("invalid_response"))); return }
       completion(.success(value))

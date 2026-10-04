@@ -806,12 +806,7 @@ class _VoiceTabState extends State<_VoiceTab> {
         final router = account == null
             ? const RouterAccountStatus('offline')
             : state.routerStatusFor(account);
-        final canCall =
-            account != null &&
-            voice.loggedIn &&
-            router.online &&
-            !state.accountNeedsRelogin(account) &&
-            !state.currentNeedsJochenSync;
+        final canCall = state.canDial;
         final canDial = state.canDial && number.text.trim().isNotEmpty;
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
@@ -977,35 +972,51 @@ class _VoiceTabState extends State<_VoiceTab> {
                       ),
                     ),
                   Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _DialRow(
-                          keys: const [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
-                          onPressed: _digit,
-                        ),
-                        _DialRow(
-                          keys: const [
-                            ('4', 'GHI'),
-                            ('5', 'JKL'),
-                            ('6', 'MNO'),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final keySize = (constraints.maxHeight / 4).clamp(
+                          44.0,
+                          72.0,
+                        );
+                        return Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            _DialRow(
+                              keySize: keySize,
+                              keys: const [
+                                ('1', ''),
+                                ('2', 'ABC'),
+                                ('3', 'DEF'),
+                              ],
+                              onPressed: _digit,
+                            ),
+                            _DialRow(
+                              keySize: keySize,
+                              keys: const [
+                                ('4', 'GHI'),
+                                ('5', 'JKL'),
+                                ('6', 'MNO'),
+                              ],
+                              onPressed: _digit,
+                            ),
+                            _DialRow(
+                              keySize: keySize,
+                              keys: const [
+                                ('7', 'PQRS'),
+                                ('8', 'TUV'),
+                                ('9', 'WXYZ'),
+                              ],
+                              onPressed: _digit,
+                            ),
+                            _DialRow(
+                              keySize: keySize,
+                              keys: const [('*', ''), ('0', '+'), ('#', '')],
+                              onPressed: _digit,
+                              onLongPressZero: () => _digit('+'),
+                            ),
                           ],
-                          onPressed: _digit,
-                        ),
-                        _DialRow(
-                          keys: const [
-                            ('7', 'PQRS'),
-                            ('8', 'TUV'),
-                            ('9', 'WXYZ'),
-                          ],
-                          onPressed: _digit,
-                        ),
-                        _DialRow(
-                          keys: const [('*', ''), ('0', '+'), ('#', '')],
-                          onPressed: _digit,
-                          onLongPressZero: () => _digit('+'),
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
                   if (voice.inCall)
@@ -1090,6 +1101,8 @@ class _VoiceTabState extends State<_VoiceTab> {
 }
 
 String _routerStatusLabel(L10n l10n, RouterAccountStatus status) {
+  if (status.owner == 'local' && status.online) return l10n.localReception;
+  if (status.state == 'paused') return l10n.serverReceptionPaused;
   if (status.online) return l10n.routerOnline;
   if (status.state == 'reconnecting') return l10n.routerReconnecting;
   if (status.connecting) return l10n.routerConnecting;
@@ -1114,6 +1127,7 @@ class _DialConnectionStatus extends StatelessWidget {
     final expired =
         state.current != null && state.accountNeedsRelogin(state.current!);
     final needsSync = state.currentNeedsJochenSync;
+    final local = state.current != null && state.accountIsLocal(state.current!);
     final checkServer =
         state.usesIosBackend &&
         !state.iosBackend.connected &&
@@ -1124,6 +1138,79 @@ class _DialConnectionStatus extends StatelessWidget {
           'unsupported_server',
           'invalid_response',
         }.contains(state.iosBackend.errorCode);
+    if (state.usesIosBackend && !expired && !needsSync) {
+      final connected = state.iosBackend.connected;
+      final returning = state.iosBackend.returningAccounts.contains(
+        state.current?.e164,
+      );
+      final serverLabel = connected
+          ? l10n.jochenConnected
+          : checkServer
+          ? l10n.jochenConnectionFailed
+          : state.iosBackend.connectionState == 'connecting' ||
+                state.iosBackend.connectionState == 'reconnecting'
+          ? l10n.jochenConnecting
+          : l10n.jochenDisconnected;
+      final message = returning
+          ? '$serverLabel  ${l10n.waitingForServerReception}'
+          : state.iosBackend.takeoverPending
+          ? l10n.callMediaConnectingLocal
+          : local
+          ? '$serverLabel  ${_routerStatusLabel(l10n, status)}'
+          : connected
+          ? '$serverLabel  ${status.failed ? l10n.connectionRetryingAutomatically : _routerStatusLabel(l10n, status)}'
+          : checkServer
+          ? serverLabel
+          : '$serverLabel  ${l10n.localDialOnDemand}';
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            message,
+            style: const TextStyle(
+              fontSize: 13,
+              color: CupertinoColors.secondaryLabel,
+            ),
+          ),
+          if (local || !connected)
+            Wrap(
+              spacing: 16,
+              children: [
+                if (!connected)
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: state.accountActionsBlocked
+                        ? null
+                        : checkServer
+                        ? () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) => JochenSettingsPage(state: state),
+                            ),
+                          )
+                        : state.iosBackend.refresh,
+                    child: Text(
+                      checkServer ? l10n.jochenServer : l10n.retryConnection,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                if (local || state.canTakeOverLocally)
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: state.accountActionsBlocked
+                        ? null
+                        : local
+                        ? state.releaseLocalAccount
+                        : state.takeOverLocally,
+                    child: Text(
+                      local ? l10n.restoreServerReception : l10n.localTakeover,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      );
+    }
     final automaticRetry =
         state.usesIosBackend &&
         state.iosBackend.connected &&

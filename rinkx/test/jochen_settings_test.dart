@@ -176,7 +176,7 @@ void main() {
       final state = await stateWith([]);
       await openSettings(tester, state);
       expect(find.text('No accounts on this server'), findsOneWidget);
-      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text('Jochen connected'), findsOneWidget);
       await tapAction(tester, 'Sync server accounts');
       expect(find.text('Synced'), findsOneWidget);
       expect(state.iosBackend.configured, true);

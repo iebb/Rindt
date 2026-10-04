@@ -368,7 +368,7 @@ class L10nEn extends L10n {
   String get jochenDirect => 'Direct connection';
 
   @override
-  String get jochenConnected => 'Connected';
+  String get jochenConnected => 'Jochen connected';
 
   @override
   String get jochenConfigured => 'Disconnected';
@@ -465,13 +465,13 @@ class L10nEn extends L10n {
   String get jochenTlsError => 'Invalid server certificate';
 
   @override
-  String get jochenConnectionFailed => 'Connection failed. Try again';
+  String get jochenConnectionFailed => 'Jochen connection failed';
 
   @override
-  String get jochenDisconnected => 'Disconnected';
+  String get jochenDisconnected => 'Jochen disconnected';
 
   @override
-  String get jochenConnecting => 'Connecting';
+  String get jochenConnecting => 'Connecting to Jochen';
 
   @override
   String get jochenConnection => 'Server connection';
@@ -530,4 +530,25 @@ class L10nEn extends L10n {
 
   @override
   String get connectionRetryingAutomatically => 'Retrying automatically';
+
+  @override
+  String get localTakeover => 'Take over locally';
+
+  @override
+  String get restoreServerReception => 'Restore server reception';
+
+  @override
+  String get localReception => 'Local reception enabled';
+
+  @override
+  String get serverReceptionPaused => 'Server reception paused';
+
+  @override
+  String get retryConnection => 'Retry connection';
+
+  @override
+  String get localDialOnDemand => 'Outgoing calls connect when you dial';
+
+  @override
+  String get waitingForServerReception => 'Waiting to restore server reception';
 }

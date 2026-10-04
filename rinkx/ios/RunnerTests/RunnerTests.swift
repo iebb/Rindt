@@ -73,6 +73,23 @@ final class RunnerTests: XCTestCase {
     session.invalidateAndCancel()
   }
 
+  func testOfflineTakeoverEligibilitySurvivesRetryButNotAuthenticationRejection() {
+    let stub = stubSession(statuses: [NSURLErrorNotConnectedToInternet, 401])
+    let client = JochenClient(configuration: ["url": "https://offline.test", "token": "fixture", "deviceId": "fixture-device"], session: stub.session)
+    let offline = expectation(description: "Network failure is confirmed")
+    client.onStatus = { if client.connectionState == "failed" { offline.fulfill() } }
+    client.connect(); wait(for: [offline], timeout: 2)
+    XCTAssertTrue(client.canTakeOverOffline)
+    let rejected = expectation(description: "Authentication rejection overrides old network evidence")
+    client.onStatus = { if client.errorCode == "unauthorized" { rejected.fulfill() } }
+    client.connect()
+    XCTAssertEqual(client.connectionState, "connecting")
+    XCTAssertTrue(client.canTakeOverOffline, "Retrying must not erase a confirmed offline server")
+    wait(for: [rejected], timeout: 2)
+    XCTAssertFalse(client.canTakeOverOffline)
+    client.onStatus = nil; client.disconnect(); stub.session.invalidateAndCancel()
+  }
+
   func testHistoryResponseAfterBackendGenerationChangesIsDiscarded() {
     let body = "{\"messages\":[{\"event_id\":\"old-history\",\"account\":\"+85212345678\",\"sender\":\"+85287654321\",\"text\":\"Old server\"}]}"
     let stub = stubSession(statuses: [200], body: body)
@@ -118,6 +135,17 @@ final class RunnerTests: XCTestCase {
     var response: Any?
     bridge.handle(FlutterMethodCall(methodName: "dial", arguments: ["number": "+85212345678"])) { response = $0 }
     XCTAssertEqual((response as? FlutterError)?.code, "not_connected")
+  }
+
+  func testDialFromServerOwnedAccountRequiresLocalTakeover() {
+    let backend = OwnershipBackendSpy(), audio = AudioSpy()
+    let bridge = VoiceBridge(backend: backend, audio: audio)
+    bridge.event(["type": "ready", "account": ownershipAccount])
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": ownershipAccount])) { _ in }
+    var response: Any?
+    bridge.handle(FlutterMethodCall(methodName: "dial", arguments: ["number": "+85287654321"])) { response = $0 }
+    XCTAssertEqual((response as? FlutterError)?.code, "local_connection_required")
+    XCTAssertTrue(backend.sent.isEmpty); XCTAssertTrue(audio.starts.isEmpty)
   }
 
   func testSystemRouteNotificationReadsActualOutputWithoutOverridingIt() {
@@ -683,160 +711,178 @@ final class RunnerTests: XCTestCase {
     wait(for: [drained], timeout: 1)
   }
 
-  func testDirectMediaWorksForForegroundAndBackgroundCallKitAnswers() {
+  private let ownershipAccount = "+85212345678"
+  private var ownershipArgs: [String: Any] {
+    ["e164": ownershipAccount, "accountKey": "fixture", "password": "fixture-token", "sipPwd": "fixture-sip",
+     "rootDer": Data("fixture-ca".utf8).base64EncodedString(), "purpose": "outgoing"]
+  }
+
+  func testIncomingCallKitAnswerAlwaysRequestsServerRelay() {
     for state in [UIApplication.State.active, .background] {
-      let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
+      let backend = OwnershipBackendSpy(), audio = AudioSpy(), media = DirectMediaSpy()
       let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media, applicationState: { state })
-      let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
-      call.id = "7001"; call.state = "connecting"; call.systemReported = true; call.mediaRoute = .awaitingDirect
-      bridge.current = call
-      bridge.event(mediaOffer(for: call))
-      let handle = call.mediaHandle
-      XCTAssertNotEqual(handle, 0)
-      XCTAssertEqual(media.starts[0]["accepted"] as? Bool, false)
-      media.enqueue(handle, call: call, type: "media_state", state: "ready")
-      bridge.poll()
-      XCTAssertEqual(call.mediaRoute, .direct)
-      XCTAssertTrue(media.commands.isEmpty, "Do not transmit before the provider accepts the call")
+      let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: true)
+      call.id = "relay-1"; bridge.current = call
+      // Invoke the provider's accepted state directly; permission is separately
+      // covered by the existing system answer action tests.
       bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected", "media_mode": "direct_mobile"])
-      XCTAssertEqual(media.commands.last?["type"] as? String, "call_media_accept")
-      XCTAssertTrue(audio.starts.isEmpty, "Keep CallKit's audio activation timing")
-      let provider = IncomingProviderSpy()
-      bridge.provider(provider, didActivate: AVAudioSession.sharedInstance())
-      XCTAssertEqual(audio.starts, [false])
-      let pcm = Data([1, 2, 3, 4])
-      audio.onPCM?(pcm); drainMainQueue()
-      XCTAssertEqual(media.commands.last?["type"] as? String, "call_audio")
-      XCTAssertEqual(media.commands.last?["audio"] as? String, pcm.base64EncodedString())
-      XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_audio" })
-      bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
-      XCTAssertTrue(audio.received.isEmpty, "A relay packet must not duplicate direct playback")
-      media.enqueue(handle, call: call, type: "call_audio", audio: pcm)
-      bridge.poll()
-      XCTAssertEqual(audio.received, [pcm])
-      bridge.handle(FlutterMethodCall(methodName: "sendDtmf", arguments: ["digit": "5"])) { _ in }
-      XCTAssertEqual(media.commands.last?["type"] as? String, "call_dtmf")
-      XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_dtmf" })
-      bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
-      XCTAssertEqual(media.stopped, [handle])
+      XCTAssertEqual(call.mediaRoute, .relay)
+      bridge.event(mediaOffer(for: call))
+      XCTAssertTrue(media.starts.isEmpty, "A server offer must never start phone-only media now")
+      let pcm = Data([1, 2]); audio.onPCM?(pcm); drainMainQueue()
+      XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
+      XCTAssertFalse(backend.sent.contains { $0["media_mode"] as? String == "direct_mobile" })
     }
   }
 
-  func testDirectMediaOfferArrivingAfterConnectedDoesNotSendAudioViaRelay() {
-    let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
-    let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media)
-    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: false)
-    call.id = "7002"; bridge.current = call
-    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "request_id": call.requestID, "direction": "outgoing", "state": "connected", "media_mode": "direct_mobile"])
-    XCTAssertEqual(call.mediaRoute, .awaitingDirect)
-    audio.onPCM?(Data([1, 2])); drainMainQueue()
-    XCTAssertTrue(backend.sent.isEmpty)
-    bridge.event(mediaOffer(for: call))
-    XCTAssertEqual(media.starts[0]["accepted"] as? Bool, true)
-    media.enqueue(call.mediaHandle, call: call, type: "media_state", state: "ready")
+  func testTakeoverWaitsForServerAcknowledgementAndActualLocalReady() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    var results: [Any?] = []
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { results.append($0) }
+    XCTAssertEqual(backend.acquisitions.count, 1); XCTAssertTrue(runtime.starts.isEmpty); XCTAssertTrue(results.isEmpty)
+    backend.onEvent?(["type": "ready", "account": ownershipAccount])
+    XCTAssertTrue(results.isEmpty, "Server readiness cannot complete phone login")
+    backend.completeAcquire()
+    XCTAssertEqual(runtime.starts.count, 1); XCTAssertTrue(results.isEmpty)
     bridge.poll()
-    XCTAssertEqual(call.mediaRoute, .direct)
-    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_media_ready")
+    XCTAssertEqual(results.count, 1); XCTAssertEqual((results[0] as? [String: Any])?["loggedIn"] as? Bool, true)
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { results.append($0) }
+    XCTAssertEqual(runtime.starts.count, 1, "Another dial must reuse the already local account")
+    XCTAssertEqual(backend.acquisitions.count, 1)
   }
 
-  func testOldMediaRevisionsAndOtherCallsCannotReplaceCurrentTransport() {
-    let backend = MediaBackendSpy(), media = DirectMediaSpy()
-    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), directMedia: media)
-    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: false)
-    call.id = "7003"; call.state = "connected"; bridge.current = call
-    bridge.event(mediaOffer(for: call))
-    let oldHandle = call.mediaHandle
-    bridge.event(mediaOffer(for: call, revision: 2))
-    let handle = call.mediaHandle
-    XCTAssertEqual(media.stopped, [oldHandle])
-    XCTAssertNotEqual(handle, oldHandle)
-    bridge.event(mediaOffer(for: call, revision: 1))
-    var foreign = mediaOffer(for: call, revision: 3)
-    foreign["request_id"] = "old-request"
-    bridge.event(foreign)
-    XCTAssertEqual(media.starts.count, 2)
-    media.enqueue(handle, call: call, type: "media_state", state: "failed", revision: 1)
-    bridge.poll()
-    XCTAssertEqual(call.mediaRoute, .awaitingDirect)
-    XCTAssertTrue(backend.sent.isEmpty)
-    media.enqueue(handle, call: call, type: "media_state", state: "ready")
-    bridge.poll()
-    XCTAssertEqual(call.mediaRoute, .direct)
-    XCTAssertEqual(call.mediaHandle, handle)
+  func testRejectedTakeoverNeverStartsProviderLoginOrKeepsOwnership() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, accountRuntime: runtime, applicationState: { .active })
+    var error: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { error = $0 as? FlutterError }
+    backend.completeAcquire(error: NSError(domain: "Jochen", code: 1, userInfo: ["errorCode": "account_busy"]))
+    XCTAssertEqual(error?.code, "account_busy"); XCTAssertTrue(runtime.starts.isEmpty); XCTAssertTrue(backend.saved.isEmpty)
+    XCTAssertTrue(backend.releases.isEmpty)
   }
 
-  func testDirectMediaFailureWaitsForRelayAuthorizationAfterStoppingNativeMedia() {
-    let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
-    let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media)
-    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
-    call.id = "7004"; call.state = "connected"; bridge.current = call
-    bridge.event(mediaOffer(for: call))
-    let handle = call.mediaHandle
-    media.enqueue(handle, call: call, type: "media_state", state: "ready")
-    bridge.poll()
-    backend.onSend = { event in
-      if event["type"] as? String == "call_media_fallback" {
-        XCTAssertEqual(media.stopped, [handle], "Close the direct endpoint before requesting server relay")
+  func testExplicitTakeoverFallsBackLocallyWhenFirstAcquireTimesOut() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    var ready = false
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { ready = ($0 as? [String: Any])?["loggedIn"] as? Bool == true }
+    let sessionID = backend.saved[ownershipAccount]?["session_id"] as? String
+    backend.completeAcquire(error: NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut))
+    XCTAssertEqual(runtime.starts.count, 1); XCTAssertFalse(ready)
+    XCTAssertEqual(backend.saved[ownershipAccount]?["session_id"] as? String, sessionID)
+    XCTAssertEqual(backend.saved[ownershipAccount]?["needsAcquire"] as? Bool, true)
+    bridge.poll(); XCTAssertTrue(ready)
+    XCTAssertTrue(backend.releases.isEmpty)
+  }
+
+  func testExplicitServerAndSecurityErrorsNeverBypassHandoffAcknowledgement() {
+    for code in ["account_busy", "handoff_pending", "monitor_unavailable", "unauthorized", "unsupported_server", "tls_error", "invalid_configuration"] {
+      let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+      let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+      var result: FlutterError?
+      bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { result = $0 as? FlutterError }
+      backend.completeAcquire(error: NSError(domain: "Jochen", code: 1, userInfo: ["errorCode": code]))
+      XCTAssertEqual(result?.code, code); XCTAssertTrue(runtime.starts.isEmpty, code)
+      if ["tls_error", "invalid_configuration"].contains(code) {
+        XCTAssertTrue(backend.saved.isEmpty, "An unsent request must not block correcting server settings")
       }
     }
-    media.enqueue(handle, call: call, type: "media_state", state: "failed")
-    bridge.poll()
-    XCTAssertEqual(call.mediaRoute, .awaitingRelay)
-    XCTAssertEqual(call.mediaHandle, 0)
-    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_media_fallback")
-    let pcm = Data([1, 2])
-    audio.onPCM?(pcm); drainMainQueue()
-    bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
-    XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_audio" })
-    XCTAssertTrue(audio.received.isEmpty)
-    bridge.event(mediaOffer(for: call, revision: 2, state: "relay"))
-    XCTAssertEqual(call.mediaRoute, .awaitingRelay)
-    bridge.event(mediaOffer(for: call, state: "relay"))
-    XCTAssertEqual(call.mediaRoute, .relay)
-    audio.onPCM?(pcm); drainMainQueue()
-    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
-    bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
-    XCTAssertEqual(audio.received, [pcm])
+    XCTAssertFalse(JochenClient.isNetworkUnavailable(NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted)))
+    XCTAssertFalse(JochenClient.isNetworkUnavailable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
   }
 
-  func testOldFallbackSendFailureCannotEndNewMediaRevision() {
-    let backend = MediaBackendSpy(), media = DirectMediaSpy()
-    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), directMedia: media)
-    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
-    call.id = "7010"; call.state = "connected"; bridge.current = call
-    bridge.event(mediaOffer(for: call))
-    backend.delayCompletions = true
-    media.enqueue(call.mediaHandle, call: call, type: "media_state", state: "failed")
-    bridge.poll()
-    XCTAssertEqual(call.mediaRoute, .awaitingRelay)
-    let staleCompletion = backend.completions.last!
-    bridge.event(mediaOffer(for: call, revision: 2))
-    staleCompletion?(NSError(domain: "test", code: 1))
-    XCTAssertTrue(bridge.current === call)
-    XCTAssertEqual(call.mediaRevision, 2)
-    XCTAssertEqual(call.mediaRoute, .awaitingDirect)
+  func testServerEventsAndDisconnectCannotReplaceAnActiveLocalCall() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, backendDisconnectGrace: 0.01, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: false)
+    call.id = "local-1"; call.state = "connected"; bridge.current = call
+    backend.onEvent?(["type": "snapshot", "accounts": [["account": ownershipAccount, "state": "paused"]], "calls": []])
+    backend.onEvent?(["type": "call", "account": ownershipAccount, "call_id": call.id, "request_id": call.requestID, "direction": "outgoing", "state": "ended"])
+    backend.reachable = false; backend.onStatus?()
+    let waited = expectation(description: "Disconnect grace passes")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { waited.fulfill() }
+    wait(for: [waited], timeout: 1)
+    XCTAssertTrue(bridge.current === call); XCTAssertEqual(call.state, "connected"); XCTAssertTrue(runtime.stopped.isEmpty)
   }
 
-  func testHangupStopsMediaWithoutFallbackAndLateEventsCannotAffectNextCall() {
-    let backend = MediaBackendSpy(), media = DirectMediaSpy()
-    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), directMedia: media)
-    let old = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
-    old.id = "7005"; old.state = "connected"; bridge.current = old
-    bridge.event(mediaOffer(for: old))
-    let handle = old.mediaHandle
+  func testLocalHangupClosesTransportBeforeReturningServerOwnership() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: false)
+    call.id = "local-end"; call.state = "connected"; bridge.current = call
+    let released = expectation(description: "Ownership returned after stop")
+    backend.onRelease = { XCTAssertEqual(runtime.stopped, [1]); released.fulfill() }
     bridge.handle(FlutterMethodCall(methodName: "hangup", arguments: nil)) { _ in }
-    XCTAssertNil(bridge.current)
-    XCTAssertEqual(media.stopped, [handle])
-    XCTAssertEqual(backend.sent.last?["type"] as? String, "hangup_call")
-    let next = VoiceCall(account: old.account, number: "+85287650000", incoming: true)
-    next.id = "7006"; next.state = "connected"; bridge.current = next
-    bridge.event(mediaOffer(for: next))
-    media.enqueue(next.mediaHandle, call: old, type: "media_state", state: "failed")
-    bridge.event(mediaOffer(for: old, revision: 2))
+    XCTAssertEqual(runtime.commands.last?["type"] as? String, "hangup_call")
+    wait(for: [released], timeout: 2)
+    XCTAssertNil(bridge.current); XCTAssertTrue(backend.saved.isEmpty)
+  }
+
+  func testIdleForegroundOwnershipReturnsOnBackgroundButActiveCallDoesNot() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    var state = UIApplication.State.active
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { state })
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: false)
+    call.state = "connected"; bridge.current = call
+    state = .background
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    XCTAssertTrue(runtime.stopped.isEmpty); XCTAssertTrue(backend.releases.isEmpty)
+    bridge.current = nil
+    let released = expectation(description: "Idle account returned")
+    backend.onRelease = { released.fulfill() }
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    wait(for: [released], timeout: 2)
+    XCTAssertEqual(runtime.stopped, [1])
+  }
+
+  func testOfflineTakeoverReturnsWithoutReacquiringAndAllowsAnotherOfflineCall() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    backend.reachable = false; backend.failRelease = true
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    backend.onStatus?(); XCTAssertTrue(runtime.starts.isEmpty)
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
+    bridge.poll(); XCTAssertEqual(runtime.starts.count, 1); XCTAssertTrue(backend.acquisitions.isEmpty)
+    let oldSession = backend.saved[ownershipAccount]?["session_id"] as? String
+    let released = expectation(description: "Offline return attempted after stop")
+    backend.onRelease = { XCTAssertEqual(runtime.stopped, [1]); released.fulfill() }
+    bridge.handle(FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])) { _ in }
+    wait(for: [released], timeout: 2)
+    XCTAssertTrue(backend.acquisitions.isEmpty, "Returning must not suspend an already restored server call")
+    XCTAssertEqual(backend.saved[ownershipAccount]?["phase"] as? String, "releasing")
+    var secondReady = false
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { secondReady = ($0 as? [String: Any])?["loggedIn"] as? Bool == true }
     bridge.poll()
-    XCTAssertTrue(bridge.current === next)
-    XCTAssertEqual(next.mediaRoute, .awaitingDirect)
-    XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "call_media_fallback" })
+    XCTAssertTrue(secondReady); XCTAssertEqual(runtime.starts.count, 2)
+    XCTAssertEqual(backend.saved[ownershipAccount]?["session_id"] as? String, oldSession)
+    XCTAssertTrue(backend.acquisitions.isEmpty)
+  }
+
+  func testFailedOutgoingSystemTransactionDoesNotDisableLaterCallKit() {
+    let backend = OwnershipBackendSpy(), provider = IncomingProviderSpy(), controller = CallControllerSpy()
+    backend.systemCalling = true; controller.error = NSError(domain: CXErrorDomainRequestTransaction, code: 1)
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), provider: provider, calls: controller, applicationState: { .active })
+    let outgoing = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: false)
+    bridge.current = outgoing; bridge.startOutgoingCall(outgoing); drainMainQueue()
+    XCTAssertTrue(outgoing.dialSent)
+    bridge.current = nil; bridge.start()
+    let incoming = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: true)
+    bridge.current = incoming; bridge.reportIncoming(incoming) {}
+    XCTAssertEqual(provider.reports.count, 1, "A failed outgoing transaction must not invalidate the provider")
+  }
+
+  func testLaunchRecoversPersistedOwnershipWithoutLoggingIntoProvider() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    backend.saved = [ownershipAccount: ["session_id": UUID().uuidString, "phase": "local", "needsAcquire": false]]
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.start()
+    XCTAssertTrue(runtime.starts.isEmpty); XCTAssertEqual(backend.releases.count, 1); XCTAssertTrue(backend.saved.isEmpty)
   }
 
   func testOldServerWithoutMediaModeContinuesExistingRelayPath() {
@@ -910,6 +956,55 @@ private final class MediaBackendSpy: JochenClient {
   }
 }
 
+private final class OwnershipBackendSpy: JochenClient {
+  var reachable = true
+  var saved: [String: [String: Any]] = [:]
+  var acquisitions: [(String, String)] = []
+  var releases: [(String, String)] = []
+  var sent: [[String: Any]] = []
+  var acquireCompletions: [(Result<Void, Error>) -> Void] = []
+  var onAcquire: (() -> Void)?
+  var onRelease: (() -> Void)?
+  var failRelease = false
+  var systemCalling = false
+  override var callkitEnabled: Bool { systemCalling }
+  override var connected: Bool { reachable }
+  override var canTakeOverOffline: Bool { !reachable }
+  override var accountSessions: [String: [String: Any]] { saved }
+  init() { super.init(configuration: ["url": "https://test.invalid", "token": "fixture", "callkitEnabled": false]) }
+  override func connect() {}
+  override func refreshRegistration() {}
+  override func saveAccountSessions(_ sessions: [String: [String: Any]]) throws { saved = sessions }
+  override func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    acquisitions.append((account, sessionID)); acquireCompletions.append(completion); onAcquire?()
+  }
+  override func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    releases.append((account, sessionID)); onRelease?()
+    completion(failRelease ? .failure(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)) : .success(()))
+  }
+  override func send(_ event: [String: Any], completion: ((Error?) -> Void)? = nil) { sent.append(event); completion?(nil) }
+  func completeAcquire(error: Error? = nil) {
+    let callback = acquireCompletions.removeFirst()
+    callback(error.map { .failure($0) } ?? .success(()))
+  }
+}
+
+private final class AccountRuntimeSpy: LocalAccountRuntime {
+  var starts: [String] = []
+  var commands: [[String: Any]] = []
+  var stopped: [Int64] = []
+  var events: [[String: Any]] = []
+  override func start(_ json: String) -> Int64 {
+    starts.append(json); events.append(["type": "ready"]); return Int64(starts.count)
+  }
+  override func send(_ handle: Int64, json: String) -> Int {
+    if let data = json.data(using: .utf8), let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { commands.append(event) }
+    return 1
+  }
+  override func poll(_ handle: Int64) -> [String: Any]? { events.isEmpty ? nil : events.removeFirst() }
+  override func stop(_ handle: Int64) { stopped.append(handle) }
+}
+
 private final class DirectMediaSpy: DirectCallMedia {
   var starts: [[String: Any]] = []
   var commands: [[String: Any]] = []
@@ -934,8 +1029,9 @@ private final class DirectMediaSpy: DirectCallMedia {
 
 private final class CallControllerSpy: CXCallController {
   var transactions: [CXTransaction] = []
+  var error: Error?
   override func request(_ transaction: CXTransaction, completion: @escaping (Error?) -> Void) {
-    transactions.append(transaction); completion(nil)
+    transactions.append(transaction); completion(error)
   }
 }
 
@@ -999,6 +1095,9 @@ private final class BackendURLProtocol: URLProtocol {
       return
     }
     let reply = fixture.nextResponse()
+    if reply.status < 0 {
+      client?.urlProtocol(self, didFailWithError: NSError(domain: NSURLErrorDomain, code: reply.status)); return
+    }
     let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: Data(reply.body.utf8))

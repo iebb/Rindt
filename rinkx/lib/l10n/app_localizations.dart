@@ -796,7 +796,7 @@ abstract class L10n {
   /// No description provided for @jochenConnected.
   ///
   /// In en, this message translates to:
-  /// **'Connected'**
+  /// **'Jochen connected'**
   String get jochenConnected;
 
   /// No description provided for @jochenConfigured.
@@ -982,19 +982,19 @@ abstract class L10n {
   /// No description provided for @jochenConnectionFailed.
   ///
   /// In en, this message translates to:
-  /// **'Connection failed. Try again'**
+  /// **'Jochen connection failed'**
   String get jochenConnectionFailed;
 
   /// No description provided for @jochenDisconnected.
   ///
   /// In en, this message translates to:
-  /// **'Disconnected'**
+  /// **'Jochen disconnected'**
   String get jochenDisconnected;
 
   /// No description provided for @jochenConnecting.
   ///
   /// In en, this message translates to:
-  /// **'Connecting'**
+  /// **'Connecting to Jochen'**
   String get jochenConnecting;
 
   /// No description provided for @jochenConnection.
@@ -1110,6 +1110,48 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Retrying automatically'**
   String get connectionRetryingAutomatically;
+
+  /// No description provided for @localTakeover.
+  ///
+  /// In en, this message translates to:
+  /// **'Take over locally'**
+  String get localTakeover;
+
+  /// No description provided for @restoreServerReception.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore server reception'**
+  String get restoreServerReception;
+
+  /// No description provided for @localReception.
+  ///
+  /// In en, this message translates to:
+  /// **'Local reception enabled'**
+  String get localReception;
+
+  /// No description provided for @serverReceptionPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Server reception paused'**
+  String get serverReceptionPaused;
+
+  /// No description provided for @retryConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry connection'**
+  String get retryConnection;
+
+  /// No description provided for @localDialOnDemand.
+  ///
+  /// In en, this message translates to:
+  /// **'Outgoing calls connect when you dial'**
+  String get localDialOnDemand;
+
+  /// No description provided for @waitingForServerReception.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to restore server reception'**
+  String get waitingForServerReception;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

@@ -128,15 +128,42 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool _preparingToast = false;
 
   bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
-  bool get accountOperationPending => busy || _changingBackend;
+  bool get accountOperationPending =>
+      busy || _changingBackend || iosBackend.takeoverPending;
   bool get accountActionsBlocked => accountOperationPending || voice.inCall;
   bool get canDial =>
       current != null &&
       !accountActionsBlocked &&
       !accountNeedsRelogin(current!) &&
       !currentNeedsJochenSync &&
-      voice.loggedIn &&
-      routerStatusFor(current!).online;
+      (_canTakeOverAccount(current!) ||
+          (voice.loggedIn && routerStatusFor(current!).online));
+
+  bool accountIsLocal(SavedAccount account) =>
+      usesIosBackend &&
+      (iosBackend.localAccounts.contains(account.e164) ||
+          voice.accountStatuses[_messageAccountKey(account)]?.owner == 'local');
+
+  bool _canTakeOverAccount(SavedAccount account) =>
+      usesIosBackend &&
+      account.jochenUrl == iosBackend.url &&
+      !account.pendingJochenSync &&
+      !accountNeedsRelogin(account) &&
+      account.httpToken.isNotEmpty &&
+      account.sipPasswordEnc.isNotEmpty;
+
+  bool get canTakeOverLocally =>
+      current != null &&
+      _canTakeOverAccount(current!) &&
+      !iosBackend.connected &&
+      !{
+        'unauthorized',
+        'invalid_configuration',
+        'tls_error',
+        'unsupported_server',
+        'invalid_response',
+      }.contains(iosBackend.errorCode) &&
+      !accountIsLocal(current!);
   bool get currentNeedsJochenSync =>
       current != null && accountNeedsJochenSync(current!);
 
@@ -551,6 +578,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         voice.accountStatuses[_messageAccountKey(account)] ??
         voice.accountStatuses[account.e164];
     if (usesIosBackend &&
+        !accountIsLocal(account) &&
         account.jochenUrl == iosBackend.url &&
         !account.pendingJochenSync &&
         !iosBackend.connected) {
@@ -1239,6 +1267,79 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  Future<void> takeOverLocally() async {
+    if (!canTakeOverLocally || accountActionsBlocked) return;
+    await _guard(() async {
+      await _prepareLocalAccount('foreground');
+      _flash(voice.lastError);
+    });
+  }
+
+  Future<void> releaseLocalAccount() async {
+    if (current == null || accountActionsBlocked || !accountIsLocal(current!)) {
+      return;
+    }
+    await _guard(() async {
+      await voice.releaseLocalAccount(current!.e164);
+      await iosBackend.refresh();
+    });
+  }
+
+  Future<bool> _prepareLocalAccount(String purpose) async {
+    final account = current;
+    if (account == null || !_canTakeOverAccount(account) || voice.inCall) {
+      return false;
+    }
+    final generation = _voiceGeneration;
+    bool stillCurrent() =>
+        !_disposed &&
+        generation == _voiceGeneration &&
+        current?.e164 == account.e164 &&
+        current?.httpToken == account.httpToken &&
+        current?.jochenUrl == account.jochenUrl &&
+        !currentNeedsJochenSync;
+    final client = createAccountClient(account);
+    try {
+      final result = await client
+          .csbToken(account.e164)
+          .timeout(const Duration(seconds: 15));
+      if (!stillCurrent()) return false;
+      final token = '${result['token'] ?? ''}';
+      if (token.isEmpty) {
+        throw ApiException('empty_token', 'No Router credential returned.');
+      }
+      final saved = await vault.updatePhoneLoginToken(account.mobile, token);
+      if (!saved || !stillCurrent()) return false;
+      current = current!.copyWith(phoneLoginToken: token);
+      accounts = accounts
+          .map(
+            (value) => value.mobile == account.mobile
+                ? value.copyWith(phoneLoginToken: token)
+                : value,
+          )
+          .toList();
+      return await voice.login(
+        e164: account.e164,
+        csbToken: token,
+        sipPwd: decryptSipPassword(account.sipPasswordEnc),
+        accountKey: _messageAccountKey(account),
+        takeoverPurpose: purpose,
+      );
+    } catch (error) {
+      if (stillCurrent()) {
+        if (error is ApiException && error.isAuthenticationFailure) {
+          await _setLoginExpired(account.mobile, true);
+        }
+        voice.lastError = error is PlatformException
+            ? error.message ?? error.code
+            : '$error';
+      }
+      return false;
+    } finally {
+      client.close();
+    }
+  }
+
   Future<bool> dial(String number) async {
     if (!canDial) return false;
     return await _guard(() => _dial(number)) ?? false;
@@ -1292,8 +1393,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           );
         }
         if (voice.inCall || current?.e164 != account.e164) return false;
-        if (!voice.loggedIn || !routerStatusFor(account).online) return false;
+        if (usesIosBackend) {
+          if (!await _prepareLocalAccount('outgoing')) return false;
+        } else if (!voice.loggedIn || !routerStatusFor(account).online) {
+          return false;
+        }
         started = await voice.dial(normalized, displayName: account.e164);
+        if (!started && usesIosBackend && !voice.inCall) {
+          await voice.releaseLocalAccount(account.e164);
+        }
       }
     } on ApiException catch (error) {
       voice.lastError = '${error.code} ${error.message}';
@@ -1403,6 +1511,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (usesIosBackend) {
+      if (accountIsLocal(account)) return voice.loggedIn;
       if (account.jochenUrl != iosBackend.url || account.pendingJochenSync) {
         voice.loggedIn = false;
         voice.status = 'failed';

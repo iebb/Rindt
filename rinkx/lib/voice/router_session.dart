@@ -12,12 +12,14 @@ class RouterAccountStatus {
     this.detail = '',
     this.authExpired = false,
     this.errorCode = '',
+    this.owner = '',
   });
 
   final String state;
   final String detail;
   final bool authExpired;
   final String errorCode;
+  final String owner;
 
   bool get online => state == 'online';
   bool get connecting =>
@@ -107,6 +109,7 @@ class RouterSession {
         detail: detail,
         authExpired: event['authExpired'] as bool?,
         errorCode: event['errorCode'] as String?,
+        owner: event['owner'] as String?,
       );
     } else if (call.method == 'callState' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
@@ -196,6 +199,10 @@ class RouterSession {
         .replaceAll(RegExp(r'\s'), '');
   }
 
+  Future<void> releaseLocalAccount(String account) async {
+    await _native.invokeMethod<void>('releaseLocalAccount', {'e164': account});
+  }
+
   Map<String, String> registerMap({
     required String e164,
     required String sipPwd,
@@ -216,6 +223,7 @@ class RouterSession {
     String? historyAccountKey,
     bool registerGateway = true,
     bool forceReconnect = false,
+    String? takeoverPurpose,
   }) async {
     final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
@@ -229,15 +237,19 @@ class RouterSession {
       final rootDer = await _rootDer();
       if (generation != _loginGeneration) return false;
       accountRevision = _accountRevision;
-      final result = await _native.invokeMapMethod<String, dynamic>('login', {
-        'e164': e164,
-        'password': csbToken,
-        'sipPwd': sipPwd,
-        'rootDer': rootDer,
-        'accountKey': accountKey,
-        'registerGateway': registerGateway,
-        'forceReconnect': forceReconnect,
-      });
+      final result = await _native.invokeMapMethod<String, dynamic>(
+        takeoverPurpose == null ? 'login' : 'takeOverAccount',
+        {
+          'e164': e164,
+          'password': csbToken,
+          'sipPwd': sipPwd,
+          'rootDer': rootDer,
+          'accountKey': accountKey,
+          'registerGateway': registerGateway,
+          'forceReconnect': forceReconnect,
+          'purpose': ?takeoverPurpose,
+        },
+      );
       if (generation != _loginGeneration) return false;
       if (_activeAccountKey != accountKey) return false;
       // A native account event can arrive before this older method reply.
@@ -258,12 +270,14 @@ class RouterSession {
                 'registering',
                 'reconnecting',
                 'offline',
+                'paused',
               }.contains(status)
             ? status
             : 'failed',
         detail: detail,
         authExpired: result?['authExpired'] as bool?,
         errorCode: result?['errorCode'] as String?,
+        owner: result?['owner'] as String?,
       );
       return loggedIn;
     } on PlatformException catch (error) {
@@ -497,6 +511,7 @@ class RouterSession {
     String detail = '',
     bool? authExpired,
     String? errorCode,
+    String? owner,
   }) {
     if (accountKey.isEmpty) return;
     final previous = accountStatuses[accountKey];
@@ -506,6 +521,7 @@ class RouterSession {
       authExpired: authExpired ?? previous?.authExpired ?? false,
       errorCode:
           errorCode ?? (state == 'failed' ? previous?.errorCode ?? '' : ''),
+      owner: owner ?? previous?.owner ?? '',
     );
     smsOnlineAccounts = accountStatuses.values
         .where((item) => item.online)
