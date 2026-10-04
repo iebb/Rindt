@@ -475,13 +475,22 @@ abstract class L10n {
   /// **'Call ended'**
   String get callEnded;
 
-  /// Incoming call.
+  /// No description provided for @callIncoming.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming call'**
   String get callIncoming;
 
-  /// Answer an incoming call.
+  /// No description provided for @answerCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Answer'**
   String get answerCall;
 
-  /// Decline an incoming call.
+  /// No description provided for @declineCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Decline'**
   String get declineCall;
 
   /// No description provided for @mute.
@@ -508,40 +517,76 @@ abstract class L10n {
   /// **'Speaker'**
   String get speaker;
 
-  /// Earpiece.
+  /// No description provided for @earpiece.
+  ///
+  /// In en, this message translates to:
+  /// **'Earpiece'**
   String get earpiece;
 
-  /// Audio output.
+  /// No description provided for @audioOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio output'**
   String get audioOutput;
 
-  /// Keypad.
+  /// No description provided for @keypad.
+  ///
+  /// In en, this message translates to:
+  /// **'Keypad'**
   String get keypad;
 
-  /// End call.
+  /// No description provided for @hangUp.
+  ///
+  /// In en, this message translates to:
+  /// **'End call'**
   String get hangUp;
 
-  /// Call history.
+  /// No description provided for @callHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Call history'**
   String get callHistory;
 
-  /// Incoming.
+  /// No description provided for @incomingCallType.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming'**
   String get incomingCallType;
 
-  /// Outgoing.
+  /// No description provided for @outgoingCallType.
+  ///
+  /// In en, this message translates to:
+  /// **'Outgoing'**
   String get outgoingCallType;
 
-  /// Duration.
+  /// No description provided for @callDuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Duration'**
   String get callDuration;
 
-  /// Not connected.
+  /// No description provided for @callNotConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not connected'**
   String get callNotConnected;
 
-  /// An incoming call that was not answered.
+  /// No description provided for @missedCallType.
+  ///
+  /// In en, this message translates to:
+  /// **'Missed call'**
   String get missedCallType;
 
-  /// Not recorded.
+  /// No description provided for @durationNotRecorded.
+  ///
+  /// In en, this message translates to:
+  /// **'Not recorded'**
   String get durationNotRecorded;
 
-  /// Tap a record to fill the dial pad.
+  /// No description provided for @callHistoryHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a record to fill the dial pad'**
   String get callHistoryHint;
 
   /// No description provided for @recentCalls.
@@ -567,6 +612,36 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Language'**
   String get language;
+
+  /// No description provided for @preferences.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferences'**
+  String get preferences;
+
+  /// No description provided for @appearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Appearance'**
+  String get appearance;
+
+  /// No description provided for @darkMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Dark mode'**
+  String get darkMode;
+
+  /// No description provided for @lightMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Light mode'**
+  String get lightMode;
+
+  /// No description provided for @followSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow system'**
+  String get followSystem;
 
   /// No description provided for @english.
   ///

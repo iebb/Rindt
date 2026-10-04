@@ -138,7 +138,7 @@ class _LoginPageState extends State<LoginPage> {
     final canSubmit = _phoneOk && secret.text.trim().isNotEmpty && !s.busy;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xFFFFFFFF),
+        backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
         leading: s.addingAccount
@@ -171,8 +171,8 @@ class _LoginPageState extends State<LoginPage> {
                 s.loginMobile == null
                     ? l10n.signInSubtitle
                     : l10n.reloginSubtitle,
-                style: const TextStyle(
-                  color: CupertinoColors.secondaryLabel,
+                style: TextStyle(
+                  color: CupertinoColors.secondaryLabel.resolveFrom(context),
                   fontSize: 15,
                 ),
               ),
@@ -245,8 +245,10 @@ class _LoginPageState extends State<LoginPage> {
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
                     s.notice!,
-                    style: const TextStyle(
-                      color: CupertinoColors.secondaryLabel,
+                    style: TextStyle(
+                      color: CupertinoColors.secondaryLabel.resolveFrom(
+                        context,
+                      ),
                     ),
                   ),
                 ),

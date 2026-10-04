@@ -39,9 +39,11 @@ class _CallPageState extends State<CallPage> {
     final voice = widget.voice;
     final l10n = L10n.of(context);
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: CupertinoColors.systemGroupedBackground.resolveFrom(
+        context,
+      ),
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xFFFFFFFF),
+        backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         automaticallyImplyLeading: false,
         transitionBetweenRoutes: false,
@@ -83,9 +85,10 @@ class _CallPageState extends State<CallPage> {
                                 else
                                   Text(
                                     _status(l10n),
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 17,
-                                      color: CupertinoColors.secondaryLabel,
+                                      color: CupertinoColors.secondaryLabel
+                                          .resolveFrom(context),
                                     ),
                                   ),
                               ],
@@ -99,16 +102,18 @@ class _CallPageState extends State<CallPage> {
                                 children: [
                                   Text(
                                     l10n.audioOutput,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 13,
-                                      color: CupertinoColors.secondaryLabel,
+                                      color: CupertinoColors.secondaryLabel
+                                          .resolveFrom(context),
                                     ),
                                   ),
                                   const SizedBox(height: 12),
                                   CupertinoSlidingSegmentedControl<bool>(
                                     groupValue: voice.speaker,
                                     onValueChanged: (value) {
-                                      if (value != null && value != voice.speaker) {
+                                      if (value != null &&
+                                          value != voice.speaker) {
                                         voice.setSpeaker(value);
                                       }
                                     },
@@ -134,7 +139,8 @@ class _CallPageState extends State<CallPage> {
                                           label: l10n.mute,
                                           selected: voice.muted,
                                           onPressed: voice.connectedCall
-                                              ? () => voice.setMuted(!voice.muted)
+                                              ? () =>
+                                                    voice.setMuted(!voice.muted)
                                               : null,
                                         ),
                                       ),
@@ -144,7 +150,10 @@ class _CallPageState extends State<CallPage> {
                                           label: l10n.keypad,
                                           selected: _showKeypad,
                                           onPressed: voice.connectedCall
-                                              ? () => setState(() => _showKeypad = !_showKeypad)
+                                              ? () => setState(
+                                                  () => _showKeypad =
+                                                      !_showKeypad,
+                                                )
                                               : null,
                                         ),
                                       ),
@@ -153,12 +162,14 @@ class _CallPageState extends State<CallPage> {
                                           icon: voice.recording
                                               ? CupertinoIcons.stop_circle
                                               : CupertinoIcons.recordingtape,
-                                          label: voice.recording ? l10n.recording : l10n.record,
+                                          label: voice.recording
+                                              ? l10n.recording
+                                              : l10n.record,
                                           selected: voice.recording,
                                           onPressed: voice.connectedCall
                                               ? () => voice.recording
-                                                  ? voice.stopRecording()
-                                                  : voice.startRecording()
+                                                    ? voice.stopRecording()
+                                                    : voice.startRecording()
                                               : null,
                                         ),
                                       ),
@@ -177,9 +188,10 @@ class _CallPageState extends State<CallPage> {
                             Text(
                               voice.lastError!,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14,
-                                color: CupertinoColors.destructiveRed,
+                                color: CupertinoColors.destructiveRed
+                                    .resolveFrom(context),
                               ),
                             ),
                           ],
@@ -196,15 +208,21 @@ class _CallPageState extends State<CallPage> {
                       children: [
                         _CallAction(
                           icon: CupertinoIcons.phone_down_fill,
-                          label: voice.incomingCall ? l10n.declineCall : l10n.hangUp,
-                          color: CupertinoColors.destructiveRed,
+                          label: voice.incomingCall
+                              ? l10n.declineCall
+                              : l10n.hangUp,
+                          color: CupertinoColors.destructiveRed.resolveFrom(
+                            context,
+                          ),
                           onPressed: voice.hangup,
                         ),
                         if (voice.incomingCall)
                           _CallAction(
                             icon: CupertinoIcons.phone_fill,
                             label: l10n.answerCall,
-                            color: CupertinoColors.activeGreen,
+                            color: CupertinoColors.activeGreen.resolveFrom(
+                              context,
+                            ),
                             busy: voice.answering,
                             onPressed: voice.answering ? null : voice.answer,
                           ),
@@ -230,7 +248,9 @@ class _CallCard extends StatelessWidget {
     width: double.infinity,
     padding: const EdgeInsets.all(24),
     decoration: BoxDecoration(
-      color: CupertinoColors.systemBackground.resolveFrom(context),
+      color: CupertinoColors.secondarySystemGroupedBackground.resolveFrom(
+        context,
+      ),
       borderRadius: BorderRadius.circular(16),
     ),
     child: child,
@@ -286,16 +306,18 @@ class _CallAction extends StatelessWidget {
               height: 76,
               decoration: BoxDecoration(shape: BoxShape.circle, color: color),
               child: busy
-                  ? const CupertinoActivityIndicator(color: CupertinoColors.white)
+                  ? const CupertinoActivityIndicator(
+                      color: CupertinoColors.white,
+                    )
                   : Icon(icon, size: 32, color: CupertinoColors.white),
             ),
             const SizedBox(height: 12),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w500,
-                color: CupertinoColors.label,
+                color: CupertinoColors.label.resolveFrom(context),
               ),
             ),
           ],
@@ -333,14 +355,18 @@ class _CallTool extends StatelessWidget {
               height: 54,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: selected ? CupertinoColors.activeBlue : CupertinoColors.systemGrey6,
+                color: selected
+                    ? CupertinoColors.activeBlue.resolveFrom(context)
+                    : CupertinoColors.systemGrey6.resolveFrom(context),
               ),
               child: Icon(
                 icon,
                 size: 24,
                 color: onPressed == null
-                    ? CupertinoColors.tertiaryLabel
-                    : selected ? CupertinoColors.white : CupertinoColors.label,
+                    ? CupertinoColors.tertiaryLabel.resolveFrom(context)
+                    : selected
+                    ? CupertinoColors.white
+                    : CupertinoColors.label.resolveFrom(context),
               ),
             ),
             const SizedBox(height: 8),
@@ -348,7 +374,9 @@ class _CallTool extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 13,
-                color: onPressed == null ? CupertinoColors.tertiaryLabel : CupertinoColors.label,
+                color: onPressed == null
+                    ? CupertinoColors.tertiaryLabel.resolveFrom(context)
+                    : CupertinoColors.label.resolveFrom(context),
               ),
             ),
           ],
@@ -372,7 +400,10 @@ class _CallDurationState extends State<_CallDuration> {
   @override
   void initState() {
     super.initState();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _ticker = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => setState(() {}),
+    );
   }
 
   @override
@@ -391,10 +422,10 @@ class _CallDurationState extends State<_CallDuration> {
         : '$minutes:$seconds';
     return Text(
       '${L10n.of(context).callConnected} · $time',
-      style: const TextStyle(
+      style: TextStyle(
         fontSize: 17,
-        color: CupertinoColors.activeGreen,
-        fontFeatures: [FontFeature.tabularFigures()],
+        color: CupertinoColors.activeGreen.resolveFrom(context),
+        fontFeatures: const [FontFeature.tabularFigures()],
       ),
     );
   }

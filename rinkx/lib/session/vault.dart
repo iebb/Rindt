@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+import '../app_theme.dart';
 import '../models/account.dart';
 
 class Vault {
@@ -11,6 +12,7 @@ class Vault {
   static const _activeKey = 'rinkx.active';
   static const _deviceKey = 'rinkx.device_id';
   static const _localeKey = 'rinkx.locale';
+  static const _themeModeKey = 'rinkx.theme_mode';
 
   String _messagesKey(String accountKey) => 'rinkx.messages.$accountKey';
   String _callsKey(String accountKey) => 'rinkx.calls.$accountKey';
@@ -25,6 +27,17 @@ class Vault {
   Future<void> saveLocale(String code) async {
     if (code != 'en' && code != 'zh') return;
     await (await _prefs).setString(_localeKey, code);
+  }
+
+  Future<AppThemeMode> loadThemeMode() async =>
+      switch ((await _prefs).getString(_themeModeKey)) {
+        'light' => AppThemeMode.light,
+        'dark' => AppThemeMode.dark,
+        _ => AppThemeMode.system,
+      };
+
+  Future<void> saveThemeMode(AppThemeMode mode) async {
+    await (await _prefs).setString(_themeModeKey, mode.name);
   }
 
   Future<String> deviceId() async {
