@@ -9,11 +9,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   static let shared = VoiceBridge()
   let backend: JochenClient
   private let audio: VoiceAudio
+  private let applicationState: () -> UIApplication.State
   private var channel: FlutterMethodChannel?
   private var dartReady = false
   private var pendingEvents: [(String, [String: Any])] = []
   private var provider: CXProvider?
-  private let calls = CXCallController()
+  private let calls: CXCallController
   private var registry: PKPushRegistry?
   private var handles: [String: Int64] = [:]
   private var credentials: [String: [String: Any]] = [:]
@@ -40,10 +41,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var disconnectedCall: UUID?
   private var disconnectTimeout: DispatchWorkItem?
 
-  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio()) {
+  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }) {
     self.backend = backend
     self.backendDisconnectGrace = backendDisconnectGrace
     self.audio = audio
+    self.provider = provider
+    self.calls = calls
+    self.applicationState = applicationState
     super.init()
     backend.onEvent = { [weak self] in self?.event($0) }
     backend.onStatus = { [weak self] in self?.backendStatusChanged() }
@@ -67,6 +71,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     })
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
       self?.refreshAudioRoute()
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+      guard let self, let call = self.current, call.incoming, call.state == "incoming",
+            !call.systemIncomingPresentation else { return }
+      // A foreground fallback may already have acknowledged the server's push.
+      // Retry system presentation before that still-ringing app suspends.
+      self.reportIncoming(call, completion: {})
     })
     observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
@@ -196,6 +207,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
     case "acknowledgeMessage":
       if UIApplication.shared.applicationState == .active { acknowledgeDelivery(args["deliveryId"] as? String ?? "") }
+      result(nil)
+    case "acknowledgeCallPresentation":
+      if let call = current, call.localID == args["callId"] as? Int,
+         call.incoming, call.state == "incoming", !call.systemIncomingPresentation,
+         dartReady, applicationState() == .active {
+        acknowledgeCallDelivery(call)
+      }
       result(nil)
     case "claimMessagePresentation":
       let id = args["messageId"] as? String ?? ""
@@ -435,7 +453,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     if current == nil && state == "ringing" && incoming {
       let call = VoiceCall(account: account, number: Self.peerNumber(event["peer"] as? String ?? ""), incoming: true, uuid: uuid)
       if let delivery = event["delivery_id"] as? String { call.deliveryIDs.insert(delivery) }
-      call.id = id; current = call; reportIncoming(call, completion: {})
+      call.id = id; current = call
+      reportIncoming(call, completion: {})
     }
     guard let call = current, call.account == account else { return }
     if !call.id.isEmpty, !id.isEmpty, call.id != id { return }
@@ -483,7 +502,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
-    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "description": description])
+    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "description": description])
   }
   private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
     guard let call = current else { return }
@@ -538,14 +557,19 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   func reportIncoming(_ call: VoiceCall, completion: @escaping () -> Void) {
     guard let provider else {
       emitCall()
-      if dartReady, UIApplication.shared.applicationState == .active { acknowledgeCallDelivery(call) }
       completion(); return
     }
+    // Reserve presentation before calling the asynchronous API. Otherwise a
+    // simultaneous WebSocket event opens Flutter's answer screen underneath it.
+    call.pendingSystemReports += 1
+    if current?.uuid == call.uuid { emitCall() }
     let update = CXCallUpdate(); update.remoteHandle = CXHandle(type: .phoneNumber, value: call.number.isEmpty ? "Rindt" : call.number)
     update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false; update.hasVideo = false
     provider.reportNewIncomingCall(with: call.uuid, update: update) { [weak self] error in DispatchQueue.main.async {
       guard let self else { completion(); return }
+      call.pendingSystemReports -= 1
       if error == nil {
+        let alreadyAnsweredInApp = !call.systemReported && ["connecting", "connected"].contains(call.state)
         call.systemReported = true
         self.emitBackendStatus(["callkitErrorCode": ""])
         self.acknowledgeCallDelivery(call)
@@ -553,6 +577,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
         // reporting. Close that late system call instead of leaving it ringing.
         if self.current?.uuid != call.uuid || call.state == "ended" {
           provider.reportCall(with: call.uuid, endedAt: Date(), reason: .remoteEnded)
+        } else if alreadyAnsweredInApp {
+          // The invitation was answered while its VoIP push was in flight.
+          // Advance CallKit without sending a second answer to the server.
+          self.calls.request(CXTransaction(action: CXAnswerCallAction(call: call.uuid))) { _ in }
         }
       }
       // Reporting the same UUID again is intentional for a duplicate PushKit
@@ -578,6 +606,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
     guard let call = current, call.uuid == action.callUUID else { action.fail(); return }
+    if ["connecting", "connected"].contains(call.state) {
+      do { try audio.prepareSession() }
+      catch { action.fail(); endCall(reason: error.localizedDescription); return }
+      if call.state == "connected" { action.fulfill() }
+      else { answerAction = action }
+      return
+    }
     permission { [weak self] granted in
       guard let self, self.current?.uuid == action.callUUID else { action.fail(); return }
       guard granted else { action.fail(); self.command("hangup_call"); self.endCall(reason: "麦克风权限未开启"); return }
@@ -617,12 +652,14 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
     guard type == .voIP else { completion(); return }
+    incomingVoipPush(payload.dictionaryPayload, completion: completion)
+  }
+  func incomingVoipPush(_ value: [AnyHashable: Any], completion: @escaping () -> Void) {
     if provider == nil {
       let configuration = CXProviderConfiguration(localizedName: "Rindt")
       configuration.supportsVideo = false; configuration.maximumCallsPerCallGroup = 1
       let emergencyProvider = CXProvider(configuration: configuration); emergencyProvider.setDelegate(self, queue: .main); provider = emergencyProvider
     }
-    let value = payload.dictionaryPayload
     let id = value["call_id"] as? String ?? ""
     let uuid = (value["call_uuid"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
     let account = value["account"] as? String ?? ""
@@ -690,6 +727,8 @@ final class VoiceCall {
   var number: String
   var state: String
   var systemReported = false
+  var pendingSystemReports = 0
+  var systemIncomingPresentation: Bool { incoming && (systemReported || pendingSystemReports > 0) }
   var deliveryIDs = Set<String>()
   var dialSent = false
   var muted = false

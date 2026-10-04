@@ -34,6 +34,7 @@ class RouterSession {
   int smsOnlineAccounts = 0;
   int? callId;
   String callState = 'idle';
+  bool systemIncomingPresentation = false;
   String callNumber = '';
   String? recordingPath;
   bool recording = false;
@@ -55,6 +56,10 @@ class RouterSession {
   bool get inCall => callId != null && callState != 'ended';
   bool get connectedCall => inCall && callState == 'connected';
   bool get incomingCall => inCall && callState == 'incoming';
+  bool get showInAppCall =>
+      inCall &&
+      !(systemIncomingPresentation &&
+          (callState == 'incoming' || callState == 'connecting'));
   String get callAccountKey => _callAccountKey;
   Duration get callDuration => _callClock.elapsed;
   bool answering = false;
@@ -95,6 +100,7 @@ class RouterSession {
             : _historyAccountKey;
       }
       callState = '${event['state'] ?? callState}';
+      systemIncomingPresentation = event['systemIncomingPresentation'] == true;
       if (callState == 'incoming') lastError = null;
       callNumber = '${event['number'] ?? callNumber}'.trim().isEmpty
           ? callNumber
@@ -293,6 +299,7 @@ class RouterSession {
         callId = rawId is int ? rawId : int.tryParse('$rawId');
         callState = '${result?['state'] ?? 'dialing'}';
         callNumber = number;
+        systemIncomingPresentation = false;
         _updateCallRecord();
         _changes.add(null);
       }
@@ -307,6 +314,19 @@ class RouterSession {
   Future<Map<String, String>> deviceInfo() async {
     final result = await _native.invokeMapMethod<String, dynamic>('deviceInfo');
     return result?.map((key, value) => MapEntry(key, '$value')) ?? const {};
+  }
+
+  Future<void> acknowledgeCallPresentation(int presentedCallId) async {
+    if (callId != presentedCallId || !incomingCall || !showInAppCall) return;
+    try {
+      await _native.invokeMethod<void>('acknowledgeCallPresentation', {
+        'callId': presentedCallId,
+      });
+    } on PlatformException {
+      // The server can still deliver its notification fallback.
+    } on MissingPluginException {
+      // Android owns its incoming-call presentation natively.
+    }
   }
 
   Future<void> hangup() async {
@@ -418,6 +438,7 @@ class RouterSession {
     status = 'idle';
     callId = null;
     callState = 'idle';
+    systemIncomingPresentation = false;
     _callClock.stop();
     _updateCallRecord();
     _callClock.reset();

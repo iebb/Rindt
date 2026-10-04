@@ -47,7 +47,7 @@ class _HomePageState extends State<HomePage> {
 
   void _callChanged() {
     final voice = widget.state.voice;
-    if (!voice.inCall) {
+    if (!voice.showInAppCall) {
       _presentedCallId = null;
     } else if (_presentedCallId != voice.callId) {
       _presentedCallId = voice.callId;
@@ -116,60 +116,68 @@ class ActiveCallOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = state;
-    if (s.voice.inCall) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) FocusManager.instance.primaryFocus?.unfocus();
-      });
-    }
     return ListenableBuilder(
       listenable: s,
-      builder: (context, _) => s.voice.inCall
-          ? Positioned.fill(
-              child: CallPage(
-                key: ValueKey(s.voice.callId),
-                voice: s.voice,
-                accountHeader: Row(
-                  mainAxisSize: MainAxisSize.min,
+      builder: (context, _) {
+        if (!s.voice.showInAppCall) return const SizedBox.shrink();
+        final callId = s.voice.callId!;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted ||
+              !s.voice.showInAppCall ||
+              s.voice.callId != callId) {
+            return;
+          }
+          FocusManager.instance.primaryFocus?.unfocus();
+          if (supportsIosBackend) {
+            unawaited(s.voice.acknowledgeCallPresentation(callId));
+          }
+        });
+        return Positioned.fill(
+          child: CallPage(
+            key: ValueKey(s.voice.callId),
+            voice: s.voice,
+            accountHeader: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _AccountAvatar(account: _callAccount(s), size: 28),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    _callAccount(s)?.display ?? 'Rindt',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+            callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
+            keypad: LayoutBuilder(
+              builder: (context, constraints) {
+                final keySize = (constraints.maxHeight / 4 - 8).clamp(
+                  48.0,
+                  72.0,
+                );
+                return Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _AccountAvatar(account: _callAccount(s), size: 28),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        _callAccount(s)?.display ?? 'Rindt',
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                    for (final row in const [
+                      [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
+                      [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
+                      [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
+                      [('*', ''), ('0', '+'), ('#', '')],
+                    ])
+                      _DialRow(
+                        keys: row,
+                        onPressed: s.voice.sendDtmf,
+                        keySize: keySize,
                       ),
-                    ),
                   ],
-                ),
-                callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
-                keypad: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final keySize = (constraints.maxHeight / 4 - 8).clamp(
-                      48.0,
-                      72.0,
-                    );
-                    return Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        for (final row in const [
-                          [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
-                          [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
-                          [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
-                          [('*', ''), ('0', '+'), ('#', '')],
-                        ])
-                          _DialRow(
-                            keys: row,
-                            onPressed: s.voice.sendDtmf,
-                            keySize: keySize,
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            )
-          : const SizedBox.shrink(),
+                );
+              },
+            ),
+          ),
+        );
+      },
     );
   }
 }

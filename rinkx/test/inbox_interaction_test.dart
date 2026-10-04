@@ -10,20 +10,24 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets(
-    'incoming calls cover an account form and return to it after hangup',
+    'incoming call overlay follows app and CallKit presentation ownership',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       rootBundle.clear();
       const channel = MethodChannel('rinkx/voice');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(
-        channel,
-        (call) async => switch (call.method) {
+      final acknowledgements = <int>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'acknowledgeCallPresentation') {
+          acknowledgements.add((call.arguments as Map)['callId'] as int);
+          return null;
+        }
+        return switch (call.method) {
           'getBackend' => {'deviceId': 'test-device'},
           _ => {'capacity': 0},
-        },
-      );
+        };
+      });
       final state = AppState();
       await state.ready;
       const first = SavedAccount(
@@ -65,22 +69,42 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      Future<void> call(String status) => messenger.handlePlatformMessage(
-        channel.name,
-        const StandardMethodCodec().encodeMethodCall(
-          MethodCall('callState', {
-            'callId': 99,
-            'state': status,
-            'accountKey': 'second',
-            'number': '10086',
-          }),
-        ),
-        (_) {},
-      );
+      Future<void> call(String status, {bool system = false}) =>
+          messenger.handlePlatformMessage(
+            channel.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall('callState', {
+                'callId': 99,
+                'state': status,
+                'systemIncomingPresentation': system,
+                'accountKey': 'second',
+                'number': '10086',
+              }),
+            ),
+            (_) {},
+          );
       await call('incoming');
       await tester.pumpAndSettle();
       expect(find.text(second.display), findsOneWidget);
       expect(state.current, first);
+      expect(acknowledgements, contains(99));
+      acknowledgements.clear();
+      // A late VoIP push takes presentation before its native callback finishes.
+      await call('incoming', system: true);
+      await tester.pumpAndSettle();
+      expect(find.text(second.display), findsNothing);
+      expect(acknowledgements, isEmpty);
+      expect(state.voice.inCall, isTrue);
+      // A failed system report restores the same, still-answerable call.
+      await call('incoming');
+      await tester.pumpAndSettle();
+      expect(find.text(second.display), findsOneWidget);
+      await call('connecting', system: true);
+      await tester.pumpAndSettle();
+      expect(find.text(second.display), findsNothing);
+      await call('connected', system: true);
+      await tester.pumpAndSettle();
+      expect(find.text(second.display), findsOneWidget);
       await call('ended');
       await tester.pumpAndSettle();
       expect(find.text(second.display), findsNothing);

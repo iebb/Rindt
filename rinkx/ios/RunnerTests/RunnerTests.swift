@@ -403,6 +403,121 @@ final class RunnerTests: XCTestCase {
     bridge.event(["type": "call", "account": next.account, "call_id": next.id, "state": "ended"])
   }
 
+  func testForegroundCallUsesCallKitAndLateVoipPushKeepsSamePresentation() throws {
+    let provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: AudioSpy(), provider: provider, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "initialize", arguments: nil)) { _ in }
+    let event: [String: Any] = ["type": "call", "account": "+85212345678", "call_id": "foreground-call", "call_uuid": UUID().uuidString, "state": "ringing"]
+    bridge.event(event)
+    let call = try XCTUnwrap(bridge.current)
+    XCTAssertEqual(provider.reports.map { $0.uuid }, [call.uuid])
+    XCTAssertTrue(call.systemIncomingPresentation, "Keep the existing system ringtone without also showing Flutter")
+    let reported = expectation(description: "Late PushKit report completed")
+    bridge.incomingVoipPush(event) { reported.fulfill() }
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertEqual(provider.reports.map { $0.uuid }, [call.uuid, call.uuid])
+    XCTAssertTrue(call.systemIncomingPresentation, "Reserve presentation before the asynchronous report finishes")
+    bridge.event(event)
+    XCTAssertEqual(provider.reports.count, 2, "The matching WebSocket event must not report another incoming call")
+    provider.reports[0].completion(nil)
+    provider.reports[1].completion(NSError(domain: CXErrorDomainIncomingCall, code: CXErrorCodeIncomingCallError.callUUIDAlreadyExists.rawValue))
+    wait(for: [reported], timeout: 1)
+    XCTAssertTrue(call.systemReported)
+    XCTAssertTrue(call.systemIncomingPresentation)
+  }
+
+  func testBackgroundCallKeepsSystemPresentationAfterReturningToApp() throws {
+    var state: UIApplication.State = .background
+    let provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: AudioSpy(), provider: provider, applicationState: { state })
+    bridge.handle(FlutterMethodCall(methodName: "initialize", arguments: nil)) { _ in }
+    let event: [String: Any] = ["type": "call", "account": "+85212345678", "call_id": "background-call", "call_uuid": UUID().uuidString, "state": "ringing"]
+    let reported = expectation(description: "Background PushKit report completed")
+    bridge.incomingVoipPush(event) { reported.fulfill() }
+    let call = try XCTUnwrap(bridge.current)
+    XCTAssertTrue(call.systemIncomingPresentation)
+    state = .active
+    bridge.event(event)
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertTrue(call.systemIncomingPresentation)
+    XCTAssertEqual(provider.reports.count, 1)
+    provider.reports[0].completion(nil)
+    wait(for: [reported], timeout: 1)
+    XCTAssertTrue(call.systemIncomingPresentation)
+  }
+
+  func testFailedSystemReportRestoresAppPresentationAfterAllReportsFinish() throws {
+    let provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: AudioSpy(), provider: provider, applicationState: { .active })
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    bridge.current = call
+    let first = expectation(description: "First duplicate report failed")
+    let second = expectation(description: "Second duplicate report failed")
+    bridge.reportIncoming(call) { first.fulfill() }
+    bridge.reportIncoming(call) { second.fulfill() }
+    provider.reports[0].completion(NSError(domain: "test", code: 1))
+    wait(for: [first], timeout: 1)
+    XCTAssertTrue(call.systemIncomingPresentation, "A pending duplicate may still succeed")
+    provider.reports[1].completion(NSError(domain: "test", code: 1))
+    wait(for: [second], timeout: 1)
+    XCTAssertFalse(call.systemIncomingPresentation)
+    XCTAssertFalse(call.systemReported)
+    XCTAssertTrue(bridge.current === call)
+    XCTAssertEqual(call.state, "incoming", "A failed system report must leave the invitation answerable")
+  }
+
+  func testVoipPushAfterAppAnsweredAdvancesCallKitWithoutAnsweringProviderAgain() throws {
+    let provider = IncomingProviderSpy()
+    let controller = CallControllerSpy()
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio, provider: provider, calls: controller, applicationState: { .active })
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "already-answered"; call.state = "connected"; bridge.current = call
+    let reported = expectation(description: "Already-answered call reported")
+    bridge.incomingVoipPush(["call_id": call.id, "account": call.account, "call_uuid": call.uuid.uuidString]) { reported.fulfill() }
+    provider.reports[0].completion(nil)
+    wait(for: [reported], timeout: 1)
+    let action = try XCTUnwrap(controller.transactions.first?.actions.first as? CXAnswerCallAction)
+    XCTAssertEqual(action.callUUID, call.uuid)
+    let answered = AnswerActionSpy(call: call.uuid)
+    bridge.provider(provider, perform: answered)
+    XCTAssertTrue(answered.fulfilled)
+    XCTAssertEqual(call.state, "connected", "Do not rewind or answer the provider call twice")
+    XCTAssertEqual(audio.preparations, 1)
+    XCTAssertTrue(bridge.current === call)
+  }
+
+  func testLeavingForegroundRetriesFailedSystemPresentationOnce() throws {
+    let provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: AudioSpy(), provider: provider, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "initialize", arguments: nil)) { _ in }
+    bridge.event(["type": "call", "account": "+85212345678", "call_id": "leave-foreground", "state": "ringing"])
+    let call = try XCTUnwrap(bridge.current)
+    XCTAssertEqual(provider.reports.count, 1)
+    provider.reports[0].completion(NSError(domain: "test", code: 1))
+    let failed = expectation(description: "Initial system report failed")
+    DispatchQueue.main.async { failed.fulfill() }
+    wait(for: [failed], timeout: 1)
+    XCTAssertFalse(call.systemIncomingPresentation)
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    XCTAssertEqual(provider.reports.map { $0.uuid }, [call.uuid, call.uuid])
+    XCTAssertTrue(call.systemIncomingPresentation)
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    XCTAssertEqual(provider.reports.count, 2)
+  }
+
+  func testCallKitDisabledLeavesIncomingCallInApp() throws {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: ["callkitEnabled": false]), audio: AudioSpy(), applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "initialize", arguments: nil)) { _ in }
+    bridge.event(["type": "call", "account": "+85212345678", "call_id": "app-only-call", "state": "ringing"])
+    let call = try XCTUnwrap(bridge.current)
+    XCTAssertFalse(call.systemIncomingPresentation)
+    XCTAssertEqual(call.state, "incoming")
+    NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    XCTAssertFalse(call.systemIncomingPresentation)
+    XCTAssertTrue(bridge.current === call)
+  }
+
   func testRepeatedIncomingEventKeepsCallIdentityAndAnsweredState() {
     let bridge = VoiceBridge()
     let event: [String: Any] = ["type": "call", "account": "+85212345678", "call_id": "incoming-1", "call_uuid": UUID().uuidString, "state": "ringing"]
@@ -539,6 +654,30 @@ private final class BackendHTTPFixture {
     lock.lock(); defer { lock.unlock() }
     count += 1
     return (statuses.isEmpty ? 401 : statuses.removeFirst(), body)
+  }
+}
+
+private final class CallControllerSpy: CXCallController {
+  var transactions: [CXTransaction] = []
+  override func request(_ transaction: CXTransaction, completion: @escaping (Error?) -> Void) {
+    transactions.append(transaction); completion(nil)
+  }
+}
+
+private final class AnswerActionSpy: CXAnswerCallAction {
+  var fulfilled = false
+  override func fulfill() { fulfilled = true }
+}
+
+private final class IncomingProviderSpy: CXProvider {
+  struct Report {
+    let uuid: UUID
+    let completion: (Error?) -> Void
+  }
+  var reports: [Report] = []
+  init() { super.init(configuration: CXProviderConfiguration(localizedName: "Test")) }
+  override func reportNewIncomingCall(with UUID: UUID, update: CXCallUpdate, completion: ((Error?) -> Void)? = nil) {
+    reports.append(Report(uuid: UUID, completion: completion ?? { _ in }))
   }
 }
 
