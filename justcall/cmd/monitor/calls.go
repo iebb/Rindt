@@ -74,6 +74,12 @@ type activeCall struct {
 	lastTransmitAt    time.Time
 	lastMicrophoneAt  time.Time
 	primingFrames     uint64
+	keepAliveNext     time.Time
+	keepAliveSent     time.Time
+	keepAliveAck      time.Time
+	keepAlivePending  uint32
+	keepAliveWarned   bool
+	keepAliveAcks     uint64
 }
 
 type callSession interface {
@@ -226,11 +232,16 @@ func (controller *callController) processCommand(command monitorCommand) {
 			controller.failCall("prepare_answer", err)
 			return
 		}
-		oid := firstMetadata(call.invite.Fields, "callServerEx.oid", "CallServerEx.Oid", "callServerOid")
+		oid := call.serverOID
+		if oid == "" {
+			oid = firstMetadata(call.invite.Fields, "callServerEx.oid", "CallServerEx.Oid", "callServerOid")
+		}
 		if oid == "" {
 			oid = "#CallServerEx"
 		}
 		call.mode = command.Mode
+		call.serverOID = oid
+		call.keepAliveNext = time.Now().Add(arcl.CallKeepAliveInterval)
 		call.audioCodec, _ = arcl.PreferredAudioCodec(fields["RseEx.SDP"])
 		controller.logMediaSDP("answer", fields)
 		call.acceptRequestID = controller.session.Queue(arcl.CmdAcceptCall, arguments, map[string]string{"id": oid}, []string{"id"})
@@ -424,6 +435,7 @@ func (controller *callController) checkCreateResponse() {
 		return
 	}
 	call.callID = callID
+	call.keepAliveNext = time.Now().Add(arcl.CallKeepAliveInterval)
 	log.Printf("account %d: outgoing call created", controller.index)
 	controller.emitCall("dialing", call.peer)
 }
@@ -451,6 +463,9 @@ func (controller *callController) checkAcceptResponse() {
 	sort.Strings(keys)
 	log.Printf("account %d: call answer result bytes=%d fields=%s", controller.index, len(response.Body), strings.Join(keys, ","))
 	controller.logMediaSDP("answer_result", answer.Fields)
+	if oid := firstMetadata(answer.Fields, "callServerEx.oid", "CallServerEx.Oid", "callServerOid"); oid != "" {
+		call.serverOID = oid
+	}
 	// The callee gets its Endpoint/content route in this RPC result. The
 	// server sends onAccepted to the caller, so waiting for it here leaves
 	// incoming calls silent indefinitely.
@@ -473,6 +488,8 @@ func (controller *callController) markAccepted() {
 	}
 	call.accepted = true
 	call.startedAt = time.Now()
+	// The native SDK also informs immediately when the call becomes talking.
+	call.keepAliveNext = call.startedAt
 	log.Printf("account %d: call accepted locally (%s)", controller.index, call.direction)
 	controller.emitCall("connected", "")
 }
@@ -514,6 +531,7 @@ func (controller *callController) poll() {
 	if call == nil {
 		return
 	}
+	controller.maintainCall(time.Now())
 	if call.releaseRequestID != 0 {
 		if time.Since(call.releaseQueuedAt) >= releaseLimit {
 			log.Printf("account %d: call release response timed out", controller.index)
@@ -740,6 +758,7 @@ func (controller *callController) logAudioProgress(kind string) {
 	if call == nil {
 		return
 	}
+	log.Printf("account %d: call keepalive pending=%v acknowledgements=%d sent_age=%s ack_age=%s", controller.index, call.keepAlivePending != 0, call.keepAliveAcks, audioAge(call.keepAliveSent), audioAge(call.keepAliveAck))
 	log.Printf("account %d: call %s direction=%s age=%s create_pending=%v answer_pending=%v accepted=%v media=%v rx_frames=%d tx_frames=%d tx_buffer_ms=%d tx_dropped_bytes=%d mic_frames=%d mic_signal=%d mic_peak=%d mic_rms=%d mic_before_answer=%d mic_invalid=%d rx_age=%s tx_age=%s mic_age=%s priming_frames=%d", controller.index, kind, call.direction, audioAge(call.startedAt), call.createRequestID != 0, call.acceptRequestID != 0, call.accepted, call.media.stream != nil, call.audioFrames, call.txAudioFrames, len(call.txPCM)/16, call.txDroppedBytes, call.microphone.Frames, call.microphone.SignalFrames, call.microphone.Peak, call.microphone.RMS(), call.micBeforeAnswer, call.micInvalid, audioAge(call.lastAudioAt), audioAge(call.lastTransmitAt), audioAge(call.lastMicrophoneAt), call.primingFrames)
 	if call.media.stream != nil {
 		log.Printf("account %d: media diagnostics %s", controller.index, call.media.stream.MediaStats())

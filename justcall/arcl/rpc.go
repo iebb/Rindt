@@ -471,7 +471,7 @@ func CallExtrasOnPort(caller, callee string, port int) (map[string]string, []str
 	values := map[string]string{
 		"RseEx.SDP":     sdp,
 		"SDK.IsNew":     "1",
-		"keepAlive":     "30000",
+		"keepAlive":     callKeepAliveValue(),
 		"mediaType":     "audio",
 		"calleeDisplay": caller,
 	}
