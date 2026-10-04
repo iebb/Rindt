@@ -76,6 +76,7 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         assert ".p8" not in body
         assert "apns_key_path" not in body
         assert 'name="apns_bundle_id" type="text" value="com.example.from-config"' in body
+        assert "不影响 Rindt 主动拨号" in body
         response = await client.get("/api/mobile/example")
         assert await response.json() == {"ok": True}
 
@@ -129,6 +130,8 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         body = await response.text()
         assert 'name="call_route" type="radio" value="ios" checked' in body
         assert 'name="call_telegram_user" type="checkbox"' not in body
+        assert "来电接听方式（单选）" in body
+        assert "不影响 Rindt 主动拨号" in body
 
         response = await client.post("/mobile/save", data={"csrf": csrf})
         assert response.status == 400

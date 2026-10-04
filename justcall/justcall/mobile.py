@@ -295,7 +295,7 @@ class MobileBackend:
         self._save_devices()
         await ws.send_json({
             "type": "snapshot", "accounts": self._visible_accounts(device),
-            "calls": [self._for_device(event, device_id) for key, event in self.calls.items() if key in self.mobile_calls and self.config.notifications.call_ios and event.get("account") in device["accounts"]],
+            "calls": [self._for_device(event, device_id) for key, event in self.calls.items() if key in self.mobile_calls and event.get("account") in device["accounts"]],
         })
         sender = asyncio.create_task(self._send_events(ws, queue))
         try:
@@ -355,8 +355,6 @@ class MobileBackend:
             return
         if self.reloading:
             raise RuntimeError("账户正在更新，请稍后重试")
-        if not self.config.notifications.call_ios:
-            raise ValueError("Select iOS Rindt as the call destination in Jochen first")
         device = self.devices.get(device_id)
         if not device:
             raise ValueError("Device is no longer registered")
@@ -397,7 +395,9 @@ class MobileBackend:
         if owner is not None and owner != device_id:
             raise ValueError("Call is controlled by another device")
         if kind == "answer_call":
-            if key not in self.mobile_calls or call.get("state") != "ringing":
+            if not self.config.notifications.call_ios:
+                raise ValueError("Select iOS Rindt as the incoming call destination in Jochen first")
+            if key not in self.mobile_calls or call.get("state") != "ringing" or call.get("direction") == "outgoing":
                 raise ValueError("Call is no longer ringing")
             command["mode"] = "bridge"
             # Claim before awaiting a write so simultaneous devices cannot both answer.
@@ -516,7 +516,13 @@ class MobileBackend:
             self.owners.pop(key, None)
             self.mobile_calls.discard(key)
             self.outgoing.pop((index, str(event.get("request_id") or "")), None)
-        return mobile_call or (self.config.notifications.call_ios and kind in {"call", "call_audio"})
+        # The selected destination applies only to incoming calls. Outgoing
+        # calls and their audio follow the client that initiated them.
+        return mobile_call or (
+            self.config.notifications.call_ios
+            and kind == "call"
+            and event.get("direction") != "outgoing"
+        )
 
     def _push(self, device_id: str, device: dict, payload: dict, *, voip: bool, delivery_id: str, call_key: tuple[int, str] | None = None) -> None:
         if not self.config.apns.enabled:

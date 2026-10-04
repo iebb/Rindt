@@ -498,7 +498,7 @@ class WebAdmin:
               <li>在手机填写服务提供者给出的服务器地址，例如 <code>https://jochen.example.com</code>。</li>
               <li>服务器已有账户：在 iOS Rindt 选择「使用 Jochen 登录」，填写服务器地址和设备接入令牌。</li>
               <li>手机已验证码登录：打开「Jochen 服务器」，填写地址和令牌，上传账户。也可继续在<a href="/accounts">账户</a>页手动导入导出文件。</li>
-              <li>如需通过 Rindt 接听，在<a href="/">设置</a>中将通话方式选择为「iOS Rindt 通话」。Telegram 通话与 iOS Rindt 通话只能选择一个，短信通知和 Bark 来电提醒可独立使用。</li>
+              <li>在<a href="/">设置</a>选择来电由 Telegram 或 iOS Rindt 接听。此选择不影响 Rindt 主动拨号，短信通知和 Bark 来电提醒可独立使用。</li>
               <li>连接时允许系统通知权限。如需后台接听，启用「系统来电（CallKit）」。曾拒绝通知权限时，在 iPhone 系统设置中重新开启。</li>
             </ol>
             <p>退出 Jochen 只移除手机上的服务器登录，服务器账户保留。手机号登录仍可独立使用；后台接听需要服务器、有效推送配置和 CallKit。</p>
@@ -951,7 +951,7 @@ class WebAdmin:
         )
         call_route = form.get("call_route")
         if call_route is not None and call_route not in {"none", "telegram", "ios"}:
-            raise ValueError("请选择有效的通话方式")
+            raise ValueError("请选择有效的来电接听方式")
         call_telegram = call_route == "telegram" if call_route is not None else "call_telegram_user" in form
         call_ios = call_route == "ios" if call_route is not None else "call_ios" in form
         return dataclasses.replace(
@@ -1014,7 +1014,7 @@ class WebAdmin:
             call_route = str(form.get("call_route", "ios" if "call_ios" in form else "telegram" if "call_telegram_user" in form else "none"))
         call_options = "".join(
             f'<label><input name="call_route" type="radio" value="{value}"{" checked" if call_route == value else ""}>{label}</label>'
-            for value, label in (("none", "不转接通话"), ("telegram", "Telegram 通话"), ("ios", "iOS Rindt 通话"))
+            for value, label in (("none", "不转接来电"), ("telegram", "Telegram 接听"), ("ios", "iOS Rindt 接听"))
         )
         call_bark = checked("call_bark", rules.call_bark)
         record_unanswered = checked("record_unanswered", rules.record_unanswered)
@@ -1042,7 +1042,7 @@ class WebAdmin:
                 <label><input name="message_telegram_user" type="checkbox"{message_user}>Telegram 用户</label>
                 <label><input name="message_bark" type="checkbox"{message_bark}>Bark</label>
               </div></div>
-              <div class="rule-row"><span>通话方式（单选）</span><div class="rule-options">{call_options}</div></div>
+              <div class="rule-row"><span>来电接听方式（单选）</span><div class="rule-options">{call_options}</div></div>
               <div class="rule-row"><span>收到来电时通知</span><div class="rule-options">
                 <label><input name="call_bark" type="checkbox"{call_bark}>Bark</label>
               </div></div>
@@ -1050,7 +1050,7 @@ class WebAdmin:
                 <label class="seconds"><input name="record_after_seconds" type="number" min="1" value="{_h(record_seconds)}" required><span>秒后启用语音录制</span></label>
               </div>
             </div>
-            <p class="muted">iOS Rindt 通话需先在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。Telegram 与 iOS Rindt 通话互斥。</p>
+            <p class="muted">来电只能由 Telegram 或 iOS Rindt 接听，不影响 Rindt 主动拨号。使用 Rindt 前，请在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。</p>
           </section>
           <section class="card provider-card"><div class="provider-head"><div><h2>Telegram 机器人</h2><p class="muted">用于短信通知和网页外的账户操作。</p></div></div>
             <div class="grid">
@@ -1179,8 +1179,8 @@ def _localized_error(error: object) -> str:
         "Bark connection failed": "无法连接 Bark 服务器",
         "mobile backend requires web.enabled": "启用 iOS 接入需要开启网页服务",
         "mobile api_token must contain at least 24 characters": "设备接入令牌至少需要 24 个字符，留空可自动生成",
-        "Telegram calls and iOS Rindt calls are mutually exclusive": "Telegram 通话与 iOS Rindt 通话只能选择一个",
-        "iOS Rindt calls require the mobile backend": "请先启用 iOS 接入；关闭接入前请将通话方式改为不转接或 Telegram",
+        "Telegram calls and iOS Rindt calls are mutually exclusive": "Telegram 与 iOS Rindt 来电接听只能选择一个",
+        "iOS Rindt calls require the mobile backend": "请先启用 iOS 接入；关闭接入前请将来电接听方式改为不转接或 Telegram",
     }
     if message in translations:
         return translations[message]
