@@ -48,3 +48,34 @@ def test_bridge_failure_restarts_without_a_web_save(monkeypatch, tmp_path):
         assert all(admin.closed for admin in admins)
 
     asyncio.run(exercise())
+
+
+def test_bridge_retry_ends_mobile_calls_and_pending_dials_without_dropping_registration(tmp_path):
+    from justcall.mobile import MobileBackend
+    from test_mobile import ACCOUNT, configuration, device, ringing
+
+    async def exercise():
+        mobile = MobileBackend(configuration(tmp_path))
+        other = "+8613800000002"
+        mobile.accounts[other] = {"account": other, "account_index": 1, "state": "online"}
+        mobile.devices = {"phone": {**device(), "accounts": [ACCOUNT, other]}}
+        queue = asyncio.Queue()
+        mobile.connections["phone"] = (None, queue)
+        await mobile.handle_event(ringing())
+        mobile.owners[(0, "call-1")] = "phone"
+        mobile.outgoing[(1, "pending-dial")] = "phone"
+        await daemon._reset_mobile_bridge(mobile)
+        assert not mobile.calls and not mobile.owners and not mobile.outgoing
+        assert mobile.devices["phone"]["accounts"] == [ACCOUNT, other]
+        assert "phone" in mobile.connections
+        events = []
+        while not queue.empty():
+            events.append(queue.get_nowait())
+        ended = [event for event in events if event.get("state") == "ended"]
+        assert len(ended) == 2
+        assert any(event.get("request_id") == "pending-dial" for event in ended)
+        assert all(account["state"] == "offline" for account in mobile.accounts.values())
+        mobile.connections.clear()
+        await mobile.close()
+
+    asyncio.run(exercise())

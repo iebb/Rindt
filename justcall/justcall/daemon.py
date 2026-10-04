@@ -44,21 +44,28 @@ async def serve(config_path: pathlib.Path) -> None:
                 await reload_requested.wait()
                 log.info("configuration saved; retrying call bridge")
                 continue
-            bridge = asyncio.create_task(run(config, mobile, admin), name="call-bridge")
             if admin is None:
+                bridge = asyncio.create_task(run(config, mobile, admin), name="call-bridge")
                 await bridge
                 return
             reloader = asyncio.create_task(reload_requested.wait(), name="config-reload")
-            done, _ = await asyncio.wait(
-                (bridge, reloader), return_when=asyncio.FIRST_COMPLETED
-            )
-            if bridge in done:
+            while not reload_requested.is_set():
+                bridge = asyncio.create_task(run(config, mobile, admin), name="call-bridge")
+                done, _ = await asyncio.wait(
+                    (bridge, reloader), return_when=asyncio.FIRST_COMPLETED
+                )
+                if reloader in done:
+                    break
                 try:
                     await bridge
                 except Exception as error:
                     log.error("call bridge failed: %s; restarting in %.0fs", error, BRIDGE_RESTART_DELAY)
+                    if mobile is not None:
+                        await _reset_mobile_bridge(mobile)
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(reload_requested.wait(), BRIDGE_RESTART_DELAY)
+                    # Keep the web server and its pending Telegram login alive
+                    # while an unauthorized Telegram session is being repaired.
                     continue
                 return
             log.info("configuration saved; reloading call bridge")
@@ -75,6 +82,26 @@ async def serve(config_path: pathlib.Path) -> None:
                 await mobile.close()
             if admin is not None:
                 await admin.close()
+
+
+async def _reset_mobile_bridge(mobile: MobileBackend) -> None:
+    """End state tied to the failed monitor while keeping mobile connections."""
+    for task in list(mobile.voip_push_tasks):
+        task.cancel()
+    for event in list(mobile.calls.values()):
+        await mobile.handle_event({**event, "state": "ended"})
+    accounts = {value["account_index"]: account for account, value in mobile.accounts.items()}
+    for index, request_id in list(mobile.outgoing):
+        await mobile.handle_event({
+            "type": "call", "state": "ended", "direction": "outgoing",
+            "account_index": index, "account": accounts.get(index, ""),
+            "request_id": request_id,
+        })
+    for index, account in accounts.items():
+        await mobile.handle_event({
+            "type": "status", "account_index": index, "account": account,
+            "error": "Jochen 通话连接已断开",
+        })
 
 
 class DeliveryStore:

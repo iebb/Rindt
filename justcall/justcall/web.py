@@ -23,6 +23,7 @@ from telethon.errors import (
     PasswordHashInvalidError,
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
+    PhonePasswordProtectedError,
     SessionPasswordNeededError,
 )
 
@@ -529,8 +530,12 @@ class WebAdmin:
             client = TelegramClient(str(session_base), self.config.api_id, self.config.api_key)
             login = TelegramLogin(client, phone, "", session_base, time.monotonic() + 600)
             await client.connect()
-            sent = await client.send_code_request(phone)
-            login.phone_code_hash = sent.phone_code_hash
+            try:
+                sent = await client.send_code_request(phone)
+            except (SessionPasswordNeededError, PhonePasswordProtectedError):
+                login.needs_password = True
+            else:
+                login.phone_code_hash = sent.phone_code_hash
             self.telegram_logins[token] = login
         except FloodWaitError:
             if login is not None:
@@ -545,7 +550,7 @@ class WebAdmin:
             return self._telegram_login_error(session[1], "无法发送 Telegram 登录验证码")
         return self._page(
             "Telegram 用户登录",
-            self._telegram_user_view(session[1], login, "验证码已发送。"),
+            self._telegram_user_view(session[1], login, "请输入两步验证密码。" if login.needs_password else "验证码已发送。"),
         )
 
     async def telegram_verify(self, request: web.Request) -> web.Response:
@@ -570,20 +575,28 @@ class WebAdmin:
                 await login.client.sign_in(password=password)
             else:
                 code = re.sub(r"\s", "", str(form.get("code", "")))
+                if not code:
+                    return self._telegram_login_error(session[1], "请输入 Telegram 验证码", login)
                 await login.client.sign_in(
                     phone=login.phone,
                     code=code,
                     phone_code_hash=login.phone_code_hash,
                 )
             login.authenticated = True
-        except SessionPasswordNeededError:
+        except (SessionPasswordNeededError, PhonePasswordProtectedError):
             login.needs_password = True
             return self._page(
                 "Telegram 用户登录",
                 self._telegram_user_view(session[1], login, "请输入两步验证密码。"),
             )
-        except (PhoneCodeInvalidError, PhoneCodeExpiredError):
-            return self._telegram_login_error(session[1], "验证码无效或已过期", login)
+        except PhoneCodeExpiredError as error:
+            log.warning("Telegram web login code verification failed: %s", type(error).__name__)
+            self.telegram_logins.pop(token, None)
+            await self._discard_telegram_login(login)
+            return self._telegram_login_error(session[1], "验证码已过期，请重新发送")
+        except PhoneCodeInvalidError as error:
+            log.warning("Telegram web login code verification failed: %s", type(error).__name__)
+            return self._telegram_login_error(session[1], "验证码不正确，请重试", login)
         except PasswordHashInvalidError:
             return self._telegram_login_error(session[1], "两步验证密码不正确", login)
         except FloodWaitError:
