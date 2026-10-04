@@ -14,6 +14,7 @@ import 'call_history_page.dart';
 import 'call_page.dart';
 import 'language_picker.dart';
 import 'jochen_settings_page.dart';
+import 'motion.dart';
 
 SavedAccount? _callAccount(AppState state) =>
     state.accounts
@@ -912,7 +913,9 @@ class _VoiceTabState extends State<_VoiceTab> {
                             FocusScope.of(context).unfocus();
                             await state.dial(number.text);
                           },
-                    child: Container(
+                    child: AnimatedContainer(
+                      duration: uiMotionDuration(context),
+                      curve: Curves.easeOut,
                       width: 68,
                       height: 68,
                       decoration: BoxDecoration(
@@ -980,15 +983,19 @@ class _DialConnectionStatus extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: Text(
-            '${_routerStatusLabel(l10n, status)}  $availability',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+          child: AnimatedDefaultTextStyle(
+            duration: uiMotionDuration(context),
+            curve: Curves.easeOut,
+            style: DefaultTextStyle.of(context).style.copyWith(
               fontSize: 13,
               color: canCall
                   ? CupertinoColors.activeGreen
                   : CupertinoColors.secondaryLabel,
+            ),
+            child: Text(
+              '${_routerStatusLabel(l10n, status)}  $availability',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ),
@@ -1091,7 +1098,9 @@ class _CallControl extends StatelessWidget {
       CupertinoButton(
         padding: EdgeInsets.zero,
         onPressed: onPressed,
-        child: Container(
+        child: AnimatedContainer(
+          duration: uiMotionDuration(context),
+          curve: Curves.easeOut,
           width: 52,
           height: 52,
           decoration: BoxDecoration(

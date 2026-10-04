@@ -66,6 +66,9 @@ void main() {
         final keypadControl = find.byIcon(CupertinoIcons.square_grid_3x2);
         await tester.ensureVisible(keypadControl);
         await tester.tap(keypadControl);
+        await tester.pump();
+        expect(keypadControl.hitTestable(), findsNothing);
+        expect(find.text('Record').hitTestable(), findsNothing);
         await tester.pumpAndSettle();
         expect(find.byType(SingleChildScrollView), findsNothing);
         expect(find.text('Earpiece'), findsNothing);
@@ -111,12 +114,22 @@ void main() {
         );
         expect(requests.where((call) => call.method == 'hangup'), isEmpty);
         await tester.tap(find.text('Back to call'));
+        await tester.pump();
+        expect(find.text('1').hitTestable(), findsNothing);
         await tester.pumpAndSettle();
         expect(find.text('Earpiece'), findsOneWidget);
         expect(find.text('#'), findsNothing);
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await tester.pump();
         await tester.ensureVisible(keypadControl);
         await tester.tap(keypadControl);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Earpiece'), findsNothing);
         await tester.tap(find.byIcon(CupertinoIcons.phone_down_fill));
         await tester.pump();
         expect(requests.where((call) => call.method == 'hangup'), hasLength(1));

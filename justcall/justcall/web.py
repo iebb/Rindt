@@ -1229,6 +1229,10 @@ input,textarea,select{min-width:0;max-width:100%}
 .message-meta,.error,.notice,.guide,.site-footer{overflow-wrap:anywhere}
 .message-meta>*{min-width:0;max-width:100%}
 .check input,.inline-check input,.rule-options input{flex-shrink:0}
+@media(hover:hover){button:not(:disabled):hover,.button:hover{box-shadow:0 0 0 2px rgba(19,122,75,.12)}nav a:hover{background:var(--soft);color:var(--accent)}}
+button:not(:disabled):active,.button:active{box-shadow:inset 0 0 0 100px rgba(0,0,0,.06)}
+@keyframes content-appear{from{opacity:.8}to{opacity:1}}
+@media(prefers-reduced-motion:no-preference){main{animation:content-appear 160ms ease-out}button,.button,nav a{transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 150ms ease}input,textarea,select{transition:border-color 150ms ease,box-shadow 150ms ease}}
 @media(max-width:720px){input,textarea,select{font-size:16px}main{margin-top:20px}header{gap:10px;align-items:center;flex-wrap:wrap}nav{gap:0;flex-wrap:wrap}nav a{padding:7px 9px}.grid,.filters,.rule-row,.record-rule,.account-list{grid-template-columns:1fr}.wide{grid-column:auto}.actions{align-items:stretch;flex-direction:column}.actions button{width:100%}.card{padding:20px}.account-edit{grid-template-columns:minmax(0,1fr) auto auto}.provider-head{align-items:center}}
 @media(max-width:400px){.account-edit{grid-template-columns:1fr 1fr}.account-edit input{grid-column:1/-1}.account-edit .button{text-align:center}}
 """
