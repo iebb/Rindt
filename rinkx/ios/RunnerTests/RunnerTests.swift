@@ -885,6 +885,34 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(runtime.starts.isEmpty); XCTAssertEqual(backend.releases.count, 1); XCTAssertTrue(backend.saved.isEmpty)
   }
 
+  func testServerRecoveryReturnsIdleForegroundReceptionButPreservesCallsAndOutgoingSetup() {
+    for scenario in ["idle", "incoming", "outgoing"] {
+      let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+      backend.reachable = false
+      let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+      var args = ownershipArgs
+      args["purpose"] = scenario == "outgoing" ? "outgoing" : "foreground"
+      bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: args)) { _ in }
+      bridge.poll()
+      if scenario == "incoming" {
+        let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: true)
+        call.id = "7001"; call.state = "connected"; bridge.current = call
+      }
+      let returned = expectation(description: "Idle reception returned")
+      returned.isInverted = scenario != "idle"
+      backend.onRelease = { returned.fulfill() }
+      backend.reachable = true; backend.onStatus?()
+      wait(for: [returned], timeout: scenario == "idle" ? 1 : 0.05)
+      if scenario == "idle" {
+        XCTAssertEqual(runtime.stopped.count, 1)
+        XCTAssertTrue(backend.acquisitions.isEmpty)
+      } else {
+        XCTAssertTrue(runtime.stopped.isEmpty)
+        XCTAssertTrue(backend.releases.isEmpty)
+      }
+    }
+  }
+
   func testOldServerWithoutMediaModeContinuesExistingRelayPath() {
     let backend = MediaBackendSpy(), media = DirectMediaSpy(), audio = AudioSpy()
     let bridge = VoiceBridge(backend: backend, audio: audio, directMedia: media)

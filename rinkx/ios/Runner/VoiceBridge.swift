@@ -155,7 +155,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
                 "returnPendingAccounts": localSessions.filter { $0.value["phase"] as? String == "releasing" }.map(\.key).sorted()]) { _, new in new }
   }
   private func backendStatusChanged() {
-    if backend.connected { reconcileOwnership() }
+    if backend.connected {
+      // Offline foreground reception is temporary. Return idle accounts when
+      // Jochen comes back, while preserving a call or a pending outgoing dial.
+      for (account, entry) in localSessions where entry["phase"] as? String == "local"
+          && entry["purpose"] as? String == "foreground" && current?.account != account {
+        releaseLocalAccount(account)
+      }
+      reconcileOwnership()
+    }
     if backend.configured && !backend.connected {
       for account in Array(online) where usesBackend(account) {
         emitStatus(account, state: "offline")
