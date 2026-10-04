@@ -162,7 +162,7 @@ class L10nEn extends L10n {
 
   @override
   String get enableRoamingManuallyBody =>
-      'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished. iOS does not allow Rindt to change this setting for you.';
+      'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished.';
 
   @override
   String get dataRoamingEnabled => 'I\'ve turned it on';
@@ -295,7 +295,7 @@ class L10nEn extends L10n {
   String get routerOnline => 'Router online';
 
   @override
-  String get routerConnecting => 'Router offline · Connecting…';
+  String get routerConnecting => 'Router offline, connecting…';
 
   @override
   String get routerOffline => 'Router offline';
@@ -307,7 +307,7 @@ class L10nEn extends L10n {
   String get callUnavailable => 'Calls unavailable';
 
   @override
-  String get routerFailed => 'Router offline · Connection failed';
+  String get routerFailed => 'Router offline, connection failed';
 
   @override
   String get useAccount => 'Use';

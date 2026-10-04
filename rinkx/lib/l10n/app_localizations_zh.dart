@@ -157,7 +157,7 @@ class L10nZh extends L10n {
 
   @override
   String get enableRoamingManuallyBody =>
-      '请在 iPhone 上打开“设置”>“蜂窝网络”，选择此 SIM 卡并开启“数据漫游”。完成后返回 Rindt。iOS 不允许 Rindt 代为更改此设置。';
+      '请在 iPhone 上打开“设置”>“蜂窝网络”，选择此 SIM 卡并开启“数据漫游”。完成后返回 Rindt。';
 
   @override
   String get dataRoamingEnabled => '我已开启';
@@ -289,7 +289,7 @@ class L10nZh extends L10n {
   String get routerOnline => '路由已连接';
 
   @override
-  String get routerConnecting => '路由未连接 · 正在连接…';
+  String get routerConnecting => '路由未连接，正在连接…';
 
   @override
   String get routerOffline => '路由未连接';
@@ -301,7 +301,7 @@ class L10nZh extends L10n {
   String get callUnavailable => '暂不可通话';
 
   @override
-  String get routerFailed => '路由未连接 · 连接失败';
+  String get routerFailed => '路由未连接，连接失败';
 
   @override
   String get useAccount => '切换';

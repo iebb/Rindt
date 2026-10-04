@@ -112,7 +112,7 @@ void main() {
         }
 
         await router('connecting');
-        expect(find.textContaining('Connecting…'), findsOneWidget);
+        expect(find.textContaining('connecting…'), findsOneWidget);
         expect(find.text('Retry'), findsNothing);
         expect(dialButton().onPressed, isNull);
         await tester.tap(find.text('6'));
@@ -120,7 +120,7 @@ void main() {
         expect(number(), '1086');
 
         await router('offline', detail: 'Connection lost');
-        expect(find.textContaining('Connection failed'), findsOneWidget);
+        expect(find.textContaining('connection failed'), findsOneWidget);
         expect(find.text('Retry'), findsOneWidget);
         expect(dialButton().onPressed, isNull);
         await tester.tap(find.byIcon(CupertinoIcons.delete_left));

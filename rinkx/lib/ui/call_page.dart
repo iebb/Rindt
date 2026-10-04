@@ -123,15 +123,6 @@ class _CallPageState extends State<CallPage> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
-                                        Text(
-                                          l10n.audioOutput,
-                                          style: const TextStyle(
-                                            fontSize: 13,
-                                            color:
-                                                CupertinoColors.secondaryLabel,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 12),
                                         CupertinoSlidingSegmentedControl<bool>(
                                           groupValue: voice.speaker,
                                           onValueChanged: (value) {
@@ -466,7 +457,7 @@ class _CallDurationState extends State<_CallDuration> {
         ? '${duration.inHours}:$minutes:$seconds'
         : '$minutes:$seconds';
     return Text(
-      '${L10n.of(context).callConnected} · $time',
+      '${L10n.of(context).callConnected}  $time',
       style: const TextStyle(
         fontSize: 17,
         color: CupertinoColors.activeGreen,

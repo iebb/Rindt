@@ -388,7 +388,7 @@ abstract class L10n {
   /// No description provided for @enableRoamingManuallyBody.
   ///
   /// In en, this message translates to:
-  /// **'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished. iOS does not allow Rindt to change this setting for you.'**
+  /// **'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished.'**
   String get enableRoamingManuallyBody;
 
   /// No description provided for @dataRoamingEnabled.
@@ -652,7 +652,7 @@ abstract class L10n {
   /// No description provided for @routerConnecting.
   ///
   /// In en, this message translates to:
-  /// **'Router offline · Connecting…'**
+  /// **'Router offline, connecting…'**
   String get routerConnecting;
 
   /// No description provided for @routerOffline.
@@ -676,7 +676,7 @@ abstract class L10n {
   /// No description provided for @routerFailed.
   ///
   /// In en, this message translates to:
-  /// **'Router offline · Connection failed'**
+  /// **'Router offline, connection failed'**
   String get routerFailed;
 
   /// No description provided for @useAccount.

@@ -194,16 +194,16 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const SizedBox(height: 12),
               ],
-              Text(
-                s.loginMobile == null
-                    ? l10n.signInSubtitle
-                    : l10n.reloginSubtitle,
-                style: const TextStyle(
-                  color: CupertinoColors.secondaryLabel,
-                  fontSize: 15,
+              if (s.loginMobile != null) ...[
+                Text(
+                  l10n.reloginSubtitle,
+                  style: const TextStyle(
+                    color: CupertinoColors.secondaryLabel,
+                    fontSize: 15,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 28),
+                const SizedBox(height: 28),
+              ],
               CupertinoFormSection.insetGrouped(
                 margin: EdgeInsets.zero,
                 children: [

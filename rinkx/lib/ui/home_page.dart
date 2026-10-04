@@ -285,7 +285,7 @@ class _AccountSwitcher extends StatelessWidget {
               },
               child: Text(
                 account.mobile == state.current?.mobile
-                    ? '${account.display} · ${l10n.active}'
+                    ? '${account.display}  ${l10n.active}'
                     : account.display,
               ),
             ),
@@ -981,7 +981,7 @@ class _DialConnectionStatus extends StatelessWidget {
       children: [
         Expanded(
           child: Text(
-            '${_routerStatusLabel(l10n, status)} · $availability',
+            '${_routerStatusLabel(l10n, status)}  $availability',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -1143,13 +1143,6 @@ class _AccountsTab extends StatelessWidget {
                 children: [
                   CupertinoFormSection.insetGrouped(
                     header: Text(l10n.numberParking),
-                    footer: Text(
-                      a == null
-                          ? l10n.parkingOff
-                          : a.parkingOn
-                          ? l10n.parkingOn
-                          : l10n.parkingOff,
-                    ),
                     children: [
                       for (final account in s.accounts)
                         CupertinoListTile(
@@ -1168,8 +1161,8 @@ class _AccountsTab extends StatelessWidget {
                             children: [
                               Text(
                                 account.trusted
-                                    ? '${account.e164} · ${l10n.deviceVerified}'
-                                    : '${account.e164} · ${l10n.deviceUnverified}',
+                                    ? '${account.e164}  ${l10n.deviceVerified}'
+                                    : '${account.e164}  ${l10n.deviceUnverified}',
                               ),
                               const SizedBox(height: 3),
                               _AccountConnectionLabel(
@@ -1374,7 +1367,7 @@ class _AccountConnectionLabel extends StatelessWidget {
         const SizedBox(width: 5),
         Flexible(
           child: Text(
-            expired ? '$label · ${l10n.loginExpired}' : label,
+            expired ? '$label  ${l10n.loginExpired}' : label,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 13, color: color),

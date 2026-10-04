@@ -63,7 +63,7 @@ class CallHistoryPage extends StatelessWidget {
               itemBuilder: (context, index) {
                 if (index == 0) {
                   return Text(
-                    '${state.current?.display ?? ''} · ${l10n.callHistoryHint}',
+                    state.current?.display ?? '',
                     style: const TextStyle(
                       fontSize: 13,
                       color: CupertinoColors.secondaryLabel,
@@ -73,7 +73,9 @@ class CallHistoryPage extends StatelessWidget {
                 final call = state.callHistory[index - 1];
                 final number = call['number'] as String;
                 final incoming = call['direction'] == 'incoming';
-                final time = DateTime.fromMillisecondsSinceEpoch(call['time'] as int);
+                final time = DateTime.fromMillisecondsSinceEpoch(
+                  call['time'] as int,
+                );
                 final duration = _duration(call, l10n);
                 final notConnected = call['status'] == 'notConnected';
                 return CupertinoButton(
@@ -85,7 +87,9 @@ class CallHistoryPage extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: CupertinoColors.systemBackground.resolveFrom(context),
+                      color: CupertinoColors.systemBackground.resolveFrom(
+                        context,
+                      ),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Row(
@@ -99,7 +103,9 @@ class CallHistoryPage extends StatelessWidget {
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
-                            incoming ? CupertinoIcons.arrow_down_left : CupertinoIcons.arrow_up_right,
+                            incoming
+                                ? CupertinoIcons.arrow_down_left
+                                : CupertinoIcons.arrow_up_right,
                             size: 21,
                             color: notConnected
                                 ? CupertinoColors.destructiveRed
@@ -122,8 +128,8 @@ class CallHistoryPage extends StatelessWidget {
                               const SizedBox(height: 6),
                               Text(
                                 '${incoming ? l10n.incomingCallType : l10n.outgoingCallType}'
-                                '${notConnected ? ' · ${l10n.callNotConnected}' : ''}'
-                                ' · ${l10n.callDuration} $duration',
+                                '${notConnected ? '  ${l10n.callNotConnected}' : ''}'
+                                '  ${l10n.callDuration} $duration',
                                 style: const TextStyle(
                                   fontSize: 13,
                                   color: CupertinoColors.secondaryLabel,

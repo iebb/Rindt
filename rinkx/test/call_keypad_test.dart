@@ -68,7 +68,7 @@ void main() {
         await tester.tap(keypadControl);
         await tester.pumpAndSettle();
         expect(find.byType(SingleChildScrollView), findsNothing);
-        expect(find.text('Audio output'), findsNothing);
+        expect(find.text('Earpiece'), findsNothing);
         expect(find.text('10086'), findsOneWidget);
         expect(find.textContaining('Connected'), findsOneWidget);
         expect(find.text('Back to call').hitTestable(), findsOneWidget);
@@ -112,7 +112,7 @@ void main() {
         expect(requests.where((call) => call.method == 'hangup'), isEmpty);
         await tester.tap(find.text('Back to call'));
         await tester.pumpAndSettle();
-        expect(find.text('Audio output'), findsOneWidget);
+        expect(find.text('Earpiece'), findsOneWidget);
         expect(find.text('#'), findsNothing);
         await tester.ensureVisible(keypadControl);
         await tester.tap(keypadControl);
