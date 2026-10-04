@@ -265,6 +265,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       let digit = args["digit"] as? String ?? ""
       guard current?.state == "connected", digit.count == 1, "0123456789*#ABCD".contains(digit) else { fail(result, "dtmf_failed", "DTMF 需要已接通的通话和单个按键"); return }
       command("call_dtmf", extra: ["digit": digit]); result(nil)
+    case "playDialTone":
+      audio.playDialTone(args["digit"] as? String ?? "", inCall: current != nil); result(nil)
     case "startRecording":
       guard current?.state == "connected" else { fail(result, "recording_failed", "通话接通后才能录音"); return }
       audio.startRecording { response in DispatchQueue.main.async {
@@ -590,6 +592,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
     guard current?.uuid == action.callUUID else { action.fail(); return }
     current?.muted = action.isMuted; audio.setMuted(action.isMuted); emitCall(); action.fulfill()
+  }
+  func provider(_ provider: CXProvider, perform action: CXPlayDTMFCallAction) {
+    guard let call = current, call.uuid == action.callUUID, call.state == "connected",
+          !action.digits.isEmpty, action.digits.allSatisfy({ "0123456789*#ABCD".contains($0) }) else { action.fail(); return }
+    for digit in action.digits { command("call_dtmf", extra: ["digit": String(digit)]) }
+    action.fulfill()
   }
   func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
     action.fail()

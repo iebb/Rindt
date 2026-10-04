@@ -58,148 +58,213 @@ class _CallPageState extends State<CallPage> {
               child: Column(
                 children: [
                   Expanded(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.only(top: 24, bottom: 16),
-                      child: Column(
-                        children: [
-                          _CallCard(
+                    child: _showKeypad && !voice.incomingCall
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 20, bottom: 8),
                             child: Column(
                               children: [
-                                widget.callerAvatar,
-                                const SizedBox(height: 24),
                                 Text(
                                   voice.callNumber,
-                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 30,
+                                    fontSize: 26,
                                     fontWeight: FontWeight.w600,
-                                    letterSpacing: -0.6,
-                                    height: 1.25,
                                   ),
                                 ),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: 8),
                                 if (voice.connectedCall)
                                   _CallDuration(voice: voice)
                                 else
-                                  Text(
-                                    _status(l10n),
-                                    style: const TextStyle(
-                                      fontSize: 17,
-                                      color: CupertinoColors.secondaryLabel,
+                                  Text(_status(l10n)),
+                                const SizedBox(height: 12),
+                                Expanded(child: widget.keypad),
+                              ],
+                            ),
+                          )
+                        : SingleChildScrollView(
+                            padding: const EdgeInsets.only(top: 24, bottom: 16),
+                            child: Column(
+                              children: [
+                                _CallCard(
+                                  child: Column(
+                                    children: [
+                                      widget.callerAvatar,
+                                      const SizedBox(height: 24),
+                                      Text(
+                                        voice.callNumber,
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          fontSize: 30,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: -0.6,
+                                          height: 1.25,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      if (voice.connectedCall)
+                                        _CallDuration(voice: voice)
+                                      else
+                                        Text(
+                                          _status(l10n),
+                                          style: const TextStyle(
+                                            fontSize: 17,
+                                            color:
+                                                CupertinoColors.secondaryLabel,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (!voice.incomingCall) ...[
+                                  const SizedBox(height: 20),
+                                  _CallCard(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Text(
+                                          l10n.audioOutput,
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            color:
+                                                CupertinoColors.secondaryLabel,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        CupertinoSlidingSegmentedControl<bool>(
+                                          groupValue: voice.speaker,
+                                          onValueChanged: (value) {
+                                            if (value != null &&
+                                                value != voice.speaker) {
+                                              voice.setSpeaker(value);
+                                            }
+                                          },
+                                          children: {
+                                            false: _AudioRouteLabel(
+                                              icon: CupertinoIcons.phone,
+                                              label: l10n.earpiece,
+                                            ),
+                                            true: _AudioRouteLabel(
+                                              icon: CupertinoIcons.speaker_3,
+                                              label: l10n.speaker,
+                                            ),
+                                          },
+                                        ),
+                                        const SizedBox(height: 24),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: _CallTool(
+                                                icon: voice.muted
+                                                    ? CupertinoIcons
+                                                          .mic_slash_fill
+                                                    : CupertinoIcons.mic,
+                                                label: l10n.mute,
+                                                selected: voice.muted,
+                                                onPressed: voice.connectedCall
+                                                    ? () => voice.setMuted(
+                                                        !voice.muted,
+                                                      )
+                                                    : null,
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: _CallTool(
+                                                icon: CupertinoIcons
+                                                    .square_grid_3x2,
+                                                label: l10n.keypad,
+                                                selected: false,
+                                                onPressed: voice.connectedCall
+                                                    ? () => setState(
+                                                        () =>
+                                                            _showKeypad = true,
+                                                      )
+                                                    : null,
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: _CallTool(
+                                                icon: voice.recording
+                                                    ? CupertinoIcons.stop_circle
+                                                    : CupertinoIcons
+                                                          .recordingtape,
+                                                label: voice.recording
+                                                    ? l10n.recording
+                                                    : l10n.record,
+                                                selected: voice.recording,
+                                                onPressed: voice.connectedCall
+                                                    ? () => voice.recording
+                                                          ? voice
+                                                                .stopRecording()
+                                                          : voice
+                                                                .startRecording()
+                                                    : null,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
                                     ),
                                   ),
+                                ],
+                                if (voice.lastError != null) ...[
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    voice.lastError!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      color: CupertinoColors.destructiveRed,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
-                          if (!voice.incomingCall) ...[
-                            const SizedBox(height: 20),
-                            _CallCard(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Text(
-                                    l10n.audioOutput,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      color: CupertinoColors.secondaryLabel,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  CupertinoSlidingSegmentedControl<bool>(
-                                    groupValue: voice.speaker,
-                                    onValueChanged: (value) {
-                                      if (value != null && value != voice.speaker) {
-                                        voice.setSpeaker(value);
-                                      }
-                                    },
-                                    children: {
-                                      false: _AudioRouteLabel(
-                                        icon: CupertinoIcons.phone,
-                                        label: l10n.earpiece,
-                                      ),
-                                      true: _AudioRouteLabel(
-                                        icon: CupertinoIcons.speaker_3,
-                                        label: l10n.speaker,
-                                      ),
-                                    },
-                                  ),
-                                  const SizedBox(height: 24),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: _CallTool(
-                                          icon: voice.muted
-                                              ? CupertinoIcons.mic_slash_fill
-                                              : CupertinoIcons.mic,
-                                          label: l10n.mute,
-                                          selected: voice.muted,
-                                          onPressed: voice.connectedCall
-                                              ? () => voice.setMuted(!voice.muted)
-                                              : null,
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: _CallTool(
-                                          icon: CupertinoIcons.square_grid_3x2,
-                                          label: l10n.keypad,
-                                          selected: _showKeypad,
-                                          onPressed: voice.connectedCall
-                                              ? () => setState(() => _showKeypad = !_showKeypad)
-                                              : null,
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: _CallTool(
-                                          icon: voice.recording
-                                              ? CupertinoIcons.stop_circle
-                                              : CupertinoIcons.recordingtape,
-                                          label: voice.recording ? l10n.recording : l10n.record,
-                                          selected: voice.recording,
-                                          onPressed: voice.connectedCall
-                                              ? () => voice.recording
-                                                  ? voice.stopRecording()
-                                                  : voice.startRecording()
-                                              : null,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  if (_showKeypad) ...[
-                                    const SizedBox(height: 24),
-                                    widget.keypad,
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ],
-                          if (voice.lastError != null) ...[
-                            const SizedBox(height: 16),
-                            Text(
-                              voice.lastError!,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                color: CupertinoColors.destructiveRed,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.only(top: 16, bottom: 24),
+                    padding: EdgeInsets.only(
+                      top: _showKeypad ? 8 : 16,
+                      bottom: _showKeypad ? 16 : 24,
+                    ),
                     child: Row(
                       mainAxisAlignment: voice.incomingCall
                           ? MainAxisAlignment.spaceEvenly
                           : MainAxisAlignment.center,
                       children: [
+                        if (_showKeypad && !voice.incomingCall)
+                          Expanded(
+                            child: CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: () =>
+                                  setState(() => _showKeypad = false),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    CupertinoIcons.chevron_left,
+                                    size: 26,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    l10n.backToCall,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         _CallAction(
                           icon: CupertinoIcons.phone_down_fill,
-                          label: voice.incomingCall ? l10n.declineCall : l10n.hangUp,
+                          label: voice.incomingCall
+                              ? l10n.declineCall
+                              : l10n.hangUp,
                           color: CupertinoColors.destructiveRed,
                           onPressed: voice.hangup,
                         ),
+                        if (_showKeypad && !voice.incomingCall) const Spacer(),
                         if (voice.incomingCall)
                           _CallAction(
                             icon: CupertinoIcons.phone_fill,
@@ -286,7 +351,9 @@ class _CallAction extends StatelessWidget {
               height: 76,
               decoration: BoxDecoration(shape: BoxShape.circle, color: color),
               child: busy
-                  ? const CupertinoActivityIndicator(color: CupertinoColors.white)
+                  ? const CupertinoActivityIndicator(
+                      color: CupertinoColors.white,
+                    )
                   : Icon(icon, size: 32, color: CupertinoColors.white),
             ),
             const SizedBox(height: 12),
@@ -333,14 +400,18 @@ class _CallTool extends StatelessWidget {
               height: 54,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: selected ? CupertinoColors.activeBlue : CupertinoColors.systemGrey6,
+                color: selected
+                    ? CupertinoColors.activeBlue
+                    : CupertinoColors.systemGrey6,
               ),
               child: Icon(
                 icon,
                 size: 24,
                 color: onPressed == null
                     ? CupertinoColors.tertiaryLabel
-                    : selected ? CupertinoColors.white : CupertinoColors.label,
+                    : selected
+                    ? CupertinoColors.white
+                    : CupertinoColors.label,
               ),
             ),
             const SizedBox(height: 8),
@@ -348,7 +419,9 @@ class _CallTool extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 13,
-                color: onPressed == null ? CupertinoColors.tertiaryLabel : CupertinoColors.label,
+                color: onPressed == null
+                    ? CupertinoColors.tertiaryLabel
+                    : CupertinoColors.label,
               ),
             ),
           ],
@@ -372,7 +445,10 @@ class _CallDurationState extends State<_CallDuration> {
   @override
   void initState() {
     super.initState();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _ticker = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => setState(() {}),
+    );
   }
 
   @override

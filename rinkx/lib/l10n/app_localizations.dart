@@ -535,6 +535,12 @@ abstract class L10n {
   /// **'Keypad'**
   String get keypad;
 
+  /// No description provided for @backToCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to call'**
+  String get backToCall;
+
   /// No description provided for @hangUp.
   ///
   /// In en, this message translates to:

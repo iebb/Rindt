@@ -80,6 +80,7 @@
   "earpiece": "听筒",
   "audioOutput": "通话音频",
   "keypad": "拨号键盘",
+  "backToCall": "返回通话",
   "hangUp": "挂断",
   "callHistory": "通话记录",
   "incomingCallType": "拨入",

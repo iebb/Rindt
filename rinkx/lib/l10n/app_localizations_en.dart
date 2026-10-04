@@ -238,6 +238,9 @@ class L10nEn extends L10n {
   String get keypad => 'Keypad';
 
   @override
+  String get backToCall => 'Back to call';
+
+  @override
   String get hangUp => 'End call';
 
   @override

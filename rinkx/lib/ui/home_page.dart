@@ -141,19 +141,29 @@ class ActiveCallOverlay extends StatelessWidget {
                   ],
                 ),
                 callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
-                keypad: Column(
-                  children: [
-                    for (final row in const [
-                      [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
-                      [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
-                      [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
-                      [('*', ''), ('0', '+'), ('#', '')],
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _DialRow(keys: row, onPressed: s.voice.sendDtmf),
-                      ),
-                  ],
+                keypad: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final keySize = (constraints.maxHeight / 4 - 8).clamp(
+                      48.0,
+                      72.0,
+                    );
+                    return Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        for (final row in const [
+                          [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
+                          [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
+                          [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
+                          [('*', ''), ('0', '+'), ('#', '')],
+                        ])
+                          _DialRow(
+                            keys: row,
+                            onPressed: s.voice.sendDtmf,
+                            keySize: keySize,
+                          ),
+                      ],
+                    );
+                  },
                 ),
               ),
             )
@@ -583,6 +593,7 @@ class _VoiceTabState extends State<_VoiceTab> {
       voice.sendDtmf(digit);
       return;
     }
+    unawaited(voice.playDialTone(digit));
     final selection = number.selection;
     final start = selection.isValid ? selection.start : number.text.length;
     final end = selection.isValid ? selection.end : number.text.length;
@@ -1007,11 +1018,13 @@ class _DialRow extends StatelessWidget {
     required this.keys,
     required this.onPressed,
     this.onLongPressZero,
+    this.keySize = 72,
   });
 
   final List<(String, String)> keys;
   final ValueChanged<String> onPressed;
   final VoidCallback? onLongPressZero;
+  final double keySize;
 
   @override
   Widget build(BuildContext context) => Row(
@@ -1024,8 +1037,8 @@ class _DialRow extends StatelessWidget {
             padding: EdgeInsets.zero,
             onPressed: () => onPressed(key.$1),
             child: Container(
-              width: 72,
-              height: 72,
+              width: keySize,
+              height: keySize,
               decoration: const BoxDecoration(
                 color: CupertinoColors.systemGrey5,
                 shape: BoxShape.circle,

@@ -171,6 +171,42 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(audio.preparations, 0)
   }
 
+  func testKeypadFeedbackDoesNotConfigureOrActivateCallAudio() {
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(audio: audio)
+    bridge.handle(FlutterMethodCall(methodName: "playDialTone", arguments: ["digit": "1"])) { _ in }
+    bridge.current = VoiceCall(account: "test", number: "+85212345678", incoming: false)
+    bridge.handle(FlutterMethodCall(methodName: "playDialTone", arguments: ["digit": "#"])) { _ in }
+    XCTAssertEqual(audio.tones.map { $0.0 }, ["1", "#"])
+    XCTAssertEqual(audio.tones.map { $0.1 }, [false, true])
+    XCTAssertEqual(audio.preparations, 0)
+    XCTAssertTrue(audio.starts.isEmpty)
+    XCTAssertTrue(audio.speakerRequests.isEmpty)
+  }
+
+  func testKeypadWAVsAreShortPlayableTones() throws {
+    for digit in "0123456789*#ABCD" {
+      let samples = try XCTUnwrap(KeypadSounds.samples(String(digit)))
+      XCTAssertTrue(samples.contains { $0 != 0 })
+      let player = try AVAudioPlayer(data: KeypadSounds.wav(samples))
+      XCTAssertEqual(player.duration, 0.12, accuracy: 0.001)
+      XCTAssertEqual(player.numberOfChannels, 1)
+    }
+    XCTAssertNil(KeypadSounds.samples("invalid"))
+  }
+
+  func testSystemKeypadActionCompletesWithoutWaitingForTimeout() {
+    let bridge = VoiceBridge(audio: AudioSpy())
+    let call = VoiceCall(account: "test", number: "+85212345678", incoming: false)
+    call.state = "connected"; bridge.current = call
+    let provider = CXProvider(configuration: CXProviderConfiguration(localizedName: "Test"))
+    defer { provider.invalidate() }
+    let action = DTMFActionSpy(call: call.uuid, digits: "12#", type: .singleTone)
+    bridge.provider(provider, perform: action)
+    XCTAssertTrue(action.fulfilled)
+    XCTAssertEqual(bridge.current?.state, "connected")
+  }
+
   func testBackendAccountSelectionWithoutReadyReturnsImmediatelyOnlyOnce() {
     let stub = stubSession(statuses: [401])
     let session = stub.session
@@ -506,16 +542,23 @@ private final class BackendHTTPFixture {
   }
 }
 
+private final class DTMFActionSpy: CXPlayDTMFCallAction {
+  var fulfilled = false
+  override func fulfill() { fulfilled = true }
+}
+
 private final class AudioSpy: VoiceAudio {
   var speakerOutput = false
   var speakerRequests: [Bool] = []
   var starts: [Bool] = []
   var preparations = 0
+  var tones: [(String, Bool)] = []
   override var isSpeaker: Bool { speakerOutput }
   override func prepareSession() throws { preparations += 1 }
   override func start(activate: Bool) { starts.append(activate) }
   override func stop(deactivate: Bool) {}
   override func setSpeaker(_ value: Bool) throws { speakerRequests.append(value) }
+  override func playDialTone(_ digit: String, inCall: Bool) { tones.append((digit, inCall)) }
 }
 
 private final class BackendURLProtocol: URLProtocol {

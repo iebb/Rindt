@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 
 /// Hardware audio is confined to one queue. The wire format matches Jochen:
 /// signed 16-bit little-endian, mono, 8 kHz. No audio runs while merely logged in.
@@ -6,6 +7,8 @@ class VoiceAudio {
   private let queue = DispatchQueue(label: "rinkx.audio")
   private var engine: AVAudioEngine?
   private var player: AVAudioPlayerNode?
+  private var tonePlayer: AVAudioPlayerNode?
+  private let keypadSounds = KeypadSounds()
   private var queuedBuffers = 0
   private var muted = false
   private var recording: PCMRecording?
@@ -50,6 +53,9 @@ class VoiceAudio {
         let output = AVAudioPlayerNode()
         audio.attach(output)
         audio.connect(output, to: audio.mainMixerNode, format: playback)
+        let tone = AVAudioPlayerNode()
+        audio.attach(tone)
+        audio.connect(tone, to: audio.mainMixerNode, format: playback)
         input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { [weak self] buffer, _ in
           let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 8000 / hardware.sampleRate)) + 16
           guard let converted = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
@@ -72,8 +78,24 @@ class VoiceAudio {
         audio.prepare()
         do { try audio.start() } catch { input.removeTap(onBus: 0); throw error }
         output.play()
-        engine = audio; player = output
+        engine = audio; player = output; tonePlayer = tone
       } catch { onError?(error) }
+    }
+  }
+
+  func playDialTone(_ digit: String, inCall: Bool) {
+    queue.async { [self] in
+      guard let samples = KeypadSounds.samples(digit) else { return }
+      if let engine, engine.isRunning, let tonePlayer,
+         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false),
+         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+         let output = buffer.floatChannelData?[0] {
+        buffer.frameLength = buffer.frameCapacity
+        for (index, sample) in samples.enumerated() { output[index] = Float(sample) / 32768 }
+        tonePlayer.stop(); tonePlayer.scheduleBuffer(buffer); tonePlayer.play()
+      } else if !inCall {
+        keypadSounds.play(digit, samples: samples)
+      }
     }
   }
 
@@ -122,9 +144,58 @@ class VoiceAudio {
     queue.async { [self] in
       recording?.close(); recording = nil
       engine?.inputNode.removeTap(onBus: 0)
-      player?.stop(); engine?.stop(); engine = nil; player = nil; queuedBuffers = 0
+      player?.stop(); tonePlayer?.stop(); engine?.stop(); engine = nil; player = nil; tonePlayer = nil; queuedBuffers = 0
       if deactivate { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
+  }
+}
+
+/// Local keypad feedback never changes the call's audio session or sends PCM
+/// to the peer. During a call VoiceAudio mixes it into the existing output.
+final class KeypadSounds {
+  private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rindt-keypad-\(UUID().uuidString)", isDirectory: true)
+  private var sounds: [String: SystemSoundID] = [:]
+
+  static func samples(_ digit: String) -> [Int16]? {
+    let keys = Array("123A456B789C*0#D").map(String.init)
+    guard let index = keys.firstIndex(of: digit) else { return nil }
+    let low = [697.0, 770.0, 852.0, 941.0][index / 4]
+    let high = [1209.0, 1336.0, 1477.0, 1633.0][index % 4]
+    let count = 960 // 120 ms at 8 kHz, with a 5 ms fade to avoid clicks.
+    return (0..<count).map { frame in
+      let time = Double(frame) / 8000
+      let fade = min(1.0, Double(min(frame, count - 1 - frame)) / 40)
+      return Int16((sin(2 * .pi * low * time) + sin(2 * .pi * high * time)) * 5000 * fade)
+    }
+  }
+
+  static func wav(_ samples: [Int16]) -> Data {
+    var data = Data()
+    func text(_ value: String) { data.append(contentsOf: value.utf8) }
+    func u16(_ value: UInt16) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }
+    func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }
+    let size = UInt32(samples.count * 2)
+    text("RIFF"); u32(size + 36); text("WAVEfmt "); u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16); text("data"); u32(size)
+    for sample in samples { u16(UInt16(bitPattern: sample)) }
+    return data
+  }
+
+  func play(_ digit: String, samples: [Int16]) {
+    if let sound = sounds[digit] { AudioServicesPlaySystemSound(sound); return }
+    do {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let file = directory.appendingPathComponent("\(digit.utf8.first!).wav")
+      try Self.wav(samples).write(to: file)
+      var sound: SystemSoundID = 0
+      guard AudioServicesCreateSystemSoundID(file as CFURL, &sound) == kAudioServicesNoError else { return }
+      sounds[digit] = sound
+      AudioServicesPlaySystemSound(sound)
+    } catch { /* Key feedback must not prevent dialing. */ }
+  }
+
+  deinit {
+    for sound in sounds.values { AudioServicesDisposeSystemSoundID(sound) }
+    try? FileManager.default.removeItem(at: directory)
   }
 }
 

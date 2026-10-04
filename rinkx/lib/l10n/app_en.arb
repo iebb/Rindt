@@ -80,6 +80,7 @@
   "earpiece": "Earpiece",
   "audioOutput": "Audio output",
   "keypad": "Keypad",
+  "backToCall": "Back to call",
   "hangUp": "End call",
   "callHistory": "Call history",
   "incomingCallType": "Incoming",

@@ -101,6 +101,27 @@ void main() {
     await voice.dispose();
   });
 
+  test('keypad feedback stays local and does not block remote DTMF', () async {
+    final voice = RouterSession();
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'playDialTone') {
+        throw PlatformException(code: 'sound_unavailable');
+      }
+      return null;
+    });
+    await voice.playDialTone('1');
+    expect(calls.map((c) => c.method), ['playDialTone']);
+    expect(voice.lastError, isNull);
+    calls.clear();
+    await voice.sendDtmf('#');
+    expect(calls.map((c) => c.method), ['playDialTone', 'sendDtmf']);
+    expect(calls.every((c) => c.arguments['digit'] == '#'), true);
+    expect(voice.lastError, isNull);
+    await voice.dispose();
+  });
+
   test(
     'late speaker reply does not overwrite the system audio route',
     () async {

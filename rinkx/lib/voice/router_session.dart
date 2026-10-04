@@ -385,11 +385,25 @@ class RouterSession {
   }
 
   Future<void> sendDtmf(String digit) async {
+    unawaited(playDialTone(digit));
     try {
       await _native.invokeMethod<void>('sendDtmf', {'digit': digit});
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;
       _changes.add(null);
+    }
+  }
+
+  Future<void> playDialTone(String digit) async {
+    if (digit.length != 1 || !'0123456789*#ABCD+'.contains(digit)) return;
+    try {
+      await _native.invokeMethod<void>('playDialTone', {
+        'digit': digit == '+' ? '0' : digit,
+      });
+    } on PlatformException {
+      // Local feedback must not prevent entering a number or sending DTMF.
+    } on MissingPluginException {
+      // Older native builds may not yet provide keypad feedback.
     }
   }
 

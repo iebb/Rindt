@@ -232,6 +232,9 @@ class L10nZh extends L10n {
   String get keypad => '拨号键盘';
 
   @override
+  String get backToCall => '返回通话';
+
+  @override
   String get hangUp => '挂断';
 
   @override
