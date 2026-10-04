@@ -93,6 +93,12 @@ class L10nEn extends L10n {
   String get accounts => 'Accounts';
 
   @override
+  String get searchMessages => 'Search messages';
+
+  @override
+  String get noSearchResults => 'No results';
+
+  @override
   String get noMessages => 'No messages yet';
 
   @override

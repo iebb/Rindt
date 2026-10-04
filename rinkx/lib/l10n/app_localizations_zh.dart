@@ -92,6 +92,12 @@ class L10nZh extends L10n {
   String get accounts => '账号';
 
   @override
+  String get searchMessages => '搜索短信';
+
+  @override
+  String get noSearchResults => '无搜索结果';
+
+  @override
   String get noMessages => '暂无短信';
 
   @override

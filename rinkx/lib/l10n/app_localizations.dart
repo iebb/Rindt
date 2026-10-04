@@ -259,6 +259,18 @@ abstract class L10n {
   /// **'Accounts'**
   String get accounts;
 
+  /// No description provided for @searchMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'Search messages'**
+  String get searchMessages;
+
+  /// No description provided for @noSearchResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No results'**
+  String get noSearchResults;
+
   /// No description provided for @noMessages.
   ///
   /// In en, this message translates to:

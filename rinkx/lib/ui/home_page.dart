@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
@@ -307,17 +308,82 @@ class _AccountSwitcher extends StatelessWidget {
   }
 }
 
-class _InboxTab extends StatelessWidget {
+class _InboxTab extends StatefulWidget {
   const _InboxTab({required this.state});
   final AppState state;
 
   @override
+  State<_InboxTab> createState() => _InboxTabState();
+}
+
+class _InboxTabState extends State<_InboxTab> {
+  final _search = TextEditingController();
+  String? _accountKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _accountKey = _currentAccountKey();
+    _search.addListener(_searchChanged);
+    widget.state.addListener(_accountChanged);
+  }
+
+  String? _currentAccountKey() {
+    final account = widget.state.current;
+    return account == null ? null : widget.state.accountKey(account);
+  }
+
+  void _accountChanged() {
+    final accountKey = _currentAccountKey();
+    if (_accountKey == accountKey) return;
+    _accountKey = accountKey;
+    _search.clear();
+  }
+
+  void _searchChanged() => setState(() {});
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_accountChanged);
+    _search.removeListener(_searchChanged);
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _openThread(_Thread thread, {String? messageId}) {
+    final state = widget.state;
+    final account = state.current;
+    if (account == null) return;
+    FocusScope.of(context).unfocus();
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => _ThreadPage(
+          state: state,
+          thread: thread,
+          accountKey: state.accountKey(account),
+          initialMessageId: messageId,
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final state = widget.state;
     final l10n = L10n.of(context);
     return ListenableBuilder(
       listenable: state,
       builder: (context, _) {
         final threads = _threads(state.records);
+        final query = _search.text.trim();
+        final matches =
+            query.isEmpty
+                  ? <Map<String, dynamic>>[]
+                  : state.records
+                        .where((row) => _matchesMessage(row, query))
+                        .toList()
+              ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
+        final itemCount = query.isEmpty ? threads.length : matches.length;
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
             backgroundColor: const Color(0xFFFFFFFF),
@@ -327,105 +393,147 @@ class _InboxTab extends StatelessWidget {
             middle: Text(l10n.messages),
             trailing: _SyncBadge(state: state),
           ),
-          child: threads.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          CupertinoIcons.chat_bubble_2,
-                          size: 36,
-                          color: CupertinoColors.systemGrey,
-                        ),
-                        const SizedBox(height: 12),
-                        Text(l10n.noMessages),
-                        const SizedBox(height: 6),
-                        Text(
-                          l10n.noMessagesHint,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: CupertinoColors.secondaryLabel,
-                          ),
-                        ),
-                      ],
-                    ),
+          child: SafeArea(
+            top: false,
+            bottom: false,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: CupertinoSearchTextField(
+                    controller: _search,
+                    placeholder: l10n.searchMessages,
+                    onSubmitted: (_) => FocusScope.of(context).unfocus(),
                   ),
-                )
-              : ListView.separated(
-                  itemCount: threads.length,
-                  separatorBuilder: (_, _) => Container(
-                    height: 0.5,
-                    color: CupertinoColors.separator,
-                    margin: const EdgeInsets.only(left: 76),
-                  ),
-                  itemBuilder: (context, i) {
-                    final thread = threads[i];
-                    return CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      onPressed: () {
-                        final account = state.current;
-                        if (account == null) return;
-                        final owner = state.accountKey(account);
-                        Navigator.of(context).push(
-                          CupertinoPageRoute(
-                            builder: (_) => _ThreadPage(
-                              state: state,
-                              thread: thread,
-                              accountKey: owner,
-                            ),
-                          ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                        child: Row(
-                          children: [
-                            _PhoneAvatar(label: thread.title),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          thread.title,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w600,
-                                            color: CupertinoColors.label,
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        _shortTime(context, thread.time),
-                                        style: const TextStyle(
-                                          fontSize: 13,
-                                          color: CupertinoColors.secondaryLabel,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
+                ),
+                Expanded(
+                  child: itemCount == 0
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(32),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  query.isEmpty
+                                      ? CupertinoIcons.chat_bubble_2
+                                      : CupertinoIcons.search,
+                                  size: 36,
+                                  color: CupertinoColors.systemGrey,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  query.isEmpty
+                                      ? l10n.noMessages
+                                      : l10n.noSearchResults,
+                                ),
+                                if (query.isEmpty) ...[
+                                  const SizedBox(height: 6),
                                   Text(
-                                    thread.preview,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    l10n.noMessagesHint,
+                                    textAlign: TextAlign.center,
                                     style: const TextStyle(
                                       color: CupertinoColors.secondaryLabel,
                                     ),
                                   ),
                                 ],
-                              ),
+                              ],
                             ),
-                          ],
+                          ),
+                        )
+                      : ListView.separated(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          itemCount: itemCount,
+                          separatorBuilder: (_, _) => Container(
+                            height: 0.5,
+                            color: CupertinoColors.separator,
+                            margin: const EdgeInsets.only(left: 76),
+                          ),
+                          itemBuilder: (context, i) {
+                            final message = query.isEmpty ? null : matches[i];
+                            final thread = message == null
+                                ? threads[i]
+                                : _threadForMessage(message);
+                            return CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: () => _openThread(
+                                thread,
+                                messageId: message == null
+                                    ? null
+                                    : '${message['messageId'] ?? ''}',
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  12,
+                                  16,
+                                  12,
+                                ),
+                                child: Row(
+                                  children: [
+                                    _PhoneAvatar(label: thread.title),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  thread.title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.w600,
+                                                    color:
+                                                        CupertinoColors.label,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                _shortTime(
+                                                  context,
+                                                  thread.time,
+                                                ),
+                                                style: const TextStyle(
+                                                  fontSize: 13,
+                                                  color: CupertinoColors
+                                                      .secondaryLabel,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _messagePreview(
+                                              thread.preview,
+                                              query,
+                                            ),
+                                            maxLines: query.isEmpty ? 1 : 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: CupertinoColors
+                                                  .secondaryLabel,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
                         ),
-                      ),
-                    );
-                  },
                 ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -464,10 +572,12 @@ class _ThreadPage extends StatefulWidget {
     required this.state,
     required this.thread,
     required this.accountKey,
+    this.initialMessageId,
   });
   final AppState state;
   final _Thread thread;
   final String accountKey;
+  final String? initialMessageId;
 
   @override
   State<_ThreadPage> createState() => _ThreadPageState();
@@ -475,6 +585,7 @@ class _ThreadPage extends StatefulWidget {
 
 class _ThreadPageState extends State<_ThreadPage> {
   bool _closing = false;
+  final _messageAnchor = GlobalKey();
 
   @override
   void initState() {
@@ -502,6 +613,37 @@ class _ThreadPageState extends State<_ThreadPage> {
     super.dispose();
   }
 
+  Widget _messageBubble(BuildContext context, Map<String, dynamic> row) =>
+      Align(
+        key: ValueKey(row['messageId']),
+        alignment: Alignment.centerLeft,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.78,
+          ),
+          decoration: BoxDecoration(
+            color: CupertinoColors.systemGrey5,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText('${row['text'] ?? ''}'),
+              const SizedBox(height: 4),
+              Text(
+                _shortTime(context, _messageTime(row)),
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: CupertinoColors.secondaryLabel,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
@@ -516,6 +658,12 @@ class _ThreadPageState extends State<_ThreadPage> {
         .toList()
         .reversed
         .toList();
+    final targetIndex = widget.initialMessageId == null
+        ? -1
+        : rows.indexWhere(
+            (row) => '${row['messageId']}' == widget.initialMessageId,
+          );
+    final anchorIndex = targetIndex < 0 ? 0 : targetIndex;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         backgroundColor: const Color(0xFFFFFFFF),
@@ -523,40 +671,28 @@ class _ThreadPageState extends State<_ThreadPage> {
         transitionBetweenRoutes: false,
         middle: Text(thread.title),
       ),
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-        itemCount: rows.length,
-        itemBuilder: (context, i) {
-          final row = rows[i];
-          return Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.78,
-              ),
-              decoration: BoxDecoration(
-                color: CupertinoColors.systemGrey5,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('${row['text'] ?? ''}'),
-                  const SizedBox(height: 4),
-                  Text(
-                    _shortTime(context, _messageTime(row)),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: CupertinoColors.secondaryLabel,
-                    ),
-                  ),
-                ],
+      child: CustomScrollView(
+        center: _messageAnchor,
+        slivers: [
+          if (anchorIndex > 0)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.builder(
+                itemCount: anchorIndex,
+                itemBuilder: (context, i) =>
+                    _messageBubble(context, rows[anchorIndex - i - 1]),
               ),
             ),
-          );
-        },
+          SliverPadding(
+            key: _messageAnchor,
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+            sliver: SliverList.builder(
+              itemCount: rows.length - anchorIndex,
+              itemBuilder: (context, i) =>
+                  _messageBubble(context, rows[anchorIndex + i]),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1524,26 +1660,50 @@ class _Thread {
   final int time;
 }
 
+_Thread _threadForMessage(Map<String, dynamic> row) {
+  final userId = '${row['userId'] ?? ''}';
+  final displayName = '${row['displayName'] ?? ''}'.trim();
+  return _Thread(
+    userId: userId,
+    title: displayName.isEmpty ? userId : displayName,
+    preview: '${row['text'] ?? ''}',
+    time: _messageTime(row),
+  );
+}
+
+bool _matchesMessage(Map<String, dynamic> row, String query) {
+  final userId = '${row['userId'] ?? ''}';
+  if (userId.isEmpty) return false;
+  final needle = query.toLowerCase();
+  if ([
+    userId,
+    '${row['displayName'] ?? ''}',
+    '${row['text'] ?? ''}',
+  ].any((value) => value.toLowerCase().contains(needle))) {
+    return true;
+  }
+  // Phone numbers may have been formatted with spaces, parentheses or dashes.
+  if (!RegExp(r'^\+?[0-9\s()-]+$').hasMatch(query)) return false;
+  final digits = query.replaceAll(RegExp(r'[^0-9]'), '');
+  return digits.isNotEmpty &&
+      userId.replaceAll(RegExp(r'[^0-9]'), '').contains(digits);
+}
+
+String _messagePreview(String text, String query) {
+  if (query.isEmpty) return text;
+  final match = text.toLowerCase().indexOf(query.toLowerCase());
+  if (match <= 24) return text;
+  return '…${text.substring(match - 16)}';
+}
+
 List<_Thread> _threads(List<Map<String, dynamic>> rows) {
   final map = <String, _Thread>{};
   for (final row in rows) {
-    final userId = '${row['userId'] ?? ''}';
-    if (userId.isEmpty) continue;
-    final title = '${row['displayName'] ?? userId}'.trim().isEmpty
-        ? userId
-        : '${row['displayName'] ?? userId}'.trim();
-    map.putIfAbsent(
-      userId,
-      () => _Thread(
-        userId: userId,
-        title: title,
-        preview: '${row['text'] ?? ''}',
-        time: _messageTime(row),
-      ),
-    );
+    final thread = _threadForMessage(row);
+    if (thread.userId.isEmpty) continue;
+    map.putIfAbsent(thread.userId, () => thread);
   }
-  final list = map.values.toList()..sort((a, b) => b.time.compareTo(a.time));
-  return list;
+  return map.values.toList()..sort((a, b) => b.time.compareTo(a.time));
 }
 
 int _messageTime(Map<String, dynamic> row) {
