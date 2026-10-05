@@ -177,8 +177,22 @@ void main() {
             find.textContaining('Local reception enabled'),
             findsOneWidget,
           );
-          expect(find.text('Restore server reception'), findsOneWidget);
+          expect(find.text('Restore server reception'), findsNothing);
+          expect(find.text('Retry connection'), findsOneWidget);
           expect(find.text('Take over locally'), findsNothing);
+          state.voice.updateAccountStatus('first', 'paused', owner: 'server');
+          state.iosBackend.updateStatus({
+            'url': paired.jochenUrl,
+            'connected': true,
+            'restorableAccounts': [paired.e164],
+            'returningAccounts': [paired.e164],
+          });
+          state.flash(null);
+          await tester.pumpAndSettle();
+          expect(find.text('Restore server reception'), findsOneWidget);
+          expect(find.text('Server reception paused'), findsOneWidget);
+          expect(find.text('Retry connection'), findsNothing);
+          expect(number(), '108');
         }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());

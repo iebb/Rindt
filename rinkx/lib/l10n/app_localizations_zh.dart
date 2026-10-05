@@ -540,4 +540,25 @@ class L10nZh extends L10n {
 
   @override
   String get waitingForServerReception => '等待恢复服务器接听';
+
+  @override
+  String get serverReceptionReady => '服务器接听已就绪';
+
+  @override
+  String get restoringServerReception => '正在恢复服务器接听';
+
+  @override
+  String get serverReceptionRestoreFailed => '恢复未完成，请重试';
+
+  @override
+  String get restoreServerReceptionHint => '恢复后由 Jochen 转接来电';
+
+  @override
+  String get restoreServerReceptionWhenConnected => '连接后会自动恢复服务器接听';
+
+  @override
+  String get receptionOnOtherDevice => '其他手机正在接听';
+
+  @override
+  String get retryServerReception => '重试恢复';
 }

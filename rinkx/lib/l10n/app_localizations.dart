@@ -1152,6 +1152,48 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Waiting to restore server reception'**
   String get waitingForServerReception;
+
+  /// No description provided for @serverReceptionReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Server reception ready'**
+  String get serverReceptionReady;
+
+  /// No description provided for @restoringServerReception.
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring server reception'**
+  String get restoringServerReception;
+
+  /// No description provided for @serverReceptionRestoreFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Reception was not restored. Try again'**
+  String get serverReceptionRestoreFailed;
+
+  /// No description provided for @restoreServerReceptionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Jochen will handle incoming calls again'**
+  String get restoreServerReceptionHint;
+
+  /// No description provided for @restoreServerReceptionWhenConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Reception will be restored when Jochen reconnects'**
+  String get restoreServerReceptionWhenConnected;
+
+  /// No description provided for @receptionOnOtherDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Reception is on another phone'**
+  String get receptionOnOtherDevice;
+
+  /// No description provided for @retryServerReception.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry restoration'**
+  String get retryServerReception;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

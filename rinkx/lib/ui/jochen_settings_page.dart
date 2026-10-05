@@ -5,6 +5,7 @@ import 'package:rinkx/l10n/app_localizations.dart';
 import '../app_state.dart';
 import '../models/account.dart';
 import '../voice/ios_backend.dart';
+import 'server_reception.dart';
 
 class JochenSettingsPage extends StatefulWidget {
   const JochenSettingsPage({
@@ -162,6 +163,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
 
   Widget? _accountAction(SavedAccount account) {
     final state = widget.state;
+    if (state.accountNeedsServerRestore(account)) {
+      return ServerReceptionButton(state: state, account: account, busy: _busy);
+    }
     if (!state.accountNeedsRelogin(account)) {
       if (state.iosBackend.connected &&
           !state.accountNeedsJochenSync(account) &&
@@ -190,6 +194,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
 
   String _accountStatus(SavedAccount account) {
     final l = L10n.of(context), state = widget.state;
+    if (account.jochenUrl == state.iosBackend.url) {
+      return serverReceptionLabel(state, account, l);
+    }
     if (state.accountNeedsRelogin(account)) return l.loginExpired;
     if (state.accountNeedsJochenSync(account)) return l.jochenSyncPending;
     final status = state.routerStatusFor(account);
@@ -214,6 +221,18 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
               : CupertinoColors.secondaryLabel,
         ),
       ),
+      if (serverReceptionHint(
+        widget.state,
+        account,
+        L10n.of(context),
+      ).isNotEmpty)
+        Text(
+          serverReceptionHint(widget.state, account, L10n.of(context)),
+          style: const TextStyle(
+            fontSize: 12,
+            color: CupertinoColors.secondaryLabel,
+          ),
+        ),
     ],
   );
 

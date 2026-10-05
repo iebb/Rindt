@@ -182,5 +182,12 @@
   "serverReceptionPaused": "服务器接听已暂停",
   "retryConnection": "重试连接",
   "localDialOnDemand": "外呼将在拨号时连接",
-  "waitingForServerReception": "等待恢复服务器接听"
+  "waitingForServerReception": "等待恢复服务器接听",
+  "serverReceptionReady": "服务器接听已就绪",
+  "restoringServerReception": "正在恢复服务器接听",
+  "serverReceptionRestoreFailed": "恢复未完成，请重试",
+  "restoreServerReceptionHint": "恢复后由 Jochen 转接来电",
+  "restoreServerReceptionWhenConnected": "连接后会自动恢复服务器接听",
+  "receptionOnOtherDevice": "其他手机正在接听",
+  "retryServerReception": "重试恢复"
 }

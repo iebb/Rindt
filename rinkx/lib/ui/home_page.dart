@@ -16,6 +16,7 @@ import 'call_page.dart';
 import 'language_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
+import 'server_reception.dart';
 
 SavedAccount? _callAccount(AppState state) =>
     state.accounts
@@ -1127,7 +1128,9 @@ class _DialConnectionStatus extends StatelessWidget {
     final expired =
         state.current != null && state.accountNeedsRelogin(state.current!);
     final needsSync = state.currentNeedsJochenSync;
-    final local = state.current != null && state.accountIsLocal(state.current!);
+    final account = state.current;
+    final needsRestore =
+        account != null && state.accountNeedsServerRestore(account);
     final checkServer =
         state.usesIosBackend &&
         !state.iosBackend.connected &&
@@ -1138,11 +1141,10 @@ class _DialConnectionStatus extends StatelessWidget {
           'unsupported_server',
           'invalid_response',
         }.contains(state.iosBackend.errorCode);
-    if (state.usesIosBackend && !expired && !needsSync) {
+    if (state.usesIosBackend &&
+        account != null &&
+        (needsRestore || (!expired && !needsSync))) {
       final connected = state.iosBackend.connected;
-      final returning = state.iosBackend.returningAccounts.contains(
-        state.current?.e164,
-      );
       final serverLabel = connected
           ? l10n.jochenConnected
           : checkServer
@@ -1151,17 +1153,17 @@ class _DialConnectionStatus extends StatelessWidget {
                 state.iosBackend.connectionState == 'reconnecting'
           ? l10n.jochenConnecting
           : l10n.jochenDisconnected;
-      final message = returning
-          ? '$serverLabel  ${l10n.waitingForServerReception}'
-          : state.iosBackend.takeoverPending
-          ? l10n.callMediaConnectingLocal
-          : local
-          ? '$serverLabel  ${_routerStatusLabel(l10n, status)}'
-          : connected
-          ? '$serverLabel  ${status.failed ? l10n.connectionRetryingAutomatically : _routerStatusLabel(l10n, status)}'
-          : checkServer
-          ? serverLabel
-          : '$serverLabel  ${l10n.localDialOnDemand}';
+      final reception = serverReceptionLabel(state, account, l10n);
+      final message = !connected
+          ? '$serverLabel  ${needsRestore
+                ? reception
+                : checkServer
+                ? ''
+                : l10n.localDialOnDemand}'
+          : !needsRestore && status.failed
+          ? '$reception  ${l10n.connectionRetryingAutomatically}'
+          : reception;
+      final hint = serverReceptionHint(state, account, l10n);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1172,7 +1174,15 @@ class _DialConnectionStatus extends StatelessWidget {
               color: CupertinoColors.secondaryLabel,
             ),
           ),
-          if (local || !connected)
+          if (hint.isNotEmpty)
+            Text(
+              hint,
+              style: const TextStyle(
+                fontSize: 12,
+                color: CupertinoColors.secondaryLabel,
+              ),
+            ),
+          if (needsRestore || !connected)
             Wrap(
               spacing: 16,
               children: [
@@ -1193,16 +1203,16 @@ class _DialConnectionStatus extends StatelessWidget {
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
-                if (local || state.canTakeOverLocally)
+                if (needsRestore && connected)
+                  ServerReceptionButton(state: state, account: account)
+                else if (!needsRestore && state.canTakeOverLocally)
                   CupertinoButton(
                     padding: EdgeInsets.zero,
                     onPressed: state.accountActionsBlocked
                         ? null
-                        : local
-                        ? state.releaseLocalAccount
                         : state.takeOverLocally,
                     child: Text(
-                      local ? l10n.restoreServerReception : l10n.localTakeover,
+                      l10n.localTakeover,
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
@@ -1435,10 +1445,32 @@ class _AccountsTab extends StatelessWidget {
                                 status: s.routerStatusFor(account),
                                 expired: s.accountNeedsRelogin(account),
                                 needsSync: s.accountNeedsJochenSync(account),
+                                receptionLabel:
+                                    s.usesIosBackend &&
+                                        account.jochenUrl == s.iosBackend.url
+                                    ? serverReceptionLabel(s, account, l10n)
+                                    : null,
                               ),
+                              if (serverReceptionHint(
+                                s,
+                                account,
+                                l10n,
+                              ).isNotEmpty)
+                                Text(
+                                  serverReceptionHint(s, account, l10n),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: CupertinoColors.secondaryLabel,
+                                  ),
+                                ),
                             ],
                           ),
-                          trailing: s.accountNeedsRelogin(account)
+                          trailing: s.accountNeedsServerRestore(account)
+                              ? ServerReceptionButton(
+                                  state: s,
+                                  account: account,
+                                )
+                              : s.accountNeedsRelogin(account)
                               ? CupertinoButton(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
@@ -1623,18 +1655,22 @@ class _AccountConnectionLabel extends StatelessWidget {
     required this.status,
     required this.expired,
     required this.needsSync,
+    this.receptionLabel,
   });
 
   final RouterAccountStatus status;
   final bool expired;
   final bool needsSync;
+  final String? receptionLabel;
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final label = needsSync && !expired
-        ? l10n.jochenSyncPending
-        : _routerStatusLabel(l10n, status);
+    final label =
+        receptionLabel ??
+        (needsSync && !expired
+            ? l10n.jochenSyncPending
+            : _routerStatusLabel(l10n, status));
     final color = expired
         ? CupertinoColors.destructiveRed
         : needsSync
@@ -1655,7 +1691,9 @@ class _AccountConnectionLabel extends StatelessWidget {
         const SizedBox(width: 5),
         Flexible(
           child: Text(
-            expired ? '$label  ${l10n.loginExpired}' : label,
+            expired && label != l10n.loginExpired
+                ? '$label  ${l10n.loginExpired}'
+                : label,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 13, color: color),

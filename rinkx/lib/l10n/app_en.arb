@@ -182,5 +182,12 @@
   "serverReceptionPaused": "Server reception paused",
   "retryConnection": "Retry connection",
   "localDialOnDemand": "Outgoing calls connect when you dial",
-  "waitingForServerReception": "Waiting to restore server reception"
+  "waitingForServerReception": "Waiting to restore server reception",
+  "serverReceptionReady": "Server reception ready",
+  "restoringServerReception": "Restoring server reception",
+  "serverReceptionRestoreFailed": "Reception was not restored. Try again",
+  "restoreServerReceptionHint": "Jochen will handle incoming calls again",
+  "restoreServerReceptionWhenConnected": "Reception will be restored when Jochen reconnects",
+  "receptionOnOtherDevice": "Reception is on another phone",
+  "retryServerReception": "Retry restoration"
 }

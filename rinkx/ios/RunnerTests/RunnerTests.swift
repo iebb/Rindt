@@ -2,6 +2,7 @@ import Flutter
 import AVFoundation
 import CallKit
 import UIKit
+import UserNotifications
 import XCTest
 @testable import Runner
 
@@ -864,6 +865,120 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(backend.acquisitions.isEmpty)
   }
 
+  private func backendState(of bridge: VoiceBridge) -> [String: Any] {
+    let received = expectation(description: "Backend state refreshed")
+    var state: [String: Any] = [:]
+    bridge.handle(FlutterMethodCall(methodName: "getBackend", arguments: nil)) { state = $0 as? [String: Any] ?? [:]; received.fulfill() }
+    wait(for: [received], timeout: 2)
+    return state
+  }
+
+  func testRestoreServerOnlyLeaseAfterLocalOwnershipWasLost() throws {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime)
+    let sessionID = UUID().uuidString
+    backend.onEvent?(["type": "snapshot", "accounts": [["account": ownershipAccount, "state": "paused", "reception_owner": "this_device", "restore_session_id": sessionID]], "calls": []])
+    let before = backendState(of: bridge)
+    XCTAssertEqual(before["restorableAccounts"] as? [String], [ownershipAccount])
+    let visible = String(data: try JSONSerialization.data(withJSONObject: before), encoding: .utf8) ?? ""
+    XCTAssertFalse(visible.contains(sessionID), "Native ownership credentials must not be exposed to Flutter")
+    var response: [String: Any] = [:]
+    bridge.handle(FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(backend.releases.first?.1, sessionID)
+    XCTAssertEqual(response["state"] as? String, "server")
+    XCTAssertTrue(runtime.starts.isEmpty); XCTAssertTrue(backend.saved.isEmpty)
+  }
+
+  func testRestoreRetryShowsPendingThenInProgressAndConfirmedReturn() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    backend.onEvent?(["type": "account_control", "account": ownershipAccount, "state": "paused", "reception_owner": "this_device", "restore_session_id": UUID().uuidString])
+    backend.failRelease = true
+    var response: [String: Any] = [:]
+    let restore = FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])
+    bridge.handle(restore) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(response["state"] as? String, "pending")
+    XCTAssertEqual(response["restoreErrorCode"] as? String, "network_error")
+    XCTAssertEqual((response["receptionRestoreErrors"] as? [String: String])?[ownershipAccount], "network_error")
+    backend.failRelease = false; backend.delayRelease = true
+    bridge.handle(restore) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(response["state"] as? String, "restoring")
+    XCTAssertEqual(response["restoringAccounts"] as? [String], [ownershipAccount])
+    bridge.handle(restore) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(response["state"] as? String, "restoring"); XCTAssertEqual(backend.releases.count, 2)
+    backend.completeRelease()
+    XCTAssertTrue(backend.saved.isEmpty)
+    bridge.handle(restore) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(response["state"] as? String, "server")
+    XCTAssertEqual(response["restoringAccounts"] as? [String], [])
+    // A repeated restore tap during release must not cancel the next takeover.
+    var ready = false
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { ready = ($0 as? [String: Any])?["loggedIn"] as? Bool == true }
+    backend.completeAcquire(); bridge.poll(); XCTAssertTrue(ready)
+  }
+
+  func testRestoreRefusesAnotherDeviceAndClearsItsOldSessionHint() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime)
+    backend.onEvent?(["type": "status", "account": ownershipAccount, "state": "paused", "reception_owner": "this_device", "restore_session_id": UUID().uuidString])
+    backend.onEvent?(["type": "status", "account": ownershipAccount, "state": "paused", "reception_owner": "other_device"])
+    var response: [String: Any] = [:]
+    bridge.handle(FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(response["state"] as? String, "pending")
+    XCTAssertEqual(response["restoreErrorCode"] as? String, "session_owned")
+    XCTAssertEqual(response["otherDeviceAccounts"] as? [String], [ownershipAccount])
+    XCTAssertEqual(response["restorableAccounts"] as? [String], [])
+    XCTAssertTrue(backend.releases.isEmpty); XCTAssertTrue(runtime.starts.isEmpty); XCTAssertTrue(backend.saved.isEmpty)
+  }
+
+  func testGetBackendDoesNotWaitForNotificationSettingsService() {
+    let backend = OwnershipBackendSpy()
+    var finishPermissionQuery: ((UNAuthorizationStatus) -> Void)?
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), notificationSettings: { finishPermissionQuery = $0 })
+    var response: [String: Any]?
+    let request = FlutterMethodCall(methodName: "getBackend", arguments: nil)
+    bridge.handle(request) { response = $0 as? [String: Any] }
+    XCTAssertNotNil(response, "Account state must return before the independent OS service responds")
+    XCTAssertEqual(backend.registrationRefreshes, 1)
+    XCTAssertNotNil(finishPermissionQuery)
+    finishPermissionQuery?(.denied); drainMainQueue()
+    bridge.handle(request) { response = $0 as? [String: Any] }
+    XCTAssertEqual(response?["notificationAuthorization"] as? String, "denied", "Keep the actual known permission while its next refresh is pending")
+  }
+
+  func testGetBackendRefreshesAccountsWhenAlreadyConnected() {
+    let backend = OwnershipBackendSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy())
+    backend.refreshEvents = [["type": "status", "account": ownershipAccount, "state": "paused", "reception_owner": "unknown"]]
+    let state = backendState(of: bridge)
+    XCTAssertEqual(backend.registrationRefreshes, 1)
+    XCTAssertEqual(state["restorableAccounts"] as? [String], [ownershipAccount])
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    XCTAssertEqual(backend.registrationRefreshes, 2)
+    var response: [String: Any] = [:]
+    bridge.handle(FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])) { response = $0 as? [String: Any] ?? [:] }
+    XCTAssertEqual(response["state"] as? String, "server")
+    XCTAssertNotNil(backend.releases.first.flatMap { UUID(uuidString: $0.1) })
+    XCTAssertTrue(backend.acquisitions.isEmpty, "Recovering an unknown owner only returns the account")
+  }
+
+  func testRestoreCannotChangeAnyActiveCall() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime)
+    backend.onEvent?(["type": "status", "account": ownershipAccount, "state": "paused", "reception_owner": "unknown"])
+    let active = VoiceCall(account: "+85287650000", number: "+85287654321", incoming: true)
+    active.state = "connected"; bridge.current = active
+    var error: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])) { error = $0 as? FlutterError }
+    XCTAssertEqual(error?.code, "call_in_progress"); XCTAssertTrue(bridge.current === active)
+    XCTAssertTrue(backend.releases.isEmpty); XCTAssertTrue(runtime.stopped.isEmpty)
+  }
+
+  func testBackendStateDoesNotExposePersistedOwnershipSessionIDs() {
+    let client = JochenClient(configuration: ["accountSessions": [ownershipAccount: ["session_id": UUID().uuidString, "phase": "releasing"]]])
+    XCTAssertNil(client.state()["accountSessions"])
+  }
+
   func testFailedOutgoingSystemTransactionDoesNotDisableLaterCallKit() {
     let backend = OwnershipBackendSpy(), provider = IncomingProviderSpy(), controller = CallControllerSpy()
     backend.systemCalling = true; controller.error = NSError(domain: CXErrorDomainRequestTransaction, code: 1)
@@ -994,6 +1109,10 @@ private final class OwnershipBackendSpy: JochenClient {
   var onAcquire: (() -> Void)?
   var onRelease: (() -> Void)?
   var failRelease = false
+  var delayRelease = false
+  var releaseCompletions: [(Result<Void, Error>) -> Void] = []
+  var registrationRefreshes = 0
+  var refreshEvents: [[String: Any]] = []
   var systemCalling = false
   override var callkitEnabled: Bool { systemCalling }
   override var connected: Bool { reachable }
@@ -1001,16 +1120,23 @@ private final class OwnershipBackendSpy: JochenClient {
   override var accountSessions: [String: [String: Any]] { saved }
   init() { super.init(configuration: ["url": "https://test.invalid", "token": "fixture", "callkitEnabled": false]) }
   override func connect() {}
-  override func refreshRegistration() {}
+  override func refreshRegistration() { refreshRegistration(completion: {}) }
+  override func refreshRegistration(completion: @escaping () -> Void) {
+    registrationRefreshes += 1
+    let events = refreshEvents; refreshEvents.removeAll()
+    events.forEach { onEvent?($0) }; completion()
+  }
   override func saveAccountSessions(_ sessions: [String: [String: Any]]) throws { saved = sessions }
   override func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
     acquisitions.append((account, sessionID)); acquireCompletions.append(completion); onAcquire?()
   }
   override func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
     releases.append((account, sessionID)); onRelease?()
-    completion(failRelease ? .failure(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)) : .success(()))
+    if delayRelease { releaseCompletions.append(completion) }
+    else { completion(failRelease ? .failure(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)) : .success(())) }
   }
   override func send(_ event: [String: Any], completion: ((Error?) -> Void)? = nil) { sent.append(event); completion?(nil) }
+  func completeRelease() { releaseCompletions.removeFirst()(.success(())) }
   func completeAcquire(error: Error? = nil) {
     let callback = acquireCompletions.removeFirst()
     callback(error.map { .failure($0) } ?? .success(()))

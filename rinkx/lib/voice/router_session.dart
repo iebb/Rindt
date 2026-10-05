@@ -199,9 +199,11 @@ class RouterSession {
         .replaceAll(RegExp(r'\s'), '');
   }
 
-  Future<void> releaseLocalAccount(String account) async {
-    await _native.invokeMethod<void>('releaseLocalAccount', {'e164': account});
-  }
+  Future<Map<String, dynamic>> releaseLocalAccount(String account) async =>
+      await _native.invokeMapMethod<String, dynamic>('releaseLocalAccount', {
+        'e164': account,
+      }) ??
+      {};
 
   Map<String, String> registerMap({
     required String e164,

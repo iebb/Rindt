@@ -144,6 +144,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       (iosBackend.localAccounts.contains(account.e164) ||
           voice.accountStatuses[_messageAccountKey(account)]?.owner == 'local');
 
+  bool accountNeedsServerRestore(SavedAccount account) =>
+      usesIosBackend &&
+      account.jochenUrl == iosBackend.url &&
+      !iosBackend.otherDeviceAccounts.contains(account.e164) &&
+      (accountIsLocal(account) ||
+          iosBackend.returningAccounts.contains(account.e164) ||
+          iosBackend.restorableAccounts.contains(account.e164));
+
+  bool accountRestoringServer(SavedAccount account) =>
+      iosBackend.restoringAccounts.contains(account.e164);
+
   bool _canTakeOverAccount(SavedAccount account) =>
       usesIosBackend &&
       account.jochenUrl == iosBackend.url &&
@@ -933,7 +944,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> refreshStatus() async {
     if (accountActionsBlocked) return;
-    await _guard(_refreshStatus);
+    final target = current;
+    await _guard(() async {
+      if (usesIosBackend) await iosBackend.refresh();
+      if (current?.e164 != target?.e164 ||
+          current?.httpToken != target?.httpToken ||
+          current?.jochenUrl != target?.jochenUrl) {
+        return;
+      }
+      await _refreshStatus();
+    });
   }
 
   void _backendChanged() {
@@ -1275,13 +1295,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
-  Future<void> releaseLocalAccount() async {
-    if (current == null || accountActionsBlocked || !accountIsLocal(current!)) {
+  Future<void> releaseLocalAccount([SavedAccount? target]) async {
+    final account = target ?? current;
+    if (account == null ||
+        accountActionsBlocked ||
+        !iosBackend.connected ||
+        !accountNeedsServerRestore(account)) {
       return;
     }
     await _guard(() async {
-      await voice.releaseLocalAccount(current!.e164);
-      await iosBackend.refresh();
+      final result = await voice.releaseLocalAccount(account.e164);
+      if (result.isNotEmpty) {
+        iosBackend.updateStatus(result);
+      } else {
+        await iosBackend.refresh();
+      }
     });
   }
 

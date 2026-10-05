@@ -48,6 +48,7 @@ class JochenClient {
   }
   func state() -> [String: Any] {
     var value = configuration
+    value.removeValue(forKey: "accountSessions")
     value["configured"] = configured; value["connected"] = connected
     value["connectionState"] = connectionState; value["errorCode"] = errorCode
     value["apnsToken"] = apnsToken; value["voipToken"] = callkitEnabled ? voipToken : ""
@@ -187,11 +188,13 @@ class JochenClient {
     try? Self.saveSettings(configuration)
     refreshRegistration()
   }
-  func refreshRegistration() {
-    guard configured, pendingConfiguration == nil else { return }
+  func refreshRegistration() { refreshRegistration(completion: {}) }
+  func refreshRegistration(completion: @escaping () -> Void) {
+    guard configured, pendingConfiguration == nil else { completion(); return }
     let epoch = generation
     register(config: configuration) { [weak self] result in
-      guard let self, self.generation == epoch, self.pendingConfiguration == nil else { return }
+      guard let self, self.generation == epoch, self.pendingConfiguration == nil else { completion(); return }
+      defer { completion() }
       switch result {
       case .failure(let error): self.setState(self.connected ? "connected" : "failed", error: error)
       case .success(let response):

@@ -551,4 +551,28 @@ class L10nEn extends L10n {
 
   @override
   String get waitingForServerReception => 'Waiting to restore server reception';
+
+  @override
+  String get serverReceptionReady => 'Server reception ready';
+
+  @override
+  String get restoringServerReception => 'Restoring server reception';
+
+  @override
+  String get serverReceptionRestoreFailed =>
+      'Reception was not restored. Try again';
+
+  @override
+  String get restoreServerReceptionHint =>
+      'Jochen will handle incoming calls again';
+
+  @override
+  String get restoreServerReceptionWhenConnected =>
+      'Reception will be restored when Jochen reconnects';
+
+  @override
+  String get receptionOnOtherDevice => 'Reception is on another phone';
+
+  @override
+  String get retryServerReception => 'Retry restoration';
 }

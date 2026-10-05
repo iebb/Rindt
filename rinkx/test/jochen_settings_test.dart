@@ -68,6 +68,8 @@ void main() {
           return {'loggedIn': true, 'status': 'online'};
         case 'syncSmsAccounts':
           return {'capacity': 100};
+        case 'releaseLocalAccount':
+          return nativeState;
         default:
           return null;
       }
@@ -420,6 +422,130 @@ void main() {
       );
       expect(state.iosBackend.token, 'pairing-token');
       expect(requests, isEmpty);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'restoration after reopening targets the paused account and preserves settings drafts',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const second = SavedAccount(
+        mobile: '13800000002',
+        countryCode: '86',
+        httpToken: 'fixture',
+        accountId: 'account-two',
+        sipPasswordEnc: 'fixture',
+        jochenUrl: _url,
+      );
+      nativeState['accounts'] = [_account.e164, second.e164];
+      nativeState['restorableAccounts'] = [second.e164];
+      final state = await stateWith([_account, second]);
+      state.voice.updateAccountStatus(
+        second.accountId,
+        'paused',
+        owner: 'server',
+      );
+      await openSettings(tester, state);
+      expect(find.text('Server reception paused'), findsOneWidget);
+      expect(
+        find.text('Jochen will handle incoming calls again'),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byType(CupertinoTextFormFieldRow).at(1),
+        'unsaved-token',
+      );
+      await tapAction(tester, 'Restore server reception');
+      expect(
+        nativeCalls
+            .where((call) => call.method == 'releaseLocalAccount')
+            .single
+            .arguments['e164'],
+        second.e164,
+      );
+      expect(state.current!.e164, _account.e164);
+      expect(
+        nativeCalls.where((call) => call.method == 'configureBackend'),
+        isEmpty,
+      );
+      expect(
+        tester
+            .widget<CupertinoTextFormFieldRow>(
+              find.byType(CupertinoTextFormFieldRow).at(1),
+            )
+            .controller!
+            .text,
+        'unsaved-token',
+      );
+      expect(
+        find.text('Server reception ready'),
+        findsNothing,
+        reason: 'The request alone does not mean reception is ready',
+      );
+      state.iosBackend.updateStatus({
+        ...nativeState,
+        'takeoverPending': true,
+        'restoringAccounts': [second.e164],
+      });
+      await tester.pump();
+      expect(find.text('Restoring server reception'), findsOneWidget);
+      final button = tester.widget<CupertinoButton>(
+        find.widgetWithText(CupertinoButton, 'Restore server reception'),
+      );
+      expect(button.onPressed, isNull);
+      state.iosBackend.updateStatus({
+        ...nativeState,
+        'receptionRestoreErrors': {second.e164: 'handoff_pending'},
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Retry restoration'), findsOneWidget);
+      expect(
+        find.text('Reception was not restored. Try again'),
+        findsOneWidget,
+      );
+      state.iosBackend.updateStatus({
+        ...nativeState,
+        'restorableAccounts': [],
+        'restoringAccounts': [],
+        'receptionRestoreErrors': {},
+      });
+      state.voice.updateAccountStatus(
+        second.accountId,
+        'online',
+        owner: 'server',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Server reception ready'), findsOneWidget);
+      expect(find.text('Restore server reception'), findsNothing);
+      expect(find.text('Retry restoration'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'another phone has a clear status without an unsafe restoration button',
+    (tester) async {
+      nativeState['otherDeviceAccounts'] = [_account.e164];
+      final state = await stateWith([_account]);
+      state.voice.updateAccountStatus(
+        _account.accountId,
+        'paused',
+        owner: 'server',
+      );
+      await openSettings(tester, state);
+      expect(find.text('Reception is on another phone'), findsOneWidget);
+      expect(find.text('Restore server reception'), findsNothing);
+      expect(
+        nativeCalls.where((call) => call.method == 'releaseLocalAccount'),
+        isEmpty,
+      );
       await closeSettings(tester, state);
     },
     variant: TargetPlatformVariant({TargetPlatform.iOS}),

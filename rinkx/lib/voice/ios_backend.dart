@@ -31,6 +31,24 @@ class IosBackend extends ChangeNotifier {
           .whereType<String>()
           .toList();
   bool get takeoverPending => _value['takeoverPending'] == true;
+  List<String> get restorableAccounts =>
+      (_value['restorableAccounts'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+  List<String> get restoringAccounts =>
+      (_value['restoringAccounts'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+  List<String> get otherDeviceAccounts =>
+      (_value['otherDeviceAccounts'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+  Map<String, String> get receptionRestoreErrors => {
+    for (final entry
+        in (_value['receptionRestoreErrors'] as Map? ?? const {}).entries)
+      if (entry.key is String && entry.value is String)
+        entry.key as String: entry.value as String,
+  };
   List<String> get returningAccounts =>
       (_value['returningAccounts'] as List? ?? const [])
           .whereType<String>()

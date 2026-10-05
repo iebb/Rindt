@@ -16,9 +16,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var stoppingAccounts = Set<String>()
   private var pendingAccountStops: [String: [() -> Void]] = [:]
   private var takeoverCancelled = Set<String>()
+  private var receptionHints: [String: [String: String]] = [:]
+  private var receptionRestoreErrors: [String: String] = [:]
   private var queuedTakeovers: [String: ([String: Any], FlutterResult, UUID)] = [:]
   private var returnTasks: [String: UIBackgroundTaskIdentifier] = [:]
   private let applicationState: () -> UIApplication.State
+  private let notificationSettings: (@escaping (UNAuthorizationStatus) -> Void) -> Void
   private var channel: FlutterMethodChannel?
   private var dartReady = false
   private var pendingEvents: [(String, [String: Any])] = []
@@ -52,7 +55,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var disconnectedCall: UUID?
   private var disconnectTimeout: DispatchWorkItem?
 
-  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), accountRuntime: LocalAccountRuntime = LocalAccountRuntime(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }) {
+  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), accountRuntime: LocalAccountRuntime = LocalAccountRuntime(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }, notificationSettings: @escaping (@escaping (UNAuthorizationStatus) -> Void) -> Void = { completion in UNUserNotificationCenter.current().getNotificationSettings { completion($0.authorizationStatus) } }) {
     self.backend = backend
     self.backendDisconnectGrace = backendDisconnectGrace
     self.audio = audio
@@ -64,6 +67,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     self.provider = provider
     self.calls = calls
     self.applicationState = applicationState
+    self.notificationSettings = notificationSettings
     super.init()
     backend.onEvent = { [weak self] value in
       var event = value; event["_source"] = "server"; self?.event(event)
@@ -102,6 +106,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
       self.refreshNotificationAuthorization(); self.backend.connect(); self.backend.refreshMessages()
+      if self.backend.connected { self.backend.refreshRegistration() }
+      self.reconcileOwnership(allowDisconnectedRelease: true)
     })
   }
 
@@ -147,8 +153,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     channel.invokeMethod(method, arguments: value)
   }
   private func backendState() -> [String: Any] {
-    backend.state().merging(serviceErrors) { _, new in new }
+    let hinted = receptionHints.filter { ["this_device", "unknown"].contains($0.value["owner"] ?? "") && $0.value["state"] == "paused" }.map(\.key)
+    let otherDevices = receptionHints.filter { $0.value["owner"] == "other_device" }.map(\.key)
+    let restorable = Set(localSessions.keys).union(hinted).subtracting(otherDevices)
+    let restoring = localSessions.keys.filter { stoppingAccounts.contains($0) || (ownershipRequests.contains($0) && (localSessions[$0]?["phase"] as? String == "releasing" || takeoverCancelled.contains($0))) }
+    return backend.state().merging(serviceErrors) { _, new in new }
       .merging(["notificationAuthorization": notificationAuthorization,
+                "restorableAccounts": restorable.sorted(), "restoringAccounts": restoring.sorted(),
+                "receptionRestoreErrors": receptionRestoreErrors,
+                "otherDeviceAccounts": otherDevices.sorted(),
                 "localAccounts": localSessions.filter { $0.value["phase"] as? String == "local" }.map(\.key).sorted(),
                 "takeoverPending": !ownershipRequests.isEmpty || !stoppingAccounts.isEmpty,
                 "returningAccounts": localSessions.filter { $0.value["phase"] as? String == "releasing" }.map(\.key).sorted(),
@@ -197,10 +210,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     emit("backendStatus", backendState().merging(extra) { _, new in new })
   }
   private func refreshNotificationAuthorization(completion: (() -> Void)? = nil) {
-    UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in DispatchQueue.main.async {
+    notificationSettings { [weak self] authorization in DispatchQueue.main.async {
       guard let self else { return }
       let state: String
-      switch settings.authorizationStatus {
+      switch authorization {
       case .notDetermined: state = "notDetermined"
       case .denied: state = "denied"
       case .authorized: state = "authorized"
@@ -220,7 +233,14 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
         "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
         "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
       ])
-    case "getBackend": start(); refreshNotificationAuthorization { result(self.backendState()) }
+    case "getBackend":
+      start(); reconcileOwnership(allowDisconnectedRelease: true)
+      // Notification settings come from a separate system service. Its result
+      // updates the UI independently and must not delay account recovery.
+      refreshNotificationAuthorization()
+      let complete = { result(self.backendState()) }
+      if backend.connected { backend.refreshRegistration(completion: complete) }
+      else { complete() }
     case "initialize": dartReady = true; start(); result(backendState()); replay()
     case "configureBackend":
       guard current == nil, localSessions.isEmpty else { fail(result, "call_in_progress", "请先结束通话并恢复服务器接听"); return }
@@ -232,6 +252,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
         case .success:
           if previousURL != self.backend.configuration["url"] as? String {
             self.accountStates.removeAll(); self.accountAuthExpired.removeAll(); self.accountErrorCodes.removeAll()
+            self.receptionHints.removeAll(); self.receptionRestoreErrors.removeAll()
           }
           self.stopDirect(); self.configureSystemCalling(); result(self.backendState())
         }
@@ -263,8 +284,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     case "takeOverAccount": takeOverAccount(args, result: result)
     case "releaseLocalAccount":
       let account = args["e164"] as? String ?? selected
-      guard current?.account != account else { fail(result, "call_in_progress", "请先结束通话"); return }
-      releaseLocalAccount(account) { result(self.backendState()) }
+      restoreReception(account, result: result)
     case "login": login(args, result: result)
     case "syncSmsAccounts":
       let items = args["accounts"] as? [[String: Any]] ?? []
@@ -344,6 +364,49 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       selected = ""; result(nil)
     default: result(FlutterMethodNotImplemented)
     }
+  }
+  private func recordReceptionHint(_ status: [String: Any]) {
+    guard let account = status["account"] as? String, !account.isEmpty,
+          let owner = status["reception_owner"] as? String,
+          ["this_device", "other_device", "unknown", "server"].contains(owner) else { return }
+    let state = status["type"] as? String == "auth" ? receptionHints[account]?["state"] ?? accountStates[account] ?? "" : status["state"] as? String ?? ""
+    var hint = ["owner": owner, "state": state]
+    if owner == "this_device", let sessionID = status["restore_session_id"] as? String { hint["session_id"] = sessionID }
+    receptionHints[account] = hint
+    if owner == "server", localSessions[account] == nil { receptionRestoreErrors.removeValue(forKey: account) }
+    emitBackendStatus()
+  }
+  private func restoreResult(_ account: String) -> [String: Any] {
+    let busy = stoppingAccounts.contains(account) || ownershipRequests.contains(account)
+    let pending = localSessions[account] != nil || receptionHints[account]?["owner"] != "server"
+    return backendState().merging(["state": busy ? "restoring" : pending ? "pending" : "server",
+                                  "restoreErrorCode": receptionRestoreErrors[account] ?? ""]) { _, new in new }
+  }
+  private func restoreReception(_ account: String, result: @escaping FlutterResult) {
+    guard current == nil else { fail(result, "call_in_progress", "请先结束通话"); return }
+    guard !account.isEmpty else { fail(result, "invalid_account", "没有账号"); return }
+    if receptionHints[account]?["owner"] == "other_device" {
+      receptionRestoreErrors[account] = "session_owned"; emitBackendStatus(); result(restoreResult(account)); return
+    }
+    if localSessions[account] == nil, let hint = receptionHints[account], ["this_device", "unknown"].contains(hint["owner"] ?? "") {
+      let sessionID = hint["owner"] == "unknown" ? UUID().uuidString : hint["session_id"] ?? ""
+      guard hint["state"] == "paused", !sessionID.isEmpty else {
+        receptionRestoreErrors[account] = "restore_unavailable"; emitBackendStatus(); result(restoreResult(account)); return
+      }
+      // Recover only a server-confirmed lease belonging to this phone, or the
+      // explicit unknown-owner recovery allowed by the existing release API.
+      localSessions[account] = ["session_id": sessionID, "phase": "releasing", "purpose": "restore", "needsAcquire": false]
+      do { try saveOwnership() }
+      catch {
+        localSessions.removeValue(forKey: account); receptionRestoreErrors[account] = "settings_save_failed"
+        emitBackendStatus(); result(restoreResult(account)); return
+      }
+    }
+    if localSessions[account] == nil, receptionHints[account]?["owner"] != "server" {
+      receptionRestoreErrors[account] = "restore_unavailable"; emitBackendStatus(); result(restoreResult(account)); return
+    }
+    receptionRestoreErrors.removeValue(forKey: account)
+    releaseLocalAccount(account) { result(self.restoreResult(account)) }
   }
   private func saveOwnership() throws { try backend.saveAccountSessions(localSessions) }
   private func takeOverAccount(_ args: [String: Any], result: @escaping FlutterResult) {
@@ -427,6 +490,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     }
   }
   private func startOwnedAccount(_ args: [String: Any], account: String, result: @escaping FlutterResult) {
+    receptionRestoreErrors.removeValue(forKey: account)
     emitBackendStatus()
     var local = args; local["forceReconnect"] = true
     login(local) { [weak self] response in
@@ -448,7 +512,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private func releaseLocalAccount(_ account: String, completion: (() -> Void)? = nil) {
     guard localSessions[account] != nil else { completion?(); return }
     if ownershipRequests.contains(account) {
-      takeoverCancelled.insert(account); completion?(); return
+      if localSessions[account]?["phase"] as? String != "releasing" { takeoverCancelled.insert(account) }
+      completion?(); return
     }
     guard !stoppingAccounts.contains(account) else { completion?(); return }
     stoppingAccounts.insert(account)
@@ -491,6 +556,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       guard !ownershipRequests.contains(account), !stoppingAccounts.contains(account),
             let sessionID = entry["session_id"] as? String else { continue }
       let releasing = entry["phase"] as? String == "releasing"
+      if releasing, current?.account == account { continue }
+      if releasing, receptionHints[account]?["owner"] == "other_device" {
+        receptionRestoreErrors[account] = "session_owned"; endReturnTask(account); continue
+      }
       let needsAcquire = entry["needsAcquire"] as? Bool == true
       let sendRelease = releasing
       guard backend.connected || releasing else { continue }
@@ -504,6 +573,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
           if sendRelease {
             self.endReturnTask(account)
             self.localSessions.removeValue(forKey: account)
+            self.receptionHints[account] = ["owner": "server", "state": "connecting"]
+            self.receptionRestoreErrors.removeValue(forKey: account)
             try? self.saveOwnership()
             self.emitStatus(account, state: "connecting")
             self.backend.refreshRegistration()
@@ -514,6 +585,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
           }
         case .failure(let error):
           if releasing {
+            self.receptionRestoreErrors[account] = JochenClient.code(error)
             self.endReturnTask(account)
             if !self.backend.canTakeOverOffline, let queued = self.queuedTakeovers.removeValue(forKey: account) {
               self.fail(queued.1, JochenClient.code(error), "通话交接尚未完成，请稍后重试")
@@ -526,6 +598,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
         self.continueQueuedTakeover(account)
         self.emitBackendStatus()
       }
+      emitBackendStatus()
       if sendRelease { backend.releaseAccount(account, sessionID: sessionID, completion: completion) }
       else { backend.acquireAccount(account, sessionID: sessionID, completion: completion) }
     }
@@ -622,11 +695,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     let type = event["type"] as? String ?? ""
     let account = event["account"] as? String ?? selected
     let serverEvent = event["_source"] as? String == "server"
+    if serverEvent, ["ready", "status", "account_control", "auth"].contains(type) { recordReceptionHint(event) }
     if serverEvent, localSessions[account] != nil, ["ready", "status", "account_control", "auth", "call", "call_audio", "call_media", "error"].contains(type) { return }
     if event["_source"] as? String == "local", usesBackend(account) { return }
     switch type {
     case "snapshot":
       let statuses = event["accounts"] as? [[String: Any]] ?? []
+      for status in statuses { recordReceptionHint(status) }
       let present = Set(statuses.compactMap { $0["account"] as? String })
       for number in Array(online) where usesBackend(number) && !present.contains(number) {
         emitStatus(number, state: "offline")
