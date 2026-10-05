@@ -618,4 +618,34 @@ class L10nEn extends L10n {
 
   @override
   String get outgoingPreparing => 'Preparing your call';
+
+  @override
+  String get recordings => 'Recordings';
+
+  @override
+  String get callRecording => 'Call recording';
+
+  @override
+  String get noRecordings => 'No recordings';
+
+  @override
+  String get playRecording => 'Play';
+
+  @override
+  String get exportRecording => 'Export';
+
+  @override
+  String get viewRecordings => 'View recordings';
+
+  @override
+  String get recordingIncomplete => 'Recording incomplete';
+
+  @override
+  String get recordingWaitForCall => 'Play or export after the call ends';
+
+  @override
+  String get recordingFileMissing => 'Recording file not found';
+
+  @override
+  String get recordingOpenFailed => 'Could not open the recording. Try again.';
 }

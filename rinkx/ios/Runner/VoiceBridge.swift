@@ -2,10 +2,11 @@ import AVFoundation
 import CallKit
 import Flutter
 import PushKit
+import QuickLook
 import UIKit
 import UserNotifications
 
-final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
+final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
   static let shared = VoiceBridge()
   let backend: JochenClient
   private let audio: VoiceAudio
@@ -44,6 +45,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   private var pollTimer: Timer?
   var current: VoiceCall?
   private var dialResult: FlutterResult?
+  private var recordingPreview: QLPreviewController?
+  private var recordingPreviewItems: [ObjectIdentifier: RecordingPreviewItem] = [:]
+  private var recordingShare: UIActivityViewController?
   private var answerAction: CXAnswerCallAction?
   private var didActivate = false
   private var stableMessageAliases: [String: String] = [:]
@@ -79,6 +83,17 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       var event = value; event["_source"] = "server"; self?.event(event)
     }
     backend.onStatus = { [weak self] in self?.backendStatusChanged() }
+    audio.onRecordingFinished = { [weak self] item in DispatchQueue.main.async {
+      guard let self else { return }
+      if let call = self.current, item["callUUID"] as? String == call.uuid.uuidString {
+        if let id = item["id"] as? String {
+          if !call.recordingIds.contains(id) { call.recordingIds.append(id) }
+          if call.recordingPath == id { call.recording = false }
+        }
+        self.emitCall()
+      }
+      self.emit("recordingSaved", item)
+    } }
     audio.onPCM = { [weak self] pcm in DispatchQueue.main.async {
       guard let self, self.current?.state == "connected" else { return }
       self.command("call_audio", extra: ["audio": pcm.base64EncodedString()])
@@ -89,7 +104,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     } }
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
-      if type == AVAudioSession.InterruptionType.began.rawValue { self.audio.stop(deactivate: false) }
+      if type == AVAudioSession.InterruptionType.began.rawValue { self.closeRecordingPresentation(); self.audio.stop(deactivate: false) }
       else if let call = self.current, call.state == "connected" {
         let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
         if options.contains(.shouldResume), !call.systemReported || self.didActivate {
@@ -393,13 +408,37 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       command("call_dtmf", extra: ["digit": digit]); result(nil)
     case "playDialTone":
       audio.playDialTone(args["digit"] as? String ?? "", inCall: current != nil); result(nil)
-    case "startRecording":
-      guard current?.state == "connected" else { fail(result, "recording_failed", "通话接通后才能录音"); return }
-      audio.startRecording { response in DispatchQueue.main.async {
-        switch response { case .success(let path): self.current?.recordingPath = path; self.current?.recording = true; self.emitCall(); result(path)
-        case .failure(let error): self.fail(result, "recording_failed", error.localizedDescription) }
+    case "listRecordings":
+      audio.listRecordings { [weak self] response in DispatchQueue.main.async {
+        guard let self else { return }
+        switch response { case .success(let entries): result(entries)
+        case .failure(let error): self.fail(result, "recordings_unavailable", error.localizedDescription) }
       } }
-    case "stopRecording": audio.stopRecording { path in DispatchQueue.main.async { self.current?.recording = false; self.emitCall(); result(path) } }
+    case "previewRecording", "shareRecording":
+      presentRecording(args["id"] as? String ?? args["recordingPath"] as? String ?? "", sharing: method.method == "shareRecording", result: result)
+    case "startRecording":
+      guard let call = current, call.state == "connected" else { fail(result, "recording_failed", "通话接通后才能录音"); return }
+      let owner = credentials[call.account]?["outgoingAccount"] as? String ?? call.account
+      let metadata = ["account": owner, "accountKey": accountKeys[owner] ?? owner, "number": call.number, "callUUID": call.uuid.uuidString]
+      audio.startRecording(metadata: metadata) { [weak self, call] response in DispatchQueue.main.async {
+        guard let self else { result(FlutterError(code: "recording_unavailable", message: "录音服务已关闭", details: nil)); return }
+        switch response {
+        case .success(let id):
+          if !call.recordingIds.contains(id) { call.recordingIds.append(id) }
+          call.recordingPath = id
+          guard self.current === call, call.state == "connected" else { result(id); return }
+          call.recording = true; self.emitCall(); result(id)
+        case .failure(let error): self.fail(result, "recording_failed", error.localizedDescription)
+        }
+      } }
+    case "stopRecording":
+      guard let call = current else { result(nil); return }
+      let id = call.recordingPath
+      audio.stopRecording(id: id) { [weak self, call] saved in DispatchQueue.main.async {
+        guard let self else { result(saved); return }
+        if self.current === call, call.recordingPath == (saved ?? id) { call.recording = false; self.emitCall() }
+        result(saved)
+      } }
     case "logout":
       let account = args["e164"] as? String ?? selected
       cancelPreparedOutgoing(account)
@@ -456,12 +495,64 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     receptionRestoreErrors.removeValue(forKey: account)
     releaseLocalAccount(account) { result(self.restoreResult(account)) }
   }
+  private func presentRecording(_ id: String, sharing: Bool, result: @escaping FlutterResult) {
+    guard current == nil, preparedOutgoing == nil, !systemHasOtherCall() else { fail(result, "call_in_progress", "通话结束后再打开录音"); return }
+    guard applicationState() == .active else { fail(result, "foreground_required", "请打开 Rindt 后重试"); return }
+    audio.recordingURL(id: id) { [weak self] response in DispatchQueue.main.async {
+      guard let self else { return }
+      guard self.current == nil, self.preparedOutgoing == nil, !self.systemHasOtherCall() else { self.fail(result, "call_in_progress", "通话结束后再打开录音"); return }
+      guard self.applicationState() == .active, self.recordingPreview == nil, self.recordingShare == nil else { self.fail(result, "recording_busy", "请先关闭当前录音页面"); return }
+      switch response {
+      case .failure(let error): self.fail(result, "recording_unavailable", error.localizedDescription)
+      case .success(let url):
+        guard let presenter = self.recordingPresenter() else { self.fail(result, "recording_unavailable", "无法打开录音页面"); return }
+        if sharing {
+          let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+          share.popoverPresentationController?.sourceView = presenter.view
+          share.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+          share.completionWithItemsHandler = { [weak self, weak share] _, _, _, _ in
+            guard let self, self.recordingShare === share else { return }; self.recordingShare = nil
+          }
+          self.recordingShare = share; presenter.present(share, animated: true); result(nil)
+        } else {
+          guard QLPreviewController.canPreview(url as NSURL) else { self.fail(result, "recording_unavailable", "此录音无法预览，请尝试导出"); return }
+          do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) }
+          catch { self.fail(result, "recording_unavailable", "无法播放录音"); return }
+          let preview = QLPreviewController(); preview.dataSource = self; preview.delegate = self
+          self.recordingPreviewItems[ObjectIdentifier(preview)] = RecordingPreviewItem(url: url); self.recordingPreview = preview
+          presenter.present(preview, animated: true); result(nil)
+        }
+      }
+    } }
+  }
+  private func recordingPresenter() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter { $0.activationState == .foregroundActive }
+    var controller = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+    while let presented = controller?.presentedViewController { controller = presented }
+    return controller
+  }
+  private func closeRecordingPresentation() {
+    let preview = recordingPreview, share = recordingShare
+    recordingPreview = nil; recordingShare = nil
+    if let preview {
+      preview.dismiss(animated: false) { [weak self] in self?.recordingPreviewItems.removeValue(forKey: ObjectIdentifier(preview)) }
+    }
+    share?.dismiss(animated: false)
+  }
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { recordingPreviewItems[ObjectIdentifier(controller)] == nil ? 0 : 1 }
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { recordingPreviewItems[ObjectIdentifier(controller)] ?? RecordingPreviewItem(url: nil) }
+  func previewControllerDidDismiss(_ controller: QLPreviewController) {
+    recordingPreviewItems.removeValue(forKey: ObjectIdentifier(controller))
+    guard recordingPreview === controller else { return }
+    recordingPreview = nil
+    if current == nil, preparedOutgoing == nil, !systemHasOtherCall() { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+  }
   private func systemHasOtherCall() -> Bool {
     externalCallBusy?() ?? calls.callObserver.calls.contains { !$0.hasEnded && $0.uuid != current?.uuid }
   }
   private func reserveOutgoing(_ account: String) -> Bool {
     guard applicationState() == .active, current == nil, !systemHasOtherCall(), preparedOutgoing == nil || preparedOutgoing?.account == account else { return false }
-    if preparedOutgoing == nil { preparedOutgoing = (account, UUID()); emitBackendStatus() }
+    if preparedOutgoing == nil { closeRecordingPresentation(); preparedOutgoing = (account, UUID()); emitBackendStatus() }
     return true
   }
   private func cancelPreparedOutgoing(_ account: String) {
@@ -885,6 +976,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
       }
     }
     if current == nil && state == "ringing" && incoming {
+      closeRecordingPresentation()
       let call = VoiceCall(account: account, number: Self.peerNumber(event["peer"] as? String ?? ""), incoming: true, uuid: uuid)
       if let delivery = event["delivery_id"] as? String { call.deliveryIDs.insert(delivery) }
       call.id = id; current = call
@@ -1039,7 +1131,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
-    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
+    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "recordingIds": call.recordingIds, "callUUID": call.uuid.uuidString, "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
   }
   private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
     guard let call = current else { return }
@@ -1047,7 +1139,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     stopCallMedia(call)
     backend.discardMediaCommands(account: call.account, callID: call.id)
     rememberEndedCall(call)
-    call.state = "ended"; emitCall(reason ?? "")
+    call.state = "ended"; call.recording = false; emitCall(reason ?? "")
     if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: systemReason) }
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
@@ -1199,6 +1291,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     incomingVoipPush(payload.dictionaryPayload, completion: completion)
   }
   func incomingVoipPush(_ value: [AnyHashable: Any], completion: @escaping () -> Void) {
+    closeRecordingPresentation()
     NSLog("Rindt VoIP push received, applicationState=%ld", applicationState().rawValue)
     if provider == nil {
       let configuration = CXProviderConfiguration(localizedName: "Rindt")
@@ -1306,6 +1399,7 @@ final class VoiceCall {
   var speaker = false
   var recording = false
   var recordingPath: String?
+  var recordingIds: [String] = []
   init(account: String, number: String, incoming: Bool, uuid: UUID? = nil) {
     self.account = account; self.number = number; self.incoming = incoming; self.uuid = uuid ?? UUID(); state = incoming ? "incoming" : "dialing"
   }
@@ -1358,4 +1452,9 @@ class LocalAccountRuntime {
     return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
   }
   func stop(_ handle: Int64) { RindtStop(handle) }
+}
+
+private final class RecordingPreviewItem: NSObject, QLPreviewItem {
+  let previewItemURL: URL?
+  init(url: URL?) { previewItemURL = url }
 }

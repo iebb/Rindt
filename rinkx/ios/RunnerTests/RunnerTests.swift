@@ -1,6 +1,7 @@
 import Flutter
 import AVFoundation
 import CallKit
+import QuickLook
 import UIKit
 import UserNotifications
 import XCTest
@@ -1268,6 +1269,108 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(backend.acceptsIncoming(ownershipAccount))
   }
 
+  func testGeneratedRecordingIsReadableAndSupportedByQuickLook() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let recording = try RecordingLibrary(directory: directory).create(metadata: [:])
+    recording.write(Data(repeating: 1, count: 16000), channel: 0)
+    recording.write(Data(repeating: 2, count: 16000), channel: 1)
+    recording.close()
+    let file = try AVAudioFile(forReading: recording.url)
+    XCTAssertEqual(file.fileFormat.channelCount, 2)
+    XCTAssertGreaterThanOrEqual(file.length, 8000)
+    XCTAssertTrue(QLPreviewController.canPreview(recording.url as NSURL), "System preview must recognize the generated WAV")
+  }
+
+  func testRecordingLibraryFindsLegacyWAVAndRestrictsPaths() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = RecordingLibrary(directory: directory)
+    let legacyURL = directory.appendingPathComponent("legacy.wav")
+    let recording = try PCMRecording(url: legacyURL)
+    recording.write(Data(repeating: 1, count: 320), channel: 0); recording.close()
+    let items = try library.list()
+    XCTAssertEqual(items.count, 1); XCTAssertEqual(items[0]["id"] as? String, "legacy.wav")
+    XCTAssertNil(items[0]["account"]); XCTAssertEqual(items[0]["ready"] as? Bool, true)
+    XCTAssertGreaterThan(items[0]["duration"] as? Double ?? 0, 0)
+    XCTAssertEqual(try library.resolve("/old/sandbox/Documents/recordings/legacy.wav"), legacyURL)
+    XCTAssertThrowsError(try library.resolve("../legacy.wav"))
+    XCTAssertThrowsError(try library.resolve("other.json"))
+    let link = directory.appendingPathComponent("linked.wav")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: legacyURL)
+    XCTAssertThrowsError(try library.resolve(link.lastPathComponent))
+    XCTAssertEqual(try library.list().count, 1)
+  }
+
+  func testRecordingSegmentsKeepMetadataAndBecomeReadyOnlyAfterClose() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = RecordingLibrary(directory: directory)
+    let metadata = ["account": "+85212345678", "number": "+85287654321", "callUUID": "same-call"]
+    let first = try library.create(metadata: metadata)
+    first.write(Data(repeating: 1, count: 320), channel: 0)
+    let active = try XCTUnwrap(library.list(activeID: first.url.lastPathComponent).first)
+    XCTAssertEqual(active["active"] as? Bool, true); XCTAssertEqual(active["ready"] as? Bool, false)
+    first.close()
+    let second = try library.create(metadata: metadata)
+    second.write(Data(repeating: 2, count: 320), channel: 1); second.close()
+    let items = try library.list()
+    XCTAssertEqual(items.count, 2)
+    XCTAssertEqual(Set(items.compactMap { $0["id"] as? String }).count, 2)
+    for item in items {
+      XCTAssertEqual(item["account"] as? String, metadata["account"])
+      XCTAssertEqual(item["callUUID"] as? String, "same-call")
+      XCTAssertEqual(item["ready"] as? Bool, true); XCTAssertEqual(item["active"] as? Bool, false)
+      XCTAssertGreaterThan(item["size"] as? Int ?? 0, 44)
+    }
+  }
+
+  func testLateRecordingStartAndStopDoNotChangeNextCall() {
+    let audio = RecordingCallbackAudio()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio, applicationState: { .active })
+    let first = VoiceCall(account: "+85212345678", number: "+85211111111", incoming: false)
+    first.id = "first"; first.state = "connected"; bridge.current = first
+    var started: String?
+    bridge.handle(FlutterMethodCall(methodName: "startRecording", arguments: nil)) { started = $0 as? String }
+    XCTAssertEqual(audio.metadata["callUUID"] as? String, first.uuid.uuidString)
+    let next = VoiceCall(account: "+85287654321", number: "+85222222222", incoming: false)
+    next.id = "next"; next.state = "connected"; bridge.current = next
+    audio.startCompletion?(.success("first.wav")); drainMainQueue()
+    XCTAssertEqual(started, "first.wav"); XCTAssertFalse(next.recording); XCTAssertTrue(next.recordingIds.isEmpty)
+    bridge.current = first; first.recording = true
+    bridge.handle(FlutterMethodCall(methodName: "stopRecording", arguments: nil)) { _ in }
+    bridge.current = next; next.recording = true; next.recordingPath = "next.wav"
+    audio.stopCompletion?("first.wav"); drainMainQueue()
+    XCTAssertTrue(next.recording); XCTAssertEqual(next.recordingPath, "next.wav")
+  }
+
+  func testAudioFinalizationKeepsSegmentsAndClearsRecordingState() {
+    let audio = RecordingCallbackAudio()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio)
+    let call = VoiceCall(account: "+85212345678", number: "+85211111111", incoming: true)
+    call.state = "connected"; call.recording = true; call.recordingPath = "segment.wav"; bridge.current = call
+    audio.onRecordingFinished?(["id": "segment.wav", "callUUID": call.uuid.uuidString, "ready": true])
+    drainMainQueue()
+    XCTAssertFalse(call.recording); XCTAssertEqual(call.recordingIds, ["segment.wav"])
+  }
+
+  func testRecordingPreviewAndShareAreBlockedDuringCallsOrOutgoingPreparation() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: AudioSpy(), applicationState: { .active })
+    let call = VoiceCall(account: "+85212345678", number: "+85211111111", incoming: false)
+    call.state = "connected"; bridge.current = call
+    for method in ["previewRecording", "shareRecording"] {
+      var error: FlutterError?
+      bridge.handle(FlutterMethodCall(methodName: method, arguments: ["id": "recording.wav"])) { error = $0 as? FlutterError }
+      XCTAssertEqual(error?.code, "call_in_progress")
+    }
+    bridge.current = nil
+    bridge.handle(FlutterMethodCall(methodName: "reserveOutgoingCall", arguments: ["e164": call.account])) { _ in }
+    var error: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "previewRecording", arguments: ["id": "recording.wav"])) { error = $0 as? FlutterError }
+    XCTAssertEqual(error?.code, "call_in_progress")
+  }
+
   func testRecordingHasReadableStereoWAVHeader() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: url) }
@@ -1476,4 +1579,13 @@ private final class BackendURLProtocol: URLProtocol {
     client?.urlProtocolDidFinishLoading(self)
   }
   override func stopLoading() {}
+}
+
+private final class RecordingCallbackAudio: VoiceAudio {
+  var metadata: [String: Any] = [:]
+  var startCompletion: ((Result<String, Error>) -> Void)?
+  var stopCompletion: ((String?) -> Void)?
+  override func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<String, Error>) -> Void) { self.metadata = metadata; startCompletion = completion }
+  override func stopRecording(id: String? = nil, completion: @escaping (String?) -> Void) { stopCompletion = completion }
+  override func stop(deactivate: Bool) {}
 }

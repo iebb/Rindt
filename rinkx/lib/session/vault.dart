@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../app_theme.dart';
 import '../models/account.dart';
+import '../voice/recordings.dart';
 
 class Vault {
   Future<void> _dataWork = Future<void>.value();
@@ -473,9 +474,11 @@ class Vault {
       final row = rows[source];
       final id = '${row['id'] ?? ''}';
       final serverId = '${row['serverCallId'] ?? ''}';
+      final callUUID = '${row['callUUID'] ?? ''}';
       final index = result.indexWhere(
         (old) =>
             (id.isNotEmpty && '${old['id'] ?? ''}' == id) ||
+            (callUUID.isNotEmpty && old['callUUID'] == callUUID) ||
             (serverId.isNotEmpty &&
                 '${old['serverCallId'] ?? ''}' == serverId) ||
             (id.isEmpty &&
@@ -497,6 +500,12 @@ class Vault {
           ...previous,
           ...row,
           if (previous['id'] != null) 'id': previous['id'],
+          if (recordingIdsForCall(previous).isNotEmpty ||
+              recordingIdsForCall(row).isNotEmpty)
+            'recordingIds': {
+              ...recordingIdsForCall(previous),
+              ...recordingIdsForCall(row),
+            }.toList(),
         };
       }
     }

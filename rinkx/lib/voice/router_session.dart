@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../protocol/justalk.dart';
+import 'recordings.dart';
 
 class RouterAccountStatus {
   const RouterAccountStatus(
@@ -49,6 +50,10 @@ class RouterSession {
   String callNumber = '';
   String? recordingPath;
   bool recording = false;
+  int recordingRevision = 0;
+  String _callUUID = '';
+  final List<String> _recordingIds = [];
+  int _recordingRequest = 0;
   bool muted = false;
   bool speaker = false;
   final _callClock = Stopwatch();
@@ -87,6 +92,24 @@ class RouterSession {
       _messages.add(Map<String, dynamic>.from(call.arguments as Map));
     } else if (call.method == 'missedCall' && call.arguments is Map) {
       _callRecords.add(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'recordingSaved' && call.arguments is Map) {
+      final event = Map<String, dynamic>.from(call.arguments as Map);
+      final id = recordingFileId('${event['id'] ?? ''}');
+      final uuid = '${event['callUUID'] ?? ''}';
+      if (id.isNotEmpty && uuid.isNotEmpty) {
+        if (_activeCallRecord?['callUUID'] == uuid &&
+            !_recordingIds.contains(id)) {
+          _recordingIds.add(id);
+        }
+        _callRecords.add({
+          'recordingUpdate': true,
+          'callUUID': uuid,
+          'accountKey': event['accountKey'] ?? event['account'] ?? '',
+          'recordingIds': [id],
+        });
+      }
+      recordingRevision++;
+      _changes.add(null);
     } else if (call.method == 'accountStatus' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       final accountKey = '${event['accountKey'] ?? ''}';
@@ -116,11 +139,14 @@ class RouterSession {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       _callRevision++;
       if (_activeCallRecord == null) {
+        _resetRecordingScope();
         final owner = '${event['accountKey'] ?? ''}';
         _callAccountKey = owner.isNotEmpty && owner != _activeAccountKey
             ? owner
             : _historyAccountKey;
       }
+      final uuid = '${event['callUUID'] ?? ''}';
+      if (uuid.isNotEmpty && _callUUID.isEmpty) _callUUID = uuid;
       callState = '${event['state'] ?? callState}';
       systemIncomingPresentation = event['systemIncomingPresentation'] == true;
       callMediaMode = '${event['mediaMode'] ?? ''}';
@@ -134,7 +160,11 @@ class RouterSession {
       recordingPath = '${event['recordingPath'] ?? ''}'.trim().isEmpty
           ? recordingPath
           : '${event['recordingPath']}';
-      recording = event['recording'] == true;
+      recording = event['recording'] == true && callState != 'ended';
+      final eventIds = recordingIdsForCall(event);
+      for (final id in eventIds) {
+        if (!_recordingIds.contains(id)) _recordingIds.add(id);
+      }
       muted = event['muted'] == true;
       speaker = event['speaker'] == true;
       final error = '${event['error'] ?? event['description'] ?? ''}'.trim();
@@ -167,9 +197,22 @@ class RouterSession {
         'direction': incomingCall ? 'incoming' : 'outgoing',
         'time': DateTime.now().millisecondsSinceEpoch,
         'status': 'ongoing',
+        if (_callUUID.isNotEmpty) 'callUUID': _callUUID,
       };
     }
     final record = _activeCallRecord!;
+    final receivedUUID =
+        _callUUID.isNotEmpty && record['callUUID'] != _callUUID;
+    if (receivedUUID) record['callUUID'] = _callUUID;
+    final newRecordings = _recordingIds
+        .where((id) => !recordingIdsForCall(record).contains(id))
+        .toList();
+    if (newRecordings.isNotEmpty) {
+      record['recordingIds'] = [
+        ...recordingIdsForCall(record),
+        ...newRecordings,
+      ];
+    }
     final receivedServerId =
         serverCallId.isNotEmpty && record['serverCallId'] != serverCallId;
     if (receivedServerId) record['serverCallId'] = serverCallId;
@@ -187,9 +230,21 @@ class RouterSession {
       _callRecords.add(Map<String, dynamic>.from(record));
       _activeCallRecord = null;
       _callAccountKey = '';
-    } else if (starting || justConnected || receivedServerId) {
+    } else if (starting ||
+        justConnected ||
+        receivedServerId ||
+        receivedUUID ||
+        newRecordings.isNotEmpty) {
       _callRecords.add(Map<String, dynamic>.from(record));
     }
+  }
+
+  void _resetRecordingScope() {
+    _recordingRequest++;
+    _recordingIds.clear();
+    recordingPath = null;
+    recording = false;
+    _callUUID = '';
   }
 
   Future<String> _rootDer() async {
@@ -349,6 +404,7 @@ class RouterSession {
     lastError = null;
     try {
       final revision = _callRevision;
+      if (_activeCallRecord == null && !inCall) _resetRecordingScope();
       final result = await _native.invokeMapMethod<String, dynamic>('dial', {
         'number': number,
         'displayName': displayName,
@@ -439,27 +495,56 @@ class RouterSession {
   }
 
   Future<bool> startRecording() async {
+    final owner = _activeCallRecord;
+    final request = ++_recordingRequest;
     try {
-      recordingPath = await _native.invokeMethod<String>('startRecording');
-      recording = recordingPath != null;
+      final path = await _native.invokeMethod<String>('startRecording');
+      if (!identical(owner, _activeCallRecord) ||
+          request != _recordingRequest ||
+          !connectedCall) {
+        return false;
+      }
+      recordingPath = path;
+      recording = path != null && path.isNotEmpty;
+      if (recording) {
+        final id = recordingFileId(path!);
+        if (!_recordingIds.contains(id)) _recordingIds.add(id);
+        _updateCallRecord();
+      }
       _changes.add(null);
       return recording;
     } on PlatformException catch (error) {
-      lastError = error.message ?? error.code;
-      _changes.add(null);
+      if (identical(owner, _activeCallRecord) && request == _recordingRequest) {
+        lastError = error.message ?? error.code;
+        _changes.add(null);
+      }
       return false;
     }
   }
 
   Future<void> stopRecording() async {
+    final owner = _activeCallRecord;
+    final request = ++_recordingRequest;
     try {
-      recordingPath =
-          await _native.invokeMethod<String>('stopRecording') ?? recordingPath;
+      final path = await _native.invokeMethod<String>('stopRecording');
+      if (!identical(owner, _activeCallRecord) ||
+          request != _recordingRequest) {
+        return;
+      }
+      recordingPath = path ?? recordingPath;
       recording = false;
+      if (recordingPath?.isNotEmpty == true) {
+        final id = recordingFileId(recordingPath!);
+        if (!_recordingIds.contains(id)) _recordingIds.add(id);
+        _updateCallRecord();
+      }
+      recordingRevision++;
       _changes.add(null);
     } on PlatformException catch (error) {
-      lastError = error.message ?? error.code;
-      _changes.add(null);
+      if (identical(owner, _activeCallRecord) && request == _recordingRequest) {
+        lastError = error.message ?? error.code;
+        _changes.add(null);
+      }
     }
   }
 
@@ -529,7 +614,7 @@ class RouterSession {
     _callClock.stop();
     _updateCallRecord();
     _callClock.reset();
-    recording = false;
+    _resetRecordingScope();
     muted = false;
     speaker = false;
     _activeAccountKey = '';

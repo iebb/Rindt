@@ -1278,6 +1278,66 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Preparing your call'**
   String get outgoingPreparing;
+
+  /// No description provided for @recordings.
+  ///
+  /// In en, this message translates to:
+  /// **'Recordings'**
+  String get recordings;
+
+  /// No description provided for @callRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Call recording'**
+  String get callRecording;
+
+  /// No description provided for @noRecordings.
+  ///
+  /// In en, this message translates to:
+  /// **'No recordings'**
+  String get noRecordings;
+
+  /// No description provided for @playRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Play'**
+  String get playRecording;
+
+  /// No description provided for @exportRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Export'**
+  String get exportRecording;
+
+  /// No description provided for @viewRecordings.
+  ///
+  /// In en, this message translates to:
+  /// **'View recordings'**
+  String get viewRecordings;
+
+  /// No description provided for @recordingIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording incomplete'**
+  String get recordingIncomplete;
+
+  /// No description provided for @recordingWaitForCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Play or export after the call ends'**
+  String get recordingWaitForCall;
+
+  /// No description provided for @recordingFileMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording file not found'**
+  String get recordingFileMissing;
+
+  /// No description provided for @recordingOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the recording. Try again.'**
+  String get recordingOpenFailed;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

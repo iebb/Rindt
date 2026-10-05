@@ -603,4 +603,34 @@ class L10nZh extends L10n {
 
   @override
   String get outgoingPreparing => '正在准备外呼';
+
+  @override
+  String get recordings => '录音';
+
+  @override
+  String get callRecording => '通话录音';
+
+  @override
+  String get noRecordings => '暂无录音';
+
+  @override
+  String get playRecording => '播放';
+
+  @override
+  String get exportRecording => '导出';
+
+  @override
+  String get viewRecordings => '查看录音';
+
+  @override
+  String get recordingIncomplete => '录音未完成';
+
+  @override
+  String get recordingWaitForCall => '通话结束后可播放或导出';
+
+  @override
+  String get recordingFileMissing => '录音文件不存在';
+
+  @override
+  String get recordingOpenFailed => '无法打开录音，请重试';
 }

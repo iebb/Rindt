@@ -5,6 +5,7 @@ import AudioToolbox
 /// signed 16-bit little-endian, mono, 8 kHz. No audio runs while merely logged in.
 class VoiceAudio {
   private let queue = DispatchQueue(label: "rinkx.audio")
+  private let recordingCatalogQueue = DispatchQueue(label: "rinkx.recordings", qos: .utility)
   private var engine: AVAudioEngine?
   private var player: AVAudioPlayerNode?
   private var tonePlayer: AVAudioPlayerNode?
@@ -12,6 +13,12 @@ class VoiceAudio {
   private var queuedBuffers = 0
   private var muted = false
   private var recording: PCMRecording?
+  private let recordingLibrary: RecordingLibrary
+  var onRecordingFinished: (([String: Any]) -> Void)?
+
+  init(recordingsDirectory: URL? = nil) {
+    recordingLibrary = RecordingLibrary(directory: recordingsDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true))
+  }
   var onPCM: ((Data) -> Void)?
   var onError: ((Error) -> Void)?
 
@@ -126,27 +133,110 @@ class VoiceAudio {
   func setSpeaker(_ value: Bool) throws {
     try AVAudioSession.sharedInstance().overrideOutputAudioPort(value ? .speaker : .none)
   }
-  func startRecording(completion: @escaping (Result<String, Error>) -> Void) {
+  func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<String, Error>) -> Void) {
     queue.async { [self] in
       do {
-        if let recording { completion(.success(recording.url.path)); return }
-        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = try PCMRecording(url: directory.appendingPathComponent("call-\(UUID().uuidString).wav"))
-        recording = file; completion(.success(file.url.path))
+        if let recording { completion(.success(recording.url.lastPathComponent)); return }
+        let file = try recordingLibrary.create(metadata: metadata)
+        recording = file; completion(.success(file.url.lastPathComponent))
       } catch { completion(.failure(error)) }
     }
   }
-  func stopRecording(completion: @escaping (String?) -> Void) {
-    queue.async { [self] in let path = recording?.url.path; recording?.close(); recording = nil; completion(path) }
+  func stopRecording(id: String? = nil, completion: @escaping (String?) -> Void) {
+    queue.async { [self] in
+      guard id == nil || recording?.url.lastPathComponent == id else { completion(nil); return }
+      completion(finishRecording())
+    }
+  }
+  private func finishRecording() -> String? {
+    guard let file = recording else { return nil }
+    file.close(); recording = nil
+    if let entry = try? recordingLibrary.entry(file.url, active: false) { onRecordingFinished?(entry) }
+    return file.url.lastPathComponent
+  }
+  func listRecordings(completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
+    queue.async { [self] in
+      let activeID = recording?.url.lastPathComponent
+      recordingCatalogQueue.async { [self] in
+        completion(Result { try recordingLibrary.list(activeID: activeID) })
+      }
+    }
+  }
+  func recordingURL(id: String, completion: @escaping (Result<URL, Error>) -> Void) {
+    queue.async { [self] in
+      completion(Result {
+        let file = try recordingLibrary.resolve(id)
+        guard recording?.url.lastPathComponent != file.lastPathComponent,
+              try recordingLibrary.entry(file, active: false)["ready"] as? Bool == true else { throw RecordingLibrary.failure("录音尚未保存完成") }
+        return file
+      })
+    }
   }
   func stop(deactivate: Bool) {
     queue.async { [self] in
-      recording?.close(); recording = nil
+      _ = finishRecording()
       engine?.inputNode.removeTap(onBus: 0)
       player?.stop(); tonePlayer?.stop(); engine?.stop(); engine = nil; player = nil; tonePlayer = nil; queuedBuffers = 0
       if deactivate { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
+  }
+}
+
+/// The library resolves only WAV basenames in the app's recording directory.
+/// Old sandbox paths can be looked up after reinstall/restore without opening
+/// the original path or exposing the rest of Documents.
+final class RecordingLibrary {
+  let directory: URL
+  init(directory: URL) { self.directory = directory.standardizedFileURL }
+  static func failure(_ message: String) -> NSError { NSError(domain: "RindtRecording", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+
+  func create(metadata: [String: Any]) throws -> PCMRecording {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("call-\(UUID().uuidString).wav")
+    var stored = metadata.filter { ["account", "number", "callUUID", "accountKey"].contains($0.key) && $0.value is String }
+    stored["createdAt"] = Int64(Date().timeIntervalSince1970 * 1000)
+    let file = try PCMRecording(url: url)
+    do {
+      try JSONSerialization.data(withJSONObject: stored).write(to: url.appendingPathExtension("json"), options: .atomic)
+      return file
+    } catch {
+      file.close()
+      throw error
+    }
+  }
+  func resolve(_ value: String) throws -> URL {
+    guard !value.isEmpty, !value.contains("\u{0}"), value.first == "/" || !value.contains("/") else { throw Self.failure("录音不存在") }
+    let name = (value as NSString).lastPathComponent
+    guard name != ".", name != "..", (name as NSString).pathExtension.lowercased() == "wav" else { throw Self.failure("录音不存在") }
+    let file = directory.appendingPathComponent(name)
+    let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true,
+          file.resolvingSymlinksInPath().deletingLastPathComponent() == directory.resolvingSymlinksInPath() else { throw Self.failure("录音不存在") }
+    return file
+  }
+  func entry(_ file: URL, active: Bool) throws -> [String: Any] {
+    let attrs = try file.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
+    let metadataURL = file.appendingPathExtension("json")
+    let metadata = (try? Data(contentsOf: metadataURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    var item: [String: Any] = ["id": file.lastPathComponent,
+      "createdAt": metadata["createdAt"] as? NSNumber ?? NSNumber(value: Int64((attrs.creationDate ?? attrs.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000)),
+      "size": attrs.fileSize ?? 0, "active": active, "ready": false, "duration": 0.0]
+    for field in ["account", "number", "callUUID", "accountKey"] { if let value = metadata[field] as? String { item[field] = value } }
+    if !active, let audio = try? AVAudioFile(forReading: file), audio.fileFormat.sampleRate > 0 {
+      item["duration"] = Double(audio.length) / audio.fileFormat.sampleRate
+      item["ready"] = true
+    }
+    return item
+  }
+  func list(activeID: String? = nil) throws -> [[String: Any]] {
+    guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+    return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+      .filter { $0.pathExtension.lowercased() == "wav" }
+      .compactMap { file -> [String: Any]? in
+        guard let resolved = try? resolve(file.lastPathComponent) else { return nil }
+        return try? entry(resolved, active: resolved.lastPathComponent == activeID)
+      }
+      .sorted { (($0["createdAt"] as? NSNumber)?.doubleValue ?? 0) > (($1["createdAt"] as? NSNumber)?.doubleValue ?? 0) }
   }
 }
 
@@ -206,12 +296,14 @@ final class PCMRecording {
   private let started = ProcessInfo.processInfo.systemUptime
   private var cursors = [Int64(0), Int64(0)]
   private var frames: Int64 = 0
+  private var closed = false
   init(url: URL) throws {
     self.url = url
     FileManager.default.createFile(atPath: url.path, contents: Data(count: 44))
     file = try FileHandle(forUpdating: url)
   }
   func write(_ data: Data, channel: Int) {
+    guard !closed else { return }
     let count = Int64(data.count / 2)
     let now = max(0, Int64((ProcessInfo.processInfo.systemUptime - started) * 8000) - count)
     let offset = max(cursors[channel], now)
@@ -226,6 +318,8 @@ final class PCMRecording {
     } catch { /* A failed recording must not disconnect the voice call. */ }
   }
   func close() {
+    guard !closed else { return }
+    closed = true
     var header = Data()
     func text(_ value: String) { header.append(contentsOf: value.utf8) }
     func u16(_ value: UInt16) { var v = value.littleEndian; withUnsafeBytes(of: &v) { header.append(contentsOf: $0) } }

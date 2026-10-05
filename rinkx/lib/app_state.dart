@@ -12,6 +12,7 @@ import 'models/account.dart';
 import 'session/vault.dart';
 import 'voice/dial_number.dart';
 import 'voice/ios_backend.dart';
+import 'voice/recordings.dart';
 import 'voice/router_session.dart';
 
 bool usesAutomaticDeviceVerification(TargetPlatform platform) =>
@@ -361,6 +362,20 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     final owner = _resolveEventAccountKey('${record['accountKey'] ?? ''}');
     if (owner.isEmpty) return;
+    if (record['recordingUpdate'] == true) {
+      final calls = await vault.loadCalls(owner);
+      final previous = calls
+          .where((call) => call['callUUID'] == record['callUUID'])
+          .firstOrNull;
+      if (previous == null) return;
+      record = {
+        ...previous,
+        'recordingIds': {
+          ...recordingIdsForCall(previous),
+          ...recordingIdsForCall(record),
+        }.toList(),
+      };
+    }
     final saved = await vault.saveCall(owner, {...record, 'accountKey': owner});
     if (current != null && _messageAccountKey(current!) == owner) {
       callHistory = saved;

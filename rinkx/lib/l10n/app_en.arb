@@ -203,5 +203,15 @@
   "incomingViaTelegram": "Incoming calls go to Telegram",
   "incomingNotForwarded": "Incoming calls are not forwarded",
   "incomingPreferenceFailed": "Could not save. Check your connection and try again.",
-  "outgoingPreparing": "Preparing your call"
+  "outgoingPreparing": "Preparing your call",
+  "recordings": "Recordings",
+  "callRecording": "Call recording",
+  "noRecordings": "No recordings",
+  "playRecording": "Play",
+  "exportRecording": "Export",
+  "viewRecordings": "View recordings",
+  "recordingIncomplete": "Recording incomplete",
+  "recordingWaitForCall": "Play or export after the call ends",
+  "recordingFileMissing": "Recording file not found",
+  "recordingOpenFailed": "Could not open the recording. Try again."
 }

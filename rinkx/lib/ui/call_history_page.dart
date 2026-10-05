@@ -3,6 +3,9 @@ import 'package:intl/intl.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
 
 import '../app_state.dart';
+import '../voice/ios_backend.dart';
+import '../voice/recordings.dart';
+import 'recordings_page.dart';
 
 class CallHistoryPage extends StatelessWidget {
   const CallHistoryPage({
@@ -34,6 +37,17 @@ class CallHistoryPage extends StatelessWidget {
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
         middle: Text(l10n.callHistory),
+        trailing: supportsIosBackend
+            ? CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: () => Navigator.of(context).push(
+                  CupertinoPageRoute<void>(
+                    builder: (_) => RecordingsPage(state: state),
+                  ),
+                ),
+                child: Text(l10n.recordings),
+              )
+            : null,
       ),
       child: SafeArea(
         top: false,
@@ -83,7 +97,8 @@ class CallHistoryPage extends StatelessWidget {
                     call['status'] == 'missed' ||
                     (incoming && call['status'] == 'notConnected');
                 final notConnected = missed || call['status'] == 'notConnected';
-                return CupertinoButton(
+                final ids = recordingIdsForCall(call);
+                final row = CupertinoButton(
                   padding: EdgeInsets.zero,
                   onPressed: () {
                     Navigator.of(context).pop();
@@ -181,6 +196,31 @@ class CallHistoryPage extends StatelessWidget {
                       ],
                     ),
                   ),
+                );
+                if (!supportsIosBackend || ids.isEmpty) return row;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    row,
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: CupertinoButton(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        onPressed: () => Navigator.of(context).push(
+                          CupertinoPageRoute<void>(
+                            builder: (_) => RecordingsPage(
+                              state: state,
+                              recordingIds: ids.toSet(),
+                            ),
+                          ),
+                        ),
+                        child: Text(l10n.viewRecordings),
+                      ),
+                    ),
+                  ],
                 );
               },
             );

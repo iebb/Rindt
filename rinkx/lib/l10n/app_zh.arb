@@ -203,5 +203,15 @@
   "incomingViaTelegram": "来电由 Telegram 接听",
   "incomingNotForwarded": "来电不转接",
   "incomingPreferenceFailed": "保存失败，请检查连接后重试",
-  "outgoingPreparing": "正在准备外呼"
+  "outgoingPreparing": "正在准备外呼",
+  "recordings": "录音",
+  "callRecording": "通话录音",
+  "noRecordings": "暂无录音",
+  "playRecording": "播放",
+  "exportRecording": "导出",
+  "viewRecordings": "查看录音",
+  "recordingIncomplete": "录音未完成",
+  "recordingWaitForCall": "通话结束后可播放或导出",
+  "recordingFileMissing": "录音文件不存在",
+  "recordingOpenFailed": "无法打开录音，请重试"
 }
