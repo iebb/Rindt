@@ -87,13 +87,16 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
           tabBuilder: (context, i) {
-            return CupertinoTabView(
+            final tab = CupertinoTabView(
               builder: (_) => switch (i) {
                 0 => _InboxTab(state: s),
                 1 => _VoiceTab(state: s),
                 _ => _AccountsTab(state: s),
               },
             );
+            return supportsIosBackend
+                ? IosTabTransition(controller: _tabs, index: i, child: tab)
+                : tab;
           },
         ),
         ListenableBuilder(
@@ -118,63 +121,81 @@ class ActiveCallOverlay extends StatelessWidget {
     return ListenableBuilder(
       listenable: s,
       builder: (context, _) {
-        if (!s.voice.showInAppCall) return const SizedBox.shrink();
-        final callId = s.voice.callId!;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!context.mounted ||
-              !s.voice.showInAppCall ||
-              s.voice.callId != callId) {
-            return;
-          }
-          FocusManager.instance.primaryFocus?.unfocus();
-          if (supportsIosBackend) {
-            unawaited(s.voice.acknowledgeCallPresentation(callId));
-          }
-        });
-        return Positioned.fill(
-          child: CallPage(
-            key: ValueKey(s.voice.callId),
-            voice: s.voice,
-            accountHeader: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _AccountAvatar(account: _callAccount(s), size: 28),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    _callAccount(s)?.display ?? 'Rindt',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-            callerAvatar: _PhoneAvatar(label: s.voice.callNumber, size: 80),
-            keypad: LayoutBuilder(
-              builder: (context, constraints) {
-                final keySize = (constraints.maxHeight / 4 - 8).clamp(
-                  48.0,
-                  72.0,
-                );
-                return Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        final visible = s.voice.showInAppCall;
+        if (!visible && !supportsIosBackend) return const SizedBox.shrink();
+        final callId = s.voice.callId;
+        if (visible) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted ||
+                !s.voice.showInAppCall ||
+                s.voice.callId != callId) {
+              return;
+            }
+            FocusManager.instance.primaryFocus?.unfocus();
+            if (supportsIosBackend) {
+              unawaited(s.voice.acknowledgeCallPresentation(callId!));
+            }
+          });
+        }
+        final page = visible
+            ? CallPage(
+                key: ValueKey(s.voice.callId),
+                voice: s.voice,
+                accountHeader: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final row in const [
-                      [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
-                      [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
-                      [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
-                      [('*', ''), ('0', '+'), ('#', '')],
-                    ])
-                      _DialRow(
-                        keys: row,
-                        onPressed: s.voice.sendDtmf,
-                        keySize: keySize,
+                    _AccountAvatar(account: _callAccount(s), size: 28),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _callAccount(s)?.display ?? 'Rindt',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
+                    ),
                   ],
-                );
-              },
-            ),
-          ),
+                ),
+                callerAvatar: supportsIosBackend
+                    ? Image.asset(
+                        'assets/images/default_call_avatar.png',
+                        width: 80,
+                        height: 80,
+                        excludeFromSemantics: true,
+                      )
+                    : _PhoneAvatar(label: s.voice.callNumber, size: 80),
+                keypad: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final keySize = (constraints.maxHeight / 4 - 8).clamp(
+                      48.0,
+                      72.0,
+                    );
+                    return Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        for (final row in const [
+                          [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
+                          [('4', 'GHI'), ('5', 'JKL'), ('6', 'MNO')],
+                          [('7', 'PQRS'), ('8', 'TUV'), ('9', 'WXYZ')],
+                          [('*', ''), ('0', '+'), ('#', '')],
+                        ])
+                          _DialRow(
+                            keys: row,
+                            onPressed: s.voice.sendDtmf,
+                            keySize: keySize,
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              )
+            : const SizedBox.shrink();
+        return Positioned.fill(
+          child: supportsIosBackend
+              ? IgnorePointer(
+                  ignoring: !visible,
+                  child: IosContentTransition(expand: true, child: page),
+                )
+              : page,
         );
       },
     );

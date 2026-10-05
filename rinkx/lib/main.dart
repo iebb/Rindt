@@ -7,6 +7,7 @@ import 'package:rinkx/l10n/app_localizations.dart';
 import 'app_state.dart';
 import 'app_theme.dart';
 import 'ui/home_page.dart';
+import 'ui/ios_account_navigation.dart';
 import 'ui/login_page.dart';
 import 'voice/ios_backend.dart';
 
@@ -95,7 +96,7 @@ class _RindtAppState extends State<RindtApp> {
                 builder: (context, _) => Stack(
                   children: [
                     child!,
-                    if (state.voice.inCall) ActiveCallOverlay(state: state),
+                    ActiveCallOverlay(state: state),
                     if (state.toast != null)
                       DefaultTextStyle(
                         style: CupertinoTheme.of(context).textTheme.textStyle,
@@ -106,11 +107,13 @@ class _RindtAppState extends State<RindtApp> {
               )
             : child!,
       ),
-      home: ListenableBuilder(
-        listenable: state,
-        builder: (context, _) =>
-            state.current == null || state.addingAccount ? _login : _home,
-      ),
+      home: supportsIosBackend
+          ? IosAccountNavigation(state: state, home: _home, login: _login)
+          : ListenableBuilder(
+              listenable: state,
+              builder: (context, _) =>
+                  state.current == null || state.addingAccount ? _login : _home,
+            ),
     );
   }
 }

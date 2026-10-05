@@ -45,6 +45,7 @@ void main() {
           ..callId = 9
           ..callState = 'connected'
           ..callNumber = '10086'
+          ..recording = defaultTargetPlatform == TargetPlatform.iOS
           ..callMediaMode = defaultTargetPlatform == TargetPlatform.iOS
               ? 'direct_mobile'
               : '';
@@ -78,6 +79,9 @@ void main() {
         expect(find.text('Earpiece'), findsNothing);
         expect(find.text('10086'), findsOneWidget);
         expect(find.textContaining('Connected'), findsOneWidget);
+        if (defaultTargetPlatform == TargetPlatform.iOS) {
+          expect(find.text('Recording  00:00'), findsOneWidget);
+        }
         expect(
           find.text('On-device audio'),
           defaultTargetPlatform == TargetPlatform.iOS
