@@ -1221,14 +1221,15 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(runtime.stopped, [2])
   }
 
-  func testCallKitShowsActualDestinationAccount() {
+  func testCallKitShowsOnlyCallerNumber() {
     let provider = IncomingProviderSpy()
     let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), provider: provider)
     let call = VoiceCall(account: "+85212345678", number: "+8613800000000", incoming: true)
     bridge.current = call
     bridge.reportIncoming(call) {}
     XCTAssertEqual(provider.reports.first?.update.remoteHandle?.value, call.number)
-    XCTAssertTrue(provider.reports.first?.update.localizedCallerName?.contains(call.account) ?? false)
+    XCTAssertEqual(provider.reports.first?.update.localizedCallerName, call.number)
+    XCTAssertFalse(provider.reports.first?.update.localizedCallerName?.contains(call.account) ?? true)
   }
 
   func testLocalIncomingPreferenceDistinguishesUnsetAndNone() {
@@ -1312,6 +1313,15 @@ final class RunnerTests: XCTestCase {
     let stopped = expectation(description: "Segment finalized")
     audio.stopRecording { _ in stopped.fulfill() }
     wait(for: [stopped], timeout: 1)
+  }
+
+  func testCallKitDoesNotShowReceivingAccountWhenCallerIsUnknown() {
+    let provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), provider: provider)
+    let call = VoiceCall(account: "+85212345678", number: "", incoming: true)
+    bridge.current = call; bridge.reportIncoming(call) {}
+    XCTAssertEqual(provider.reports.first?.update.localizedCallerName, "Rindt")
+    XCTAssertFalse(provider.reports.first?.update.localizedCallerName?.contains(call.account) ?? true)
   }
 
   func testGeneratedRecordingIsReadableAndSupportedByQuickLook() throws {

@@ -1198,7 +1198,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     NSLog("Rindt CallKit incoming report started, applicationState=%ld", self.applicationState().rawValue)
     if current?.uuid == call.uuid { emitCall() }
     let update = CXCallUpdate(); update.remoteHandle = CXHandle(type: .phoneNumber, value: call.number.isEmpty ? "Rindt" : call.number)
-    update.localizedCallerName = call.number.isEmpty ? call.account : "\(call.number) → \(call.account)"
+    update.localizedCallerName = call.number.isEmpty ? "Rindt" : call.number
     update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false; update.hasVideo = false
     provider.reportNewIncomingCall(with: call.uuid, update: update) { [weak self] error in DispatchQueue.main.async {
       guard let self else { completion(); return }
