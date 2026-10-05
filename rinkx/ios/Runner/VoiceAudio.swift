@@ -6,36 +6,35 @@ import AudioToolbox
 class VoiceAudio {
   private let queue = DispatchQueue(label: "rinkx.audio")
   private let recordingCatalogQueue = DispatchQueue(label: "rinkx.recordings", qos: .utility)
-  private var engine: AVAudioEngine?
-  private var player: AVAudioPlayerNode?
-  private var tonePlayer: AVAudioPlayerNode?
+  private let graphFactory: () -> VoiceAudioGraph
+  private var graph: VoiceAudioGraph?
+  private var graphGeneration: UInt64 = 0
+  private var pendingRecovery: UInt64?
+  private var audioCallID: UUID?
   private let keypadSounds = KeypadSounds()
   private var queuedBuffers = 0
   private var muted = false
   private var recording: PCMRecording?
   private let recordingLibrary: RecordingLibrary
   private var diagnostics = VoiceAudioDiagnostics()
-  private var diagnosticObserver: NSObjectProtocol?
-  private var diagnosticObserverGeneration: UInt64 = 0
   var onRecordingFinished: (([String: Any]) -> Void)?
   /// Called on the audio queue, only while diagnostics are enabled for a call.
   var onDiagnosticEvent: ((String, String) -> Void)?
 
-  init(recordingsDirectory: URL? = nil) {
+  init(recordingsDirectory: URL? = nil, graphFactory: @escaping () -> VoiceAudioGraph = { VoiceAudioGraph() }) {
+    self.graphFactory = graphFactory
     recordingLibrary = RecordingLibrary(directory: recordingsDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true))
   }
-  var onPCM: ((Data) -> Void)?
-  var onError: ((Error) -> Void)?
-
-  deinit {
-    if let diagnosticObserver { NotificationCenter.default.removeObserver(diagnosticObserver) }
-  }
+  var onPCM: ((Data, UUID?) -> Void)?
+  var onError: ((Error, UUID?) -> Void)?
+  /// Runtime recovery is independent of optional diagnostic collection.
+  /// The bridge authorizes recovery only while this call owns an active session.
+  var onConfigurationChange: ((UInt64) -> Void)?
 
   /// Opt-in instrumentation only. This never starts or configures audio.
   func setDiagnosticsEnabled(_ enabled: Bool, completion: (() -> Void)? = nil) {
     queue.async { [self] in
       diagnostics.setEnabled(enabled)
-      updateDiagnosticObserver()
       completion?()
     }
   }
@@ -44,7 +43,6 @@ class VoiceAudio {
     queue.async { [self] in
       guard diagnostics.enabled else { return }
       diagnostics.begin(callID)
-      updateDiagnosticObserver()
     }
   }
 
@@ -52,8 +50,8 @@ class VoiceAudio {
   func diagnosticSnapshot(for callID: String, completion: @escaping ([String: Any]?) -> Void) {
     queue.async { [self] in
       guard var values = diagnostics.snapshot(for: callID) else { completion(nil); return }
-      values["engine_exists"] = engine != nil
-      values["engine_running"] = engine?.isRunning ?? false
+      values["engine_exists"] = graph != nil
+      values["engine_running"] = graph?.isRunning ?? false
       values["queued_buffers"] = queuedBuffers
       values["muted"] = muted
       let session = AVAudioSession.sharedInstance()
@@ -77,23 +75,6 @@ class VoiceAudio {
     }
   }
 
-  private func updateDiagnosticObserver() {
-    diagnosticObserverGeneration &+= 1
-    if let diagnosticObserver {
-      NotificationCenter.default.removeObserver(diagnosticObserver)
-      self.diagnosticObserver = nil
-    }
-    guard diagnostics.enabled, let engine else { return }
-    let generation = diagnosticObserverGeneration
-    diagnosticObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self, weak engine] _ in
-      self?.queue.async { [weak self, weak engine] in
-        guard let self, let engine, self.engine === engine,
-              self.diagnosticObserverGeneration == generation, self.diagnostics.active else { return }
-        if let callID = self.diagnostics.activeCallID { self.onDiagnosticEvent?(callID, "engine_configuration_changed") }
-      }
-    }
-  }
-
   var isSpeaker: Bool {
     AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
   }
@@ -108,88 +89,77 @@ class VoiceAudio {
     }
   }
 
-  func start(activate: Bool) {
+  func start(activate: Bool, callID: UUID? = nil) {
+    queue.async { [self] in audioCallID = callID; startGraph(activate: activate) }
+  }
+
+  func recoverConfiguration(_ generation: UInt64) {
     queue.async { [self] in
-      guard engine == nil else { return }
-      do {
-        let session = AVAudioSession.sharedInstance()
-        if activate {
-          try prepareSession()
-          try session.setActive(true)
-        }
-        let audio = AVAudioEngine()
-        let input = audio.inputNode
-        // Voice processing provides echo cancellation on device. Simulator
-        // hardware can reject it; ordinary audio remains usable in that case.
-        try? input.setVoiceProcessingEnabled(true)
-        let hardware = input.outputFormat(forBus: 0)
-        guard hardware.sampleRate > 0, hardware.channelCount > 0,
-              let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 8000, channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: hardware, to: wire),
-              let playback = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false) else {
-          throw NSError(domain: "RindtAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风音频设备"])
-        }
-        let output = AVAudioPlayerNode()
-        audio.attach(output)
-        audio.connect(output, to: audio.mainMixerNode, format: playback)
-        let tone = AVAudioPlayerNode()
-        audio.attach(tone)
-        audio.connect(tone, to: audio.mainMixerNode, format: playback)
-        input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { [weak self, weak audio] buffer, _ in
-          let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 8000 / hardware.sampleRate)) + 16
-          guard let converted = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
-          var supplied = false
-          var failure: NSError?
-          converter.convert(to: converted, error: &failure) { _, status in
-            if supplied { status.pointee = .noDataNow; return nil }
-            supplied = true; status.pointee = .haveData; return buffer
-          }
-          guard failure == nil, converted.frameLength > 0,
-                let samples = converted.int16ChannelData?[0] else { return }
-          let data = Data(bytes: samples, count: Int(converted.frameLength) * 2)
-          self?.queue.async { [weak self, weak audio] in
-            guard let self, self.engine != nil else { return }
-            if self.diagnostics.active, let audio, self.engine === audio {
-              self.diagnostics.recordPCM(data, input: true)
-            }
-            let transmitted = self.muted ? Data(count: data.count) : data
-            self.recording?.write(transmitted, channel: 0)
-            self.onPCM?(transmitted)
-          }
-        }
-        audio.prepare()
-        do { try audio.start() } catch { input.removeTap(onBus: 0); throw error }
-        output.play()
-        engine = audio; player = output; tonePlayer = tone
-        if diagnostics.active {
-          diagnostics.invalidateEngineCallbacks()
-          diagnostics.record(.engineStarts)
-          if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_started") }
-        }
-        if diagnostics.enabled { updateDiagnosticObserver() }
-      } catch {
-        if diagnostics.active {
-          diagnostics.recordFailure(error)
-          if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_failed") }
-        }
-        onError?(error)
+      guard graph != nil, graphGeneration == generation else { return }
+      pendingRecovery = nil
+      // CallKit retains ownership of activation and the user's current route.
+      startGraph(activate: false)
+    }
+  }
+
+  private func startGraph(activate: Bool) {
+    guard graph?.isRunning != true else { return }
+    let callID = audioCallID
+    do {
+      if activate {
+        try prepareSession()
+        try AVAudioSession.sharedInstance().setActive(true)
       }
+      let isNewGraph = graph == nil
+      let current = graph ?? graphFactory()
+      graph = current
+      graphGeneration &+= 1
+      let generation = graphGeneration
+      pendingRecovery = nil; queuedBuffers = 0
+      diagnostics.invalidateEngineCallbacks()
+      if isNewGraph { current.onConfigurationChange = { [weak self, weak current] in
+        // AVAudioEngine posts from an internal queue. Never tear down or
+        // reconnect its nodes synchronously inside that notification.
+        self?.queue.async { [weak self, weak current] in
+          guard let self, let current, self.graph === current else { return }
+          let generation = self.graphGeneration
+          if let callID = self.diagnostics.activeCallID { self.onDiagnosticEvent?(callID, "engine_configuration_changed") }
+          guard !current.isRunning, self.pendingRecovery != generation else { return }
+          self.pendingRecovery = generation
+          self.onConfigurationChange?(generation)
+        }
+      } }
+      try current.start { [weak self, weak current] data in
+        self?.queue.async { [weak self, weak current] in
+          guard let self, let current, self.graph === current,
+                self.graphGeneration == generation else { return }
+          if self.diagnostics.active { self.diagnostics.recordPCM(data, input: true) }
+          let transmitted = self.muted ? Data(count: data.count) : data
+          self.recording?.write(transmitted, channel: 0)
+          self.onPCM?(transmitted, callID)
+        }
+      }
+      if diagnostics.active {
+        diagnostics.record(.engineStarts)
+        if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_started") }
+      }
+    } catch {
+      let failed = graph
+      graph = nil; graphGeneration &+= 1; pendingRecovery = nil; queuedBuffers = 0
+      diagnostics.invalidateEngineCallbacks(); failed?.stop()
+      if diagnostics.active {
+        diagnostics.recordFailure(error)
+        if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_failed") }
+      }
+      onError?(error, callID)
     }
   }
 
   func playDialTone(_ digit: String, inCall: Bool) {
     queue.async { [self] in
       guard let samples = KeypadSounds.samples(digit) else { return }
-      if let engine, engine.isRunning, let tonePlayer,
-         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false),
-         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
-         let output = buffer.floatChannelData?[0] {
-        buffer.frameLength = buffer.frameCapacity
-        for (index, sample) in samples.enumerated() { output[index] = Float(sample) / 32768 }
-        tonePlayer.stop(); tonePlayer.scheduleBuffer(buffer); tonePlayer.play()
-      } else if !inCall {
-        keypadSounds.play(digit, samples: samples)
-      }
+      if let graph, graph.isRunning { graph.playTone(samples) }
+      else if !inCall { keypadSounds.play(digit, samples: samples) }
     }
   }
 
@@ -197,31 +167,23 @@ class VoiceAudio {
     queue.async { [self] in
       if diagnostics.active {
         diagnostics.recordPCM(data, input: false)
-        if player == nil { diagnostics.record(.dropsNoPlayer) }
+        if graph == nil { diagnostics.record(.dropsNoPlayer) }
         else if data.count % 2 == 0, !data.isEmpty, queuedBuffers >= 25 { diagnostics.record(.dropsQueueFull) }
       }
-      guard let player, data.count % 2 == 0, !data.isEmpty else { return }
+      guard let graph, data.count % 2 == 0, !data.isEmpty else { return }
       recording?.write(data, channel: 1)
-      // Bound playback latency after a stalled network or interrupted audio route.
-      guard queuedBuffers < 25,
-            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false),
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
-            let samples = buffer.floatChannelData?[0] else { return }
-      buffer.frameLength = buffer.frameCapacity
-      data.withUnsafeBytes { raw in
-        for index in 0..<Int(buffer.frameLength) {
-          let lo = UInt16(raw[index * 2]), hi = UInt16(raw[index * 2 + 1]) << 8
-          samples[index] = Float(Int16(bitPattern: lo | hi)) / 32768
-        }
-      }
+      guard graph.isRunning, queuedBuffers < 25 else { return }
+      let generation = graphGeneration
       queuedBuffers += 1
       let diagnosticGeneration = diagnostics.active ? diagnostics.playbackScheduled() : nil
-      player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-        self?.queue.async { [weak self] in
-          self?.queuedBuffers = max(0, (self?.queuedBuffers ?? 1) - 1)
-          if let self, self.diagnostics.active { self.diagnostics.playbackCompleted(generation: diagnosticGeneration) }
+      let scheduled = graph.play(data) { [weak self, weak graph] in
+        self?.queue.async { [weak self, weak graph] in
+          guard let self, let graph, self.graph === graph, self.graphGeneration == generation else { return }
+          self.queuedBuffers = max(0, self.queuedBuffers - 1)
+          if self.diagnostics.active { self.diagnostics.playbackCompleted(generation: diagnosticGeneration) }
         }
       }
+      if !scheduled { queuedBuffers = max(0, queuedBuffers - 1) }
     }
   }
 
@@ -271,19 +233,108 @@ class VoiceAudio {
   func stop(deactivate: Bool) {
     queue.async { [self] in
       _ = finishRecording()
-      let hadEngine = engine != nil
-      engine?.inputNode.removeTap(onBus: 0)
-      player?.stop(); tonePlayer?.stop(); engine?.stop(); engine = nil; player = nil; tonePlayer = nil; queuedBuffers = 0
+      let previous = graph
+      graphGeneration &+= 1; pendingRecovery = nil; audioCallID = nil; graph = nil; queuedBuffers = 0
+      diagnostics.invalidateEngineCallbacks()
+      previous?.stop()
       if deactivate { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
-      if diagnostics.active {
-        diagnostics.invalidateEngineCallbacks()
-        if hadEngine {
-          diagnostics.record(.engineStops)
-          if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_stopped") }
-        }
+      if diagnostics.active, previous != nil {
+        diagnostics.record(.engineStops)
+        if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_stopped") }
       }
-      if diagnostics.enabled { updateDiagnosticObserver() }
     }
+  }
+
+}
+
+/// The AVAudioEngine and its nodes survive a configuration change together.
+/// Re-enabling voice processing on a new engine can itself change the hardware
+/// format again; only the capture tap/converter are rebuilt during recovery.
+class VoiceAudioGraph {
+  private lazy var engine = AVAudioEngine()
+  private let player = AVAudioPlayerNode()
+  private let tone = AVAudioPlayerNode()
+  private var configured = false
+  private var tapInstalled = false
+  private var observer: NSObjectProtocol?
+  var onConfigurationChange: (() -> Void)?
+
+  var isRunning: Bool { engine.isRunning }
+
+  deinit {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+  }
+
+  func start(onPCM: @escaping (Data) -> Void) throws {
+    let input = engine.inputNode
+    if !configured {
+      observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in self?.onConfigurationChange?() }
+      try? input.setVoiceProcessingEnabled(true)
+      guard let playback = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false) else { throw unavailableInput() }
+      engine.attach(player); engine.attach(tone)
+      // Leave mainMixer -> output implicit: AVAudioEngine updates that format
+      // automatically on restart as the hardware changes sample rate/channels.
+      engine.connect(player, to: engine.mainMixerNode, format: playback)
+      engine.connect(tone, to: engine.mainMixerNode, format: playback)
+      configured = true
+    }
+    engine.stop(); player.stop(); tone.stop()
+    if tapInstalled { input.removeTap(onBus: 0); tapInstalled = false }
+    let hardware = input.outputFormat(forBus: 0)
+    guard hardware.sampleRate > 0, hardware.channelCount > 0,
+          let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 8000, channels: 1, interleaved: true),
+          let converter = AVAudioConverter(from: hardware, to: wire) else { throw unavailableInput() }
+    input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { buffer, _ in
+      let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 8000 / hardware.sampleRate)) + 16
+      guard let converted = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
+      var supplied = false
+      var failure: NSError?
+      converter.convert(to: converted, error: &failure) { _, status in
+        if supplied { status.pointee = .noDataNow; return nil }
+        supplied = true; status.pointee = .haveData; return buffer
+      }
+      guard failure == nil, converted.frameLength > 0, let samples = converted.int16ChannelData?[0] else { return }
+      onPCM(Data(bytes: samples, count: Int(converted.frameLength) * 2))
+    }
+    tapInstalled = true
+    engine.prepare()
+    do { try engine.start() }
+    catch { input.removeTap(onBus: 0); tapInstalled = false; throw error }
+    player.play()
+  }
+
+  private func unavailableInput() -> Error {
+    NSError(domain: "RindtAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有可用的麦克风音频设备"])
+  }
+
+  func play(_ data: Data, completion: @escaping () -> Void) -> Bool {
+    guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false),
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
+          let samples = buffer.floatChannelData?[0] else { return false }
+    buffer.frameLength = buffer.frameCapacity
+    data.withUnsafeBytes { raw in
+      for index in 0..<Int(buffer.frameLength) {
+        let lo = UInt16(raw[index * 2]), hi = UInt16(raw[index * 2 + 1]) << 8
+        samples[index] = Float(Int16(bitPattern: lo | hi)) / 32768
+      }
+    }
+    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in completion() }
+    return true
+  }
+
+  func playTone(_ samples: [Int16]) {
+    guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 8000, channels: 1, interleaved: false),
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+          let output = buffer.floatChannelData?[0] else { return }
+    buffer.frameLength = buffer.frameCapacity
+    for (index, sample) in samples.enumerated() { output[index] = Float(sample) / 32768 }
+    tone.stop(); tone.scheduleBuffer(buffer); tone.play()
+  }
+
+  func stop() {
+    if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
+    if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+    player.stop(); tone.stop(); engine.stop()
   }
 }
 

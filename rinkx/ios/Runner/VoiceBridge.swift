@@ -51,6 +51,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private var recordingShare: UIActivityViewController?
   private var answerAction: CXAnswerCallAction?
   private var didActivate = false
+  private var audioInterrupted = false
   private let diagnosticStore: CallDiagnosticStore
   private let diagnosticDefaults: UserDefaults
   private(set) var diagnosticsEnabled: Bool
@@ -96,6 +97,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       guard let self, self.current?.uuid.uuidString == callID else { return }
       self.captureCallDiagnostics(stage)
     } }
+    audio.onConfigurationChange = { [weak self] generation in DispatchQueue.main.async {
+      guard let self, let call = self.current, self.canRunCallAudio(call) else { return }
+      // VoiceAudio checks this engine generation again on its own queue. A
+      // hangup/deactivation between these two queues must invalidate recovery.
+      self.audio.recoverConfiguration(generation)
+    } }
     backend.onEvent = { [weak self] value in
       var event = value; event["_source"] = "server"; self?.event(event)
     }
@@ -111,24 +118,24 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       }
       self.emit("recordingSaved", item)
     } }
-    audio.onPCM = { [weak self] pcm in DispatchQueue.main.async {
-      guard let self, let call = self.current, call.state == "connected" else { return }
+    audio.onPCM = { [weak self] pcm, callID in DispatchQueue.main.async {
+      guard let self, let call = self.current, call.uuid == callID, call.state == "connected" else { return }
       if self.diagnosticsEnabled { call.diagnosticTxAttempts += 1; call.diagnosticTxBytes += pcm.count }
       self.command("call_audio", extra: ["audio": pcm.base64EncodedString()])
     } }
-    audio.onError = { [weak self] error in DispatchQueue.main.async {
-      guard let self else { return }
+    audio.onError = { [weak self] error, callID in DispatchQueue.main.async {
+      guard let self, self.current?.uuid == callID, callID != nil else { return }
       self.command("hangup_call"); self.endCall(reason: error.localizedDescription)
     } }
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
       self.captureCallDiagnostics(type == AVAudioSession.InterruptionType.began.rawValue ? "interruption_began" : "interruption_ended")
-      if type == AVAudioSession.InterruptionType.began.rawValue { self.closeRecordingPresentation(); self.audio.stop(deactivate: false) }
-      else if let call = self.current, call.state == "connected" {
+      if type == AVAudioSession.InterruptionType.began.rawValue {
+        self.audioInterrupted = self.current != nil
+        self.closeRecordingPresentation(); self.audio.stop(deactivate: false)
+      } else {
         let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-        if options.contains(.shouldResume), !call.systemReported || self.didActivate {
-          self.audio.start(activate: !call.systemReported)
-        }
+        if options.contains(.shouldResume) { self.audioInterrupted = false; self.startCallAudioIfAllowed() }
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -164,6 +171,21 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     guard let call = current else { return }
     let speaker = audio.isSpeaker
     if call.speaker != speaker { call.speaker = speaker; emitCall() }
+  }
+
+  private func canRunCallAudio(_ call: VoiceCall) -> Bool {
+    guard current === call, call.state != "ended", !audioInterrupted else { return false }
+    if call.systemReported { return didActivate }
+    // A pending CallKit presentation/transaction has not granted the app its
+    // own audio session. A real fallback must already have dialled or answered.
+    guard call.pendingSystemReports == 0 else { return false }
+    if call.incoming { return ["connecting", "connected"].contains(call.state) }
+    return call.dialSent && ["dialing", "ringing", "connecting", "connected"].contains(call.state)
+  }
+
+  private func startCallAudioIfAllowed() {
+    guard let call = current, canRunCallAudio(call) else { return }
+    audio.start(activate: !call.systemReported, callID: call.uuid)
   }
 
   func start() {
@@ -1107,7 +1129,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       answerAction?.fulfill(); answerAction = nil
       if call.mediaRoute == .direct { sendDirectMedia("call_media_accept", call: call) }
       if call.systemReported && !call.incoming { provider?.reportOutgoingCall(with: call.uuid, connectedAt: Date()) }
-      if !call.systemReported || didActivate { audio.start(activate: !call.systemReported) }
+      startCallAudioIfAllowed()
     case "ended": endCall(reason: event["reason"] as? String); return
     default:
       if !state.isEmpty { endCall(reason: event["error"] as? String ?? state); return }
@@ -1265,7 +1287,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
     diagnosticTasks.forEach { $0.cancel() }; diagnosticTasks.removeAll()
-    audio.stop(deactivate: !call.systemReported); audio.setMuted(false); current = nil
+    audio.stop(deactivate: !call.systemReported); audio.setMuted(false); audioInterrupted = false; current = nil
     if localSessions[call.account] != nil { releaseLocalAccount(call.account) }
   }
   private func rememberEndedCall(_ call: VoiceCall) {
@@ -1348,6 +1370,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
         self.emitBackendStatus(["callkitErrorCode": "callkit_unavailable"])
       }
       if call.systemReported { self.acknowledgeCallDelivery(call) }
+      // Activation or a connected event can arrive before this completion.
+      // Recheck once presentation succeeds or finally falls back to the app.
+      if self.current === call, ["connecting", "connected"].contains(call.state) {
+        self.startCallAudioIfAllowed()
+      }
       if self.current?.uuid == call.uuid { self.emitCall() }; completion()
     } }
   }
@@ -1398,7 +1425,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     guard let callAction = action as? CXCallAction, current?.uuid == callAction.callUUID else { return }
     command("hangup_call"); endCall(reason: "系统通话操作超时")
   }
-  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if diagnosticsEnabled { current?.diagnosticActivationCount += 1 }; captureCallDiagnostics("callkit_activated"); if current != nil { audio.start(activate: false); refreshAudioRoute() } }
+  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    didActivate = true; audioInterrupted = false
+    if diagnosticsEnabled { current?.diagnosticActivationCount += 1 }
+    captureCallDiagnostics("callkit_activated")
+    if let call = current, canRunCallAudio(call) { audio.start(activate: false, callID: call.uuid); refreshAudioRoute() }
+  }
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { didActivate = false; if diagnosticsEnabled { current?.diagnosticDeactivationCount += 1 }; captureCallDiagnostics("callkit_deactivated"); audio.stop(deactivate: false) }
 
   func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {

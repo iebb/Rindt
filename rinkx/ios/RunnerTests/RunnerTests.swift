@@ -196,9 +196,123 @@ final class RunnerTests: XCTestCase {
     resume()
     XCTAssertEqual(audio.starts, [false])
     call.systemReported = false
+    call.dialSent = true
     resume()
     XCTAssertEqual(audio.starts, [false, true], "Direct calls still resume their own session")
     XCTAssertEqual(audio.preparations, 0)
+  }
+
+  func testAudioConfigurationRecoveryRequiresActiveCallKitAndIgnoresLateEvents() throws {
+    let suite = "rindt-audio-recovery-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(diagnosticDefaults: defaults, backend: JochenClient(configuration: [:]), audio: audio)
+    let call = VoiceCall(account: "test", number: "+85212345678", incoming: true)
+    call.id = "recovery-call"; call.state = "connected"; call.systemReported = true
+    bridge.current = call
+    let provider = IncomingProviderSpy()
+    defer { provider.invalidate() }
+    XCTAssertFalse(bridge.diagnosticsEnabled)
+    audio.onConfigurationChange?(10)
+    drainMainQueue()
+    XCTAssertTrue(audio.recoveries.isEmpty)
+    bridge.provider(provider, didActivate: AVAudioSession.sharedInstance())
+    audio.onConfigurationChange?(11)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [11], "Recovery must work even with diagnostics disabled")
+    XCTAssertEqual(audio.starts, [false])
+    bridge.provider(provider, didDeactivate: AVAudioSession.sharedInstance())
+    audio.onConfigurationChange?(12)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [11])
+    bridge.provider(provider, didActivate: AVAudioSession.sharedInstance())
+    audio.onConfigurationChange?(13)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [11, 13])
+    // The main-queue callback was posted before hangup, but arrives afterward.
+    audio.onConfigurationChange?(14)
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
+    drainMainQueue()
+    XCTAssertNil(bridge.current)
+    XCTAssertEqual(audio.recoveries, [11, 13])
+    XCTAssertEqual(audio.preparations, 0)
+    XCTAssertTrue(audio.speakerRequests.isEmpty)
+  }
+
+  func testConnectedEventDuringPendingSystemReportCannotStartFallbackSession() {
+    let audio = AudioSpy(), provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio, provider: provider, calls: CallControllerSpy())
+    let call = VoiceCall(account: "test", number: "+85212345678", incoming: true)
+    call.id = "pending-report"; bridge.current = call
+    bridge.reportIncoming(call) {}
+    XCTAssertEqual(call.pendingSystemReports, 1)
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected"])
+    audio.onConfigurationChange?(20)
+    drainMainQueue()
+    XCTAssertTrue(audio.starts.isEmpty)
+    XCTAssertTrue(audio.recoveries.isEmpty)
+    bridge.provider(provider, didActivate: AVAudioSession.sharedInstance())
+    XCTAssertTrue(audio.starts.isEmpty, "Wait for the matching system report rather than activating an app session")
+    provider.reports[0].completion(nil)
+    drainMainQueue()
+    XCTAssertTrue(call.systemReported)
+    XCTAssertEqual(audio.starts, [false], "A report completing after activation must catch up without setActive(true)")
+    audio.onConfigurationChange?(21)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [21])
+    provider.invalidate()
+  }
+
+  func testAudioRecoveryForFallbackRequiresDialSentOrAnsweredIncomingCall() {
+    let audio = AudioSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio)
+    let outgoing = VoiceCall(account: "test", number: "+85212345678", incoming: false)
+    outgoing.id = "outgoing-recovery"; bridge.current = outgoing
+    audio.onConfigurationChange?(30)
+    drainMainQueue()
+    XCTAssertTrue(audio.recoveries.isEmpty, "An outgoing CallKit transaction has not dialled yet")
+    outgoing.dialSent = true
+    for state in ["dialing", "ringing", "connecting", "connected"] {
+      outgoing.state = state
+      audio.onConfigurationChange?(31)
+      drainMainQueue()
+    }
+    XCTAssertEqual(audio.recoveries, [31, 31, 31, 31])
+    let incoming = VoiceCall(account: "test", number: "+85212345678", incoming: true)
+    bridge.current = incoming
+    audio.onConfigurationChange?(32)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries.count, 4, "An unanswered in-app invitation cannot start audio")
+    incoming.state = "connecting"
+    audio.onConfigurationChange?(33)
+    drainMainQueue()
+    incoming.state = "connected"
+    audio.onConfigurationChange?(34)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [31, 31, 31, 31, 33, 34])
+    XCTAssertTrue(audio.starts.isEmpty, "Recovery must use its generation API, not activate a new session")
+  }
+
+  func testFailedIncomingSystemReportStartsFallbackOnlyAfterReportCompletes() {
+    let audio = AudioSpy(), provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio, provider: provider, calls: CallControllerSpy())
+    let call = VoiceCall(account: "test", number: "+85212345678", incoming: true)
+    call.id = "failed-report"; call.state = "connected"; bridge.current = call
+    bridge.reportIncoming(call) {}
+    audio.onConfigurationChange?(40)
+    drainMainQueue()
+    XCTAssertTrue(audio.starts.isEmpty)
+    XCTAssertTrue(audio.recoveries.isEmpty)
+    provider.reports[0].completion(NSError(domain: "test", code: 1))
+    drainMainQueue()
+    XCTAssertEqual(call.pendingSystemReports, 0)
+    XCTAssertFalse(call.systemReported)
+    XCTAssertEqual(audio.starts, [true])
+    audio.onConfigurationChange?(41)
+    drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [41])
+    provider.invalidate()
   }
 
   func testKeypadFeedbackDoesNotConfigureOrActivateCallAudio() {
@@ -731,7 +845,7 @@ final class RunnerTests: XCTestCase {
       XCTAssertEqual(call.mediaRoute, .relay)
       bridge.event(mediaOffer(for: call))
       XCTAssertTrue(media.starts.isEmpty, "A server offer must never start phone-only media now")
-      let pcm = Data([1, 2]); audio.onPCM?(pcm); drainMainQueue()
+      let pcm = Data([1, 2]); audio.onPCM?(pcm, call.uuid); drainMainQueue()
       XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
       XCTAssertFalse(backend.sent.contains { $0["media_mode"] as? String == "direct_mobile" })
     }
@@ -1037,7 +1151,7 @@ final class RunnerTests: XCTestCase {
     bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected"])
     XCTAssertEqual(call.mediaRoute, .relay)
     let pcm = Data([1, 2])
-    audio.onPCM?(pcm); drainMainQueue()
+    audio.onPCM?(pcm, call.uuid); drainMainQueue()
     XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
     bridge.event(["type": "call_audio", "account": call.account, "call_id": call.id, "audio": pcm.base64EncodedString()])
     XCTAssertEqual(audio.received, [pcm])
@@ -1856,13 +1970,15 @@ private final class AudioSpy: VoiceAudio {
   var speakerOutput = false
   var speakerRequests: [Bool] = []
   var starts: [Bool] = []
+  var recoveries: [UInt64] = []
   var preparations = 0
   var tones: [(String, Bool)] = []
   var received: [Data] = []
   override func receive(_ data: Data) { received.append(data) }
   override var isSpeaker: Bool { speakerOutput }
   override func prepareSession() throws { preparations += 1 }
-  override func start(activate: Bool) { starts.append(activate) }
+  override func start(activate: Bool, callID: UUID? = nil) { starts.append(activate) }
+  override func recoverConfiguration(_ generation: UInt64) { recoveries.append(generation) }
   override func stop(deactivate: Bool) {}
   override func setSpeaker(_ value: Bool) throws { speakerRequests.append(value) }
   override func playDialTone(_ digit: String, inCall: Bool) { tones.append((digit, inCall)) }
@@ -1908,4 +2024,175 @@ private final class RecordingCallbackAudio: VoiceAudio {
   override func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<RecordingSegment, Error>) -> Void) { self.metadata = metadata; startCompletion = completion }
   override func stopRecording(id: String? = nil, completion: @escaping (String?) -> Void) { stopCompletion = completion }
   override func stop(deactivate: Bool) {}
+}
+
+extension RunnerTests {
+  private func drainAudio(_ audio: VoiceAudio) {
+    let done = expectation(description: "Audio queue drained")
+    audio.diagnosticSnapshot(for: "queue-barrier") { _ in done.fulfill() }
+    wait(for: [done], timeout: 2)
+  }
+
+  func testStoppedAudioGraphRecoversSameInstanceWithoutDiagnostics() throws {
+    let graph = RecoveryAudioGraph()
+    var factories = 0
+    let audio = VoiceAudio(graphFactory: { factories += 1; return graph })
+    let callID = UUID()
+    var recovery: [UInt64] = [], captured: [Data] = [], owners: [UUID?] = []
+    audio.onConfigurationChange = { recovery.append($0) }
+    audio.onPCM = { captured.append($0); owners.append($1) }
+    audio.start(activate: false, callID: callID); drainAudio(audio)
+    let oldTap = try XCTUnwrap(graph.taps.first)
+    XCTAssertEqual(factories, 1); XCTAssertEqual(graph.starts, 1)
+    for _ in 0..<25 { audio.receive(Data([1, 0])) }
+    drainAudio(audio)
+    XCTAssertEqual(graph.scheduled.count, 25)
+    let oldPlayback = graph.scheduled
+    graph.running = false
+    graph.onConfigurationChange?(); graph.onConfigurationChange?()
+    drainAudio(audio)
+    XCTAssertEqual(recovery.count, 1, "Duplicate notifications should coalesce while awaiting authorization")
+    audio.receive(Data([2, 0])); drainAudio(audio)
+    XCTAssertEqual(graph.scheduled.count, 25, "Do not add playback to a stopped engine")
+    audio.recoverConfiguration(try XCTUnwrap(recovery.first)); drainAudio(audio)
+    XCTAssertTrue(graph.isRunning); XCTAssertEqual(factories, 1); XCTAssertEqual(graph.starts, 2)
+    XCTAssertNil(audioDiagnosticSnapshot(audio, callID: callID.uuidString), "Recovery does not require diagnostic collection")
+    oldTap(Data([9, 0])); graph.taps.last?(Data([7, 0])); drainAudio(audio)
+    XCTAssertEqual(captured, [Data([7, 0])]); XCTAssertEqual(owners, [callID])
+    for _ in 0..<25 { audio.receive(Data([3, 0])) }
+    drainAudio(audio)
+    XCTAssertEqual(graph.scheduled.count, 50)
+    oldPlayback.forEach { $0() }; drainAudio(audio)
+    audio.receive(Data([4, 0])); drainAudio(audio)
+    XCTAssertEqual(graph.scheduled.count, 50, "Old completions must not reduce the new queue count")
+    graph.scheduled.last?(); drainAudio(audio)
+    audio.receive(Data([5, 0])); drainAudio(audio)
+    XCTAssertEqual(graph.scheduled.count, 51, "Playback resumes after a current completion")
+    graph.onConfigurationChange?(); drainAudio(audio)
+    XCTAssertEqual(recovery.count, 1, "A late notification cannot restart a healthy graph")
+    audio.stop(deactivate: false); drainAudio(audio)
+  }
+
+  func testConfigurationChangeDuringFirstStartAndStopInvalidatesRecovery() throws {
+    let first = RecoveryAudioGraph(), second = RecoveryAudioGraph()
+    first.stopDuringNextStart = true
+    var graphs = [first, second], requests: [UInt64] = []
+    let audio = VoiceAudio(graphFactory: { graphs.removeFirst() })
+    audio.onConfigurationChange = { requests.append($0) }
+    audio.start(activate: false); drainAudio(audio); drainAudio(audio)
+    XCTAssertFalse(first.isRunning); XCTAssertEqual(requests.count, 1)
+    let oldRequest = try XCTUnwrap(requests.first)
+    audio.recoverConfiguration(oldRequest); drainAudio(audio)
+    XCTAssertTrue(first.isRunning); XCTAssertEqual(first.starts, 2)
+    let oldNotification = first.onConfigurationChange
+    audio.stop(deactivate: false); drainAudio(audio)
+    audio.recoverConfiguration(oldRequest); drainAudio(audio)
+    XCTAssertEqual(first.starts, 2)
+    audio.start(activate: false); drainAudio(audio)
+    oldNotification?(); audio.recoverConfiguration(oldRequest); drainAudio(audio)
+    XCTAssertEqual(second.starts, 1); XCTAssertEqual(requests.count, 1)
+    // The connected callback also repairs a stopped engine if a notification
+    // was missed, rather than treating a non-nil object as healthy.
+    second.running = false
+    audio.start(activate: false); drainAudio(audio)
+    XCTAssertEqual(second.starts, 2)
+    audio.start(activate: false); drainAudio(audio)
+    XCTAssertEqual(second.starts, 2)
+    audio.stop(deactivate: false); drainAudio(audio)
+  }
+
+  func testAudioRecoveryKeepsRecordingSegmentAndMuteAndReportsStartFailure() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let graph = RecoveryAudioGraph()
+    let audio = VoiceAudio(recordingsDirectory: directory, graphFactory: { graph })
+    let callID = UUID()
+    var requests: [UInt64] = [], captured: [Data] = [], finished: [String] = [], errors: [UUID?] = []
+    audio.onConfigurationChange = { requests.append($0) }
+    audio.onPCM = { data, _ in captured.append(data) }
+    audio.onError = { _, owner in errors.append(owner) }
+    audio.onRecordingFinished = { if let id = $0["id"] as? String { finished.append(id) } }
+    audio.start(activate: false, callID: callID); drainAudio(audio)
+    let started = expectation(description: "Recording segment started")
+    var segment: RecordingSegment?
+    audio.startRecording { segment = try? $0.get(); started.fulfill() }
+    wait(for: [started], timeout: 1)
+    let id = try XCTUnwrap(segment?.id)
+    audio.setMuted(true); drainAudio(audio)
+    graph.taps.last?(Data([7, 0])); audio.receive(Data([8, 0])); drainAudio(audio)
+    graph.running = false; graph.onConfigurationChange?(); drainAudio(audio)
+    audio.recoverConfiguration(try XCTUnwrap(requests.last)); drainAudio(audio)
+    graph.taps.last?(Data([9, 0])); audio.receive(Data([10, 0])); drainAudio(audio)
+    XCTAssertEqual(captured, [Data([0, 0]), Data([0, 0])]); XCTAssertTrue(finished.isEmpty)
+    let duplicate = expectation(description: "Original recording preserved")
+    audio.startRecording { result in XCTAssertEqual(try? result.get().id, id); duplicate.fulfill() }
+    wait(for: [duplicate], timeout: 1)
+    graph.running = false; graph.onConfigurationChange?(); drainAudio(audio)
+    graph.failNextStart = true
+    audio.recoverConfiguration(try XCTUnwrap(requests.last)); drainAudio(audio)
+    XCTAssertEqual(errors, [callID]); XCTAssertFalse(graph.isRunning)
+    audio.stop(deactivate: false); drainAudio(audio)
+    XCTAssertEqual(finished, [id])
+    XCTAssertGreaterThan(try Data(contentsOf: directory.appendingPathComponent(id)).count, 44)
+  }
+
+  func testAudioInterruptionBlocksConnectedAndConfigurationCallbacksUntilResume() {
+    let audio = AudioSpy()
+    let subject = VoiceBridge(audio: audio)
+    let call = VoiceCall(account: "fixture", number: "+85212345678", incoming: true)
+    call.id = "interrupted"; call.state = "ringing"; call.systemReported = true; subject.current = call
+    let provider = IncomingProviderSpy()
+    defer { provider.invalidate() }
+    subject.provider(provider, didActivate: AVAudioSession.sharedInstance())
+    XCTAssertEqual(audio.starts, [false])
+    NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+    subject.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected"])
+    audio.onConfigurationChange?(4); drainMainQueue()
+    XCTAssertEqual(audio.starts, [false]); XCTAssertTrue(audio.recoveries.isEmpty)
+    NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue])
+    audio.onConfigurationChange?(5); drainMainQueue()
+    XCTAssertTrue(audio.recoveries.isEmpty)
+    NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue, AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+    XCTAssertEqual(audio.starts, [false, false])
+    audio.onConfigurationChange?(6); drainMainQueue()
+    XCTAssertEqual(audio.recoveries, [6])
+  }
+
+  func testOldAudioErrorAndPCMCannotAffectReplacementCallOnMainQueue() {
+    let audio = AudioSpy(), backend = MediaBackendSpy()
+    let bridge = VoiceBridge(backend: backend, audio: audio)
+    let first = VoiceCall(account: "fixture", number: "+85212345678", incoming: true)
+    first.id = "first"; first.state = "connected"; bridge.current = first
+    audio.onPCM?(Data([1, 0]), first.uuid)
+    audio.onError?(NSError(domain: "AudioFixture", code: -1), first.uuid)
+    let second = VoiceCall(account: first.account, number: first.number, incoming: true)
+    second.id = "second"; second.state = "connected"; bridge.current = second
+    drainMainQueue()
+    XCTAssertTrue(bridge.current === second); XCTAssertTrue(backend.sent.isEmpty)
+    audio.onPCM?(Data([2, 0]), second.uuid); drainMainQueue()
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "call_audio")
+    audio.onError?(NSError(domain: "AudioFixture", code: -1), second.uuid); drainMainQueue()
+    XCTAssertNil(bridge.current); XCTAssertEqual(backend.sent.last?["type"] as? String, "hangup_call")
+  }
+}
+
+private final class RecoveryAudioGraph: VoiceAudioGraph {
+  var running = false
+  var starts = 0
+  var stopDuringNextStart = false
+  var failNextStart = false
+  var taps: [(Data) -> Void] = []
+  var scheduled: [() -> Void] = []
+  override var isRunning: Bool { running }
+  override func start(onPCM: @escaping (Data) -> Void) throws {
+    starts += 1
+    if failNextStart { failNextStart = false; throw NSError(domain: "AudioFixture", code: -1) }
+    taps.append(onPCM); running = true
+    if stopDuringNextStart { stopDuringNextStart = false; running = false; onConfigurationChange?() }
+  }
+  override func play(_ data: Data, completion: @escaping () -> Void) -> Bool {
+    scheduled.append(completion); return true
+  }
+  override func playTone(_ samples: [Int16]) {}
+  override func stop() { running = false }
 }
