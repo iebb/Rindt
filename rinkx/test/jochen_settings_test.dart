@@ -288,6 +288,9 @@ void main() {
       ];
       await openSettings(tester, state);
       await tapAction(tester, 'Sync server accounts');
+      await tester.tap(find.byType(CupertinoSwitch).at(1));
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
       expect(requests, hasLength(1));
       expect(requests.single.method, 'GET');
       expect(state.accounts.map((account) => account.mobile), [

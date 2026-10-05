@@ -25,6 +25,45 @@ void main() {
   );
 
   test(
+    'stable SMS identity merges local and server replay without losing read state',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final vault = Vault();
+      await vault.saveMessage('+8613800000001', {
+        'messageId': 'local-index-0',
+        'messageKey': 'stable',
+        'text': 'hello',
+        'read': true,
+      });
+      await vault.saveMessage('+8613800000001', {
+        'messageId': 'server-index-1',
+        'messageKey': 'stable',
+        'text': 'hello',
+        'read': false,
+      });
+      await vault.saveMessage('+8613800000001', {
+        'messageId': 'server-index-1',
+        'text': 'hello',
+        'read': false,
+      });
+      final rows = await vault.loadMessages('+8613800000001');
+      expect(rows, hasLength(1));
+      expect(rows.single['messageId'], 'local-index-0');
+      expect(rows.single['messageKey'], 'stable');
+      expect(rows.single['read'], true);
+      await vault.saveMessage('+8613800000002', {
+        'messageId': 'server-index-1',
+        'messageKey': 'stable',
+        'text': 'other number',
+      });
+      expect(
+        (await vault.loadMessages('+8613800000002')).single['text'],
+        'other number',
+      );
+    },
+  );
+
+  test(
     'account identity includes country code without changing API fields',
     () {
       const formatted = SavedAccount(

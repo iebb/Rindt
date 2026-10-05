@@ -13,21 +13,16 @@ import '../voice/router_session.dart';
 import 'app_version_label.dart';
 import 'call_history_page.dart';
 import 'call_page.dart';
+import 'call_settings_page.dart';
 import 'language_picker.dart';
 import 'theme_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
 import 'server_reception.dart';
 
-SavedAccount? _callAccount(AppState state) =>
-    state.accounts
-        .where(
-          (account) =>
-              state.accountKey(account) == state.voice.callAccountKey ||
-              account.e164 == state.voice.callAccountKey,
-        )
-        .firstOrNull ??
-    state.current;
+SavedAccount? _callAccount(AppState state) => state.voice.callAccountKey.isEmpty
+    ? state.current
+    : state.accountForEventKey(state.voice.callAccountKey);
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.state});
@@ -300,7 +295,7 @@ class _AccountSwitcher extends StatelessWidget {
                 state.switchAccount(account);
               },
               child: Text(
-                account.mobile == state.current?.mobile
+                account.e164 == state.current?.e164
                     ? '${account.display}  ${l10n.active}'
                     : account.display,
               ),
@@ -817,7 +812,7 @@ class _VoiceTabState extends State<_VoiceTab> {
       builder: (context, _) {
         final state = widget.state;
         final voice = state.voice;
-        final account = state.current;
+        final account = state.outgoingAccount;
         final router = account == null
             ? const RouterAccountStatus('offline')
             : state.routerStatusFor(account);
@@ -830,7 +825,9 @@ class _VoiceTabState extends State<_VoiceTab> {
             ),
             automaticBackgroundVisibility: false,
             transitionBetweenRoutes: false,
-            leading: _AccountSwitcher(state: state),
+            leading: supportsIosBackend
+                ? OutgoingAccountButton(state: state)
+                : _AccountSwitcher(state: state),
             middle: Text(l10n.voice),
             trailing: CupertinoButton(
               padding: EdgeInsets.zero,
@@ -933,7 +930,7 @@ class _VoiceTabState extends State<_VoiceTab> {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: state.callHistory.isEmpty
+                            child: state.dialCallHistory.isEmpty
                                 ? Align(
                                     alignment: Alignment.centerLeft,
                                     child: Text(
@@ -947,11 +944,11 @@ class _VoiceTabState extends State<_VoiceTab> {
                                   )
                                 : ListView.separated(
                                     scrollDirection: Axis.horizontal,
-                                    itemCount: state.callHistory.length,
+                                    itemCount: state.dialCallHistory.length,
                                     separatorBuilder: (_, _) =>
                                         const SizedBox(width: 7),
                                     itemBuilder: (context, index) {
-                                      final call = state.callHistory[index];
+                                      final call = state.dialCallHistory[index];
                                       final value = '${call['number'] ?? ''}';
                                       final rawTime = call['time'];
                                       final time = rawTime is int
@@ -1154,9 +1151,12 @@ class _DialConnectionStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final expired =
-        state.current != null && state.accountNeedsRelogin(state.current!);
-    final needsSync = state.currentNeedsJochenSync;
-    final account = state.current;
+        state.outgoingAccount != null &&
+        state.accountNeedsRelogin(state.outgoingAccount!);
+    final needsSync =
+        state.outgoingAccount != null &&
+        state.accountNeedsJochenSync(state.outgoingAccount!);
+    final account = state.outgoingAccount;
     final needsRestore =
         account != null && state.accountNeedsServerRestore(account);
     final checkServer =
@@ -1233,12 +1233,13 @@ class _DialConnectionStatus extends StatelessWidget {
                   ),
                 if (needsRestore && connected)
                   ServerReceptionButton(state: state, account: account)
-                else if (!needsRestore && state.canTakeOverLocally)
+                else if (!needsRestore &&
+                    state.canTakeOverAccountLocally(account))
                   CupertinoButton(
                     padding: EdgeInsets.zero,
                     onPressed: state.accountActionsBlocked
                         ? null
-                        : state.takeOverLocally,
+                        : () => state.takeOverLocally(account),
                     child: Text(
                       l10n.localTakeover,
                       style: const TextStyle(fontSize: 13),
@@ -1298,7 +1299,7 @@ class _DialConnectionStatus extends StatelessWidget {
             onPressed: state.accountActionsBlocked
                 ? null
                 : expired
-                ? () => state.beginRelogin(state.current!)
+                ? () => state.beginRelogin(account!)
                 : needsSync || checkServer
                 ? () => Navigator.of(context).push(
                     CupertinoPageRoute<void>(
@@ -1307,7 +1308,7 @@ class _DialConnectionStatus extends StatelessWidget {
                   )
                 : state.usesIosBackend
                 ? state.iosBackend.refresh
-                : state.connectVoice,
+                : () => state.connectVoice(account),
             child: Text(action, style: const TextStyle(fontSize: 13)),
           ),
       ],
@@ -1544,8 +1545,7 @@ class _AccountsTab extends StatelessWidget {
                                         ),
                                 ),
                           onTap:
-                              s.accountActionsBlocked ||
-                                  account.mobile == a?.mobile
+                              s.accountActionsBlocked || account.e164 == a?.e164
                               ? null
                               : () => s.switchAccount(account),
                         ),
@@ -1561,6 +1561,16 @@ class _AccountsTab extends StatelessWidget {
                   if (supportsIosBackend)
                     CupertinoFormSection.insetGrouped(
                       children: [
+                        CupertinoListTile(
+                          leading: const Icon(CupertinoIcons.phone_circle),
+                          title: Text(l10n.callSettings),
+                          trailing: const CupertinoListTileChevron(),
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) => CallSettingsPage(state: s),
+                            ),
+                          ),
+                        ),
                         CupertinoListTile(
                           leading: const Icon(CupertinoIcons.cloud),
                           title: Text(l10n.jochenServer),

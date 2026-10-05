@@ -12,8 +12,10 @@ class JochenClient {
   private var generation = 0
   private var connecting = false
   private var confirmedNetworkUnavailable = false
+  private(set) var incomingPreferencesRevision: UInt64 = 0
   private var pendingCommands: [(Date, [String: Any], ((Error?) -> Void)?)] = []
   private let session: URLSession
+  private let settingsWriter: ([String: Any]) throws -> Void
   private var pendingConfiguration: ConfigurationAttempt?
   var onEvent: (([String: Any]) -> Void)?
   var onStatus: (() -> Void)?
@@ -35,10 +37,41 @@ class JochenClient {
   }
   var callkitEnabled: Bool { configuration["callkitEnabled"] as? Bool ?? true }
   var accounts: [String] { configuration["accounts"] as? [String] ?? [] }
+  var incomingAccounts: [String]? { configuration[configured ? "incomingAccounts" : "localIncomingAccounts"] as? [String] }
+  func acceptsIncoming(_ account: String) -> Bool { incomingAccounts?.contains(account) ?? true }
+  func acceptIncomingPreferences(_ response: [String: Any], expectedRevision: UInt64? = nil) {
+    if let expectedRevision, expectedRevision != incomingPreferencesRevision { return }
+    guard let values = response["incoming_accounts"] as? [String] else { return }
+    incomingPreferencesRevision &+= 1
+    configuration["incomingAccounts"] = Array(Set(values)).sorted()
+    try? settingsWriter(configuration)
+    onStatus?()
+  }
+  func setIncomingAccounts(_ values: [String], completion: @escaping (Result<Void, Error>) -> Void) {
+    let values = Array(Set(values)).sorted()
+    guard configured else {
+      var next = configuration; next["localIncomingAccounts"] = values
+      do { try settingsWriter(next); configuration = next; onStatus?(); completion(.success(())) }
+      catch { completion(.failure(error)) }
+      return
+    }
+    let epoch = generation
+    let preferenceRevision = incomingPreferencesRevision
+    request(config: configuration, path: "/api/mobile/preferences", method: "POST", body: ["device_id": deviceID, "incoming_accounts": values]) { [weak self] result in
+      guard let self, self.generation == epoch else { completion(.failure(Self.error("configuration_changed"))); return }
+      switch result {
+      case .failure(let error): completion(.failure(error))
+      case .success(let response):
+        guard response["ok"] as? Bool == true, response["incoming_accounts"] is [String] else { completion(.failure(Self.error("invalid_response"))); return }
+        self.acceptIncomingPreferences(response, expectedRevision: preferenceRevision); completion(.success(()))
+      }
+    }
+  }
   var deviceID: String { configuration["deviceId"] as? String ?? "" }
 
-  init(configuration: [String: Any]? = nil, session: URLSession = URLSession(configuration: .default)) {
+  init(configuration: [String: Any]? = nil, session: URLSession = URLSession(configuration: .default), settingsWriter: (([String: Any]) throws -> Void)? = nil) {
     self.session = session
+    self.settingsWriter = settingsWriter ?? Self.saveSettings
     self.configuration = configuration ?? Self.readSettings() ?? [:]
     if self.configuration["deviceId"] == nil {
       let id = UserDefaults.standard.string(forKey: "rinkx.deviceId") ?? UUID().uuidString
@@ -49,6 +82,8 @@ class JochenClient {
   func state() -> [String: Any] {
     var value = configuration
     value.removeValue(forKey: "accountSessions")
+    value["incomingAccounts"] = incomingAccounts ?? (configured ? accounts : [])
+    value["incomingAccountsConfigured"] = configured || incomingAccounts != nil
     value["configured"] = configured; value["connected"] = connected
     value["connectionState"] = connectionState; value["errorCode"] = errorCode
     value["apnsToken"] = apnsToken; value["voipToken"] = callkitEnabled ? voipToken : ""
@@ -62,13 +97,15 @@ class JochenClient {
   func configure(_ proposed: [String: Any], canCommit: @escaping () -> Bool = { true }, completion: @escaping (Result<Void, Error>) -> Void) {
     guard pendingConfiguration == nil else { completion(.failure(Self.error("configuration_in_progress"))); return }
     var next = proposed
+    next["localIncomingAccounts"] = configuration["localIncomingAccounts"]
     next["deviceId"] = (proposed["deviceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? deviceID
     let address = (proposed["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     next["url"] = address
     if address.isEmpty {
       let old = configuration
-      let cleared: [String: Any] = ["deviceId": next["deviceId"] ?? deviceID, "callkitEnabled": next["callkitEnabled"] ?? true]
-      do { try Self.saveSettings(cleared) } catch { completion(.failure(error)); return }
+      var cleared: [String: Any] = ["deviceId": next["deviceId"] ?? deviceID, "callkitEnabled": next["callkitEnabled"] ?? true]
+      cleared["localIncomingAccounts"] = configuration["localIncomingAccounts"]
+      do { try settingsWriter(cleared) } catch { completion(.failure(error)); return }
       if configured { request(config: old, path: "/api/mobile/register", method: "DELETE", body: ["device_id": deviceID]) { _ in } }
       disconnect(); configuration = cleared; setState("disconnected"); completion(.success(())); return
     }
@@ -139,7 +176,7 @@ class JochenClient {
   }
   private func commitConfiguration(_ attempt: ConfigurationAttempt, snapshot: [String: Any]) {
     guard attempt.canCommit() else { finishConfiguration(attempt, error: Self.error("call_in_progress")); return }
-    do { try Self.saveSettings(attempt.next) }
+    do { try settingsWriter(attempt.next) }
     catch { finishConfiguration(attempt, error: error); return }
     attempt.timeout?.cancel(); attempt.retry?.cancel()
     disconnect()
@@ -149,6 +186,7 @@ class JochenClient {
     setState("connected")
     // VoiceBridge clears its direct sessions before processing this snapshot.
     attempt.completion(.success(()))
+    acceptIncomingPreferences(snapshot)
     onEvent?(snapshot)
     if let socket { receive(socket, epoch: generation) }
     flushCommands(); backfill(); heartbeat(epoch: generation)
@@ -185,19 +223,21 @@ class JochenClient {
   func updateAccounts(_ values: [String]) {
     guard configured, pendingConfiguration == nil else { return }
     configuration["accounts"] = Array(Set(values)).sorted()
-    try? Self.saveSettings(configuration)
+    try? settingsWriter(configuration)
     refreshRegistration()
   }
   func refreshRegistration() { refreshRegistration(completion: {}) }
   func refreshRegistration(completion: @escaping () -> Void) {
     guard configured, pendingConfiguration == nil else { completion(); return }
     let epoch = generation
+    let preferenceRevision = incomingPreferencesRevision
     register(config: configuration) { [weak self] result in
       guard let self, self.generation == epoch, self.pendingConfiguration == nil else { completion(); return }
       defer { completion() }
       switch result {
       case .failure(let error): self.setState(self.connected ? "connected" : "failed", error: error)
       case .success(let response):
+        self.acceptIncomingPreferences(response, expectedRevision: preferenceRevision)
         if self.connected, !self.errorCode.isEmpty { self.setState("connected") }
         for account in response["accounts"] as? [[String: Any]] ?? [] {
           var event = account; event["type"] = ["ready", "online"].contains(account["state"] as? String ?? "") ? "ready" : "status"; self.onEvent?(event)
@@ -243,7 +283,7 @@ class JochenClient {
       case .failure(let error): self.failed(error, epoch: epoch)
       case .success(let message):
         if let event = Self.decode(message) {
-          if event["type"] as? String == "snapshot" { self.confirmedNetworkUnavailable = false }
+          if event["type"] as? String == "snapshot" { self.confirmedNetworkUnavailable = false; self.acceptIncomingPreferences(event) }
           self.onEvent?(event)
         }
         self.receive(task, epoch: epoch)
@@ -314,7 +354,7 @@ class JochenClient {
   var accountSessions: [String: [String: Any]] { configuration["accountSessions"] as? [String: [String: Any]] ?? [:] }
   func saveAccountSessions(_ sessions: [String: [String: Any]]) throws {
     var next = configuration; next["accountSessions"] = sessions
-    try Self.saveSettings(next); configuration = next
+    try settingsWriter(next); configuration = next
   }
   func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
     sessionRequest("acquire", account: account, sessionID: sessionID, expected: "local", completion: completion)

@@ -1051,6 +1051,223 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual("{}".withCString { RindtStartMedia($0) }, 0)
   }
 
+  func testOutgoingPreparationSendsBusyOnlyForNewInvitation() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "reserveOutgoingCall", arguments: ["e164": ownershipAccount])) { XCTAssertNil($0 as? FlutterError) }
+    bridge.event(["type": "call", "_source": "server", "account": "+85287654321", "call_id": "other-number", "state": "ringing", "direction": "incoming"])
+    XCTAssertNil(bridge.current)
+    XCTAssertEqual(backend.sent.last?["type"] as? String, "device_busy")
+    XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "hangup_call" })
+    var rejected: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "reserveOutgoingCall", arguments: ["e164": "+85287654321"])) { rejected = $0 as? FlutterError }
+    XCTAssertEqual(rejected?.code, "call_in_progress")
+    bridge.handle(FlutterMethodCall(methodName: "cancelPreparedCall", arguments: ["e164": ownershipAccount])) { _ in }
+    bridge.event(["type": "call", "_source": "server", "account": "+85287654321", "call_id": "next-call", "state": "ringing"])
+    XCTAssertEqual(bridge.current?.account, "+85287654321")
+  }
+
+  func testObservedSystemCallPreventsReservationAndReportsBusyForNewInvitation() {
+    let backend = OwnershipBackendSpy()
+    let bridge = VoiceBridge(backend: backend, applicationState: { .active }, externalCallBusy: { true })
+    var error: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "reserveOutgoingCall", arguments: ["e164": ownershipAccount])) { error = $0 as? FlutterError }
+    XCTAssertEqual(error?.code, "call_in_progress")
+    bridge.event(["type": "call", "_source": "server", "account": ownershipAccount, "call_id": "busy", "state": "ringing"])
+    XCTAssertNil(bridge.current); XCTAssertEqual(backend.sent.last?["type"] as? String, "device_busy")
+  }
+
+  func testBusyVoipPushStillReportsCallKitWithoutEndingCurrentCall() {
+    let provider = IncomingProviderSpy(), backend = OwnershipBackendSpy()
+    let bridge = VoiceBridge(backend: backend, provider: provider, applicationState: { .background })
+    let active = VoiceCall(account: ownershipAccount, number: "+85210000000", incoming: false)
+    active.id = "active"; active.state = "connected"; bridge.current = active
+    let completed = expectation(description: "Busy push reported")
+    bridge.incomingVoipPush(["account": "+85287654321", "call_id": "other-number", "call_uuid": UUID().uuidString]) { completed.fulfill() }
+    XCTAssertTrue(bridge.current === active); XCTAssertEqual(backend.sent.last?["type"] as? String, "device_busy")
+    XCTAssertEqual(provider.reports.count, 1)
+    provider.reports[0].completion(nil)
+    wait(for: [completed], timeout: 1)
+    XCTAssertTrue(bridge.current === active)
+    XCTAssertFalse(backend.sent.contains { $0["type"] as? String == "hangup_call" })
+  }
+
+  func testDisabledIncomingPreferenceDoesNotReportBusy() {
+    let backend = OwnershipBackendSpy(), provider = IncomingProviderSpy()
+    backend.acceptIncomingPreferences(["incoming_accounts": []])
+    let bridge = VoiceBridge(backend: backend, provider: provider, applicationState: { .active })
+    bridge.event(["type": "call", "_source": "server", "account": ownershipAccount, "call_id": "disabled-subscription", "state": "ringing"])
+    XCTAssertTrue(backend.sent.isEmpty); XCTAssertNil(bridge.current)
+    let completed = expectation(description: "Disabled stale push ended locally")
+    bridge.incomingVoipPush(["account": ownershipAccount, "call_id": "disabled-subscription", "call_uuid": UUID().uuidString]) { completed.fulfill() }
+    XCTAssertEqual(provider.reports.count, 1); provider.reports[0].completion(nil)
+    wait(for: [completed], timeout: 1)
+    XCTAssertFalse(backend.sent.contains { ["device_busy", "hangup_call"].contains($0["type"] as? String ?? "") })
+    XCTAssertNil(bridge.current)
+  }
+
+  func testLocalIncomingTogglePreservesSMSAndOtherAccountRuntime() {
+    let backend = JochenClient(configuration: ["callkitEnabled": false]), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, accountRuntime: runtime, applicationState: { .active })
+    var first = ownershipArgs, second = ownershipArgs
+    first["incomingEnabled"] = false
+    second["e164"] = "+85287654321"; second["accountKey"] = "second"; second["incomingEnabled"] = true
+    bridge.handle(FlutterMethodCall(methodName: "syncSmsAccounts", arguments: ["accounts": [first, second]])) { _ in }
+    XCTAssertEqual(runtime.starts.count, 2); XCTAssertTrue(runtime.stopped.isEmpty)
+    bridge.event(["type": "call", "_source": "local", "account": ownershipAccount, "call_id": "disabled", "state": "ringing"])
+    XCTAssertNil(bridge.current); XCTAssertEqual(runtime.commands.last?["type"] as? String, "hangup_call")
+    XCTAssertTrue(runtime.stopped.isEmpty, "Disabling reception must not stop SMS account sessions")
+    bridge.event(["type": "call", "_source": "local", "account": "+85287654321", "call_id": "allowed", "state": "ringing"])
+    XCTAssertEqual(bridge.current?.account, "+85287654321")
+  }
+
+  func testCancellingPendingTakeoverReturnsOnlyItsAccount() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
+    bridge.handle(FlutterMethodCall(methodName: "cancelPreparedCall", arguments: ["e164": ownershipAccount])) { _ in }
+    backend.completeAcquire()
+    XCTAssertTrue(runtime.starts.isEmpty)
+    XCTAssertEqual(backend.releases.map { $0.0 }, [ownershipAccount])
+  }
+
+  func testOlderRegistrationResponseCannotUndoNewerWebSocketPreferences() {
+    let stub = stubSession(statuses: [200], body: "{\"ok\":true,\"accounts\":[],\"incoming_accounts\":[\"+85212345678\"]}")
+    let backend = JochenClient(configuration: ["url": "https://test.invalid", "token": "fixture", "accounts": ["+85212345678", "+85287654321"]], session: stub.session)
+    let finished = expectation(description: "Old registration completed")
+    backend.refreshRegistration { finished.fulfill() }
+    backend.acceptIncomingPreferences(["incoming_accounts": ["+85287654321"]])
+    wait(for: [finished], timeout: 2)
+    XCTAssertEqual(backend.incomingAccounts, ["+85287654321"])
+  }
+
+  func testOlderPreferenceSaveResponseCannotUndoNewerWebSocketPreferences() {
+    let stub = stubSession(statuses: [200], body: "{\"ok\":true,\"incoming_accounts\":[\"+85212345678\"]}")
+    let backend = JochenClient(configuration: ["url": "https://test.invalid", "token": "fixture"], session: stub.session)
+    let finished = expectation(description: "Old preference save completed")
+    backend.setIncomingAccounts(["+85212345678"]) { _ in finished.fulfill() }
+    backend.acceptIncomingPreferences(["incoming_accounts": ["+85287654321"]])
+    wait(for: [finished], timeout: 2)
+    XCTAssertEqual(backend.incomingAccounts, ["+85287654321"])
+  }
+
+  func testStableMessageKeyDeduplicatesLocalAndServerEventIDs() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), applicationState: { .active })
+    var claimed: Bool?
+    bridge.handle(FlutterMethodCall(methodName: "claimMessagePresentation", arguments: ["account": "+85212345678", "messageId": "local-index-zero", "messageKey": "stable-message"])) { claimed = $0 as? Bool }
+    XCTAssertEqual(claimed, true)
+    XCTAssertFalse(bridge.shouldPresentNotification(["type": "sms", "account": "+85212345678", "event_id": "server-index-one", "message_key": "stable-message"]))
+    XCTAssertTrue(bridge.shouldPresentNotification(["type": "sms", "account": "+85287654321", "event_id": "server-index-one", "message_key": "stable-message"]))
+  }
+
+  func testLegacyPresentationAndStableReplayShareAliases() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), applicationState: { .active })
+    let legacy: [String: Any] = ["type": "sms", "account": "+85212345678", "event_id": "legacy-message"]
+    XCTAssertTrue(bridge.shouldPresentNotification(legacy))
+    bridge.event(["type": "sms", "account": "+85212345678", "event_id": "legacy-message", "message_key": "stable-message", "sender": "+85287654321", "text": "same message"])
+    XCTAssertFalse(bridge.shouldPresentNotification(["type": "sms", "account": "+85212345678", "event_id": "different-index-id", "message_key": "stable-message"]))
+    XCTAssertFalse(bridge.shouldPresentNotification(legacy))
+  }
+
+  func testLegacyFlutterClaimUsesStableAliasLearnedFromMessage() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), applicationState: { .active })
+    bridge.event(["type": "sms", "account": "+85212345678", "event_id": "legacy-message", "message_key": "stable-message", "sender": "+85287654321", "text": "same message"])
+    var claimed: Bool?
+    bridge.handle(FlutterMethodCall(methodName: "claimMessagePresentation", arguments: ["account": "+85212345678", "messageId": "legacy-message"])) { claimed = $0 as? Bool }
+    XCTAssertEqual(claimed, true)
+    XCTAssertFalse(bridge.shouldPresentNotification(["type": "sms", "account": "+85212345678", "event_id": "different-index-id", "message_key": "stable-message"]))
+  }
+
+  func testServerIdentityRefreshDoesNotErasePreparedLocalCredentials() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    bridge.handle(FlutterMethodCall(methodName: "syncSmsAccounts", arguments: ["accounts": [["e164": ownershipAccount, "accountKey": ownershipAccount, "password": "", "sipPwd": "", "incomingEnabled": true]]])) { _ in }
+    XCTAssertEqual(runtime.starts.count, 1); XCTAssertTrue(runtime.stopped.isEmpty)
+    XCTAssertTrue(backend.releases.isEmpty)
+  }
+
+  func testSameMessageIDCanBePresentedOnceForEachAccount() {
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), applicationState: { .active })
+    let first: [String: Any] = ["type": "sms", "account": "+85212345678", "event_id": "shared-id"]
+    let second: [String: Any] = ["type": "sms", "account": "+85287654321", "event_id": "shared-id"]
+    XCTAssertTrue(bridge.shouldPresentNotification(first))
+    XCTAssertTrue(bridge.shouldPresentNotification(second))
+    XCTAssertFalse(bridge.shouldPresentNotification(first))
+    XCTAssertFalse(bridge.shouldPresentNotification(second))
+    var claimed: Bool?
+    bridge.handle(FlutterMethodCall(methodName: "claimMessagePresentation", arguments: ["account": "+85212345678", "messageId": "shared-id"])) { claimed = $0 as? Bool }
+    XCTAssertEqual(claimed, false)
+    bridge.handle(FlutterMethodCall(methodName: "claimMessagePresentation", arguments: ["account": "+85312345678", "messageId": "shared-id"])) { claimed = $0 as? Bool }
+    XCTAssertEqual(claimed, true)
+  }
+
+  func testFinishingTemporaryAccountDoesNotStopSavedAccounts() {
+    let backend = JochenClient(configuration: ["callkitEnabled": false]), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "syncSmsAccounts", arguments: ["accounts": [ownershipArgs]])) { _ in }
+    bridge.handle(FlutterMethodCall(methodName: "reserveOutgoingCall", arguments: ["e164": ownershipAccount])) { _ in }
+    var guest = ownershipArgs
+    guest["e164"] = "temporary-user"; guest["registerGateway"] = false; guest["outgoingAccount"] = ownershipAccount
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: guest)) { _ in }
+    XCTAssertEqual(runtime.starts.count, 2)
+    let finished = expectation(description: "Temporary account closed")
+    bridge.handle(FlutterMethodCall(methodName: "finishTemporaryAccount", arguments: ["e164": "temporary-user"])) { _ in finished.fulfill() }
+    wait(for: [finished], timeout: 1)
+    XCTAssertEqual(runtime.stopped, [2], "The saved account must keep receiving SMS")
+    bridge.handle(FlutterMethodCall(methodName: "finishTemporaryAccount", arguments: ["e164": "temporary-user"])) { _ in }
+    XCTAssertEqual(runtime.stopped, [2])
+  }
+
+  func testCallKitShowsActualDestinationAccount() {
+    let provider = IncomingProviderSpy()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), provider: provider)
+    let call = VoiceCall(account: "+85212345678", number: "+8613800000000", incoming: true)
+    bridge.current = call
+    bridge.reportIncoming(call) {}
+    XCTAssertEqual(provider.reports.first?.update.remoteHandle?.value, call.number)
+    XCTAssertTrue(provider.reports.first?.update.localizedCallerName?.contains(call.account) ?? false)
+  }
+
+  func testLocalIncomingPreferenceDistinguishesUnsetAndNone() {
+    var persisted: [String: Any]?
+    let backend = JochenClient(configuration: ["callkitEnabled": false], settingsWriter: { persisted = $0 })
+    XCTAssertFalse(backend.state()["incomingAccountsConfigured"] as? Bool ?? true)
+    XCTAssertTrue(backend.acceptsIncoming(ownershipAccount))
+    let saved = expectation(description: "Preference saved")
+    backend.setIncomingAccounts([]) { result in
+      if case .failure(let error) = result { XCTFail("\(error)") }
+      saved.fulfill()
+    }
+    wait(for: [saved], timeout: 1)
+    XCTAssertEqual(persisted?["localIncomingAccounts"] as? [String], [])
+    XCTAssertTrue(backend.state()["incomingAccountsConfigured"] as? Bool ?? false)
+    XCTAssertFalse(backend.acceptsIncoming(ownershipAccount))
+    let restored = JochenClient(configuration: persisted, settingsWriter: { _ in })
+    XCTAssertTrue(restored.state()["incomingAccountsConfigured"] as? Bool ?? false)
+    XCTAssertFalse(restored.acceptsIncoming(ownershipAccount), "Persisted empty means all reception disabled after restart")
+  }
+
+  func testFailedLocalIncomingPreferenceWritePreservesOriginalSelection() {
+    let original: [String: Any] = ["callkitEnabled": false, "localIncomingAccounts": [ownershipAccount]]
+    var writes = 0
+    let storageError = NSError(domain: "FixtureStorage", code: 1)
+    let backend = JochenClient(configuration: original, settingsWriter: { _ in writes += 1; throw storageError })
+    let before = backend.configuration
+    var failure: NSError?
+    backend.setIncomingAccounts([]) { result in
+      switch result {
+      case .success: XCTFail("A failed durable write must not appear successful")
+      case .failure(let error): failure = error as NSError
+      }
+    }
+    XCTAssertEqual(writes, 1)
+    XCTAssertEqual(failure, storageError)
+    XCTAssertEqual(backend.configuration["localIncomingAccounts"] as? [String], before["localIncomingAccounts"] as? [String])
+    XCTAssertTrue(backend.acceptsIncoming(ownershipAccount))
+  }
+
   func testRecordingHasReadableStereoWAVHeader() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: url) }
@@ -1197,12 +1414,13 @@ private final class AnswerActionSpy: CXAnswerCallAction {
 private final class IncomingProviderSpy: CXProvider {
   struct Report {
     let uuid: UUID
+    let update: CXCallUpdate
     let completion: (Error?) -> Void
   }
   var reports: [Report] = []
   init() { super.init(configuration: CXProviderConfiguration(localizedName: "Test")) }
   override func reportNewIncomingCall(with UUID: UUID, update: CXCallUpdate, completion: ((Error?) -> Void)? = nil) {
-    reports.append(Report(uuid: UUID, completion: completion ?? { _ in }))
+    reports.append(Report(uuid: UUID, update: update, completion: completion ?? { _ in }))
   }
 }
 

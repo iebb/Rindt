@@ -73,6 +73,7 @@ class RouterSession {
       !(systemIncomingPresentation &&
           (callState == 'incoming' || callState == 'connecting'));
   String get callAccountKey => _callAccountKey;
+  String get activeAccountKey => _activeAccountKey;
   Duration get callDuration => _callClock.elapsed;
   bool answering = false;
   int _callRevision = 0;
@@ -226,6 +227,7 @@ class RouterSession {
     bool registerGateway = true,
     bool forceReconnect = false,
     String? takeoverPurpose,
+    String? outgoingAccount,
   }) async {
     final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
@@ -250,6 +252,7 @@ class RouterSession {
           'registerGateway': registerGateway,
           'forceReconnect': forceReconnect,
           'purpose': ?takeoverPurpose,
+          'outgoingAccount': ?outgoingAccount,
         },
       );
       if (generation != _loginGeneration) return false;
@@ -313,7 +316,7 @@ class RouterSession {
     await _native.invokeMethod<void>('backgroundStatus', {'state': state});
   }
 
-  Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
+  Future<void> syncSmsAccounts(List<Map<String, dynamic>> accounts) async {
     try {
       final rootDer = await _rootDer();
       final registrations = accounts
@@ -326,7 +329,7 @@ class RouterSession {
       final capacity = result?['capacity'] as int? ?? registrations.length;
       for (var index = capacity; index < registrations.length; index++) {
         updateAccountStatus(
-          registrations[index]['accountKey'] ?? '',
+          '${registrations[index]['accountKey'] ?? ''}',
           'failed',
           detail: 'Background account limit reached',
         );
@@ -338,13 +341,18 @@ class RouterSession {
     }
   }
 
-  Future<bool> dial(String number, {String displayName = ''}) async {
+  Future<bool> dial(
+    String number, {
+    String displayName = '',
+    String? e164,
+  }) async {
     lastError = null;
     try {
       final revision = _callRevision;
       final result = await _native.invokeMapMethod<String, dynamic>('dial', {
         'number': number,
         'displayName': displayName,
+        'e164': ?e164,
       });
       // CallKit can deliver connected/ended while the dial request is pending.
       // A late method result must not rewind that event or revive an ended call.
@@ -364,6 +372,28 @@ class RouterSession {
       _changes.add(null);
       return false;
     }
+  }
+
+  Future<void> finishTemporaryAccount(String e164) async {
+    await _native.invokeMethod<void>('finishTemporaryAccount', {'e164': e164});
+  }
+
+  Future<void> reserveOutgoingCall(String e164) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final state = await _native.invokeMapMethod<String, dynamic>(
+      'reserveOutgoingCall',
+      {'e164': e164},
+    );
+    if (state != null) onBackendStatus?.call(state);
+  }
+
+  Future<void> cancelPreparedCall(String e164) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final state = await _native.invokeMapMethod<String, dynamic>(
+      'cancelPreparedCall',
+      {'e164': e164},
+    );
+    if (state != null) onBackendStatus?.call(state);
   }
 
   Future<Map<String, String>> deviceInfo() async {

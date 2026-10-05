@@ -194,5 +194,14 @@
   "restoreServerReceptionHint": "Jochen will handle incoming calls again",
   "restoreServerReceptionWhenConnected": "Reception will be restored when Jochen reconnects",
   "receptionOnOtherDevice": "Reception is on another phone",
-  "retryServerReception": "Retry restoration"
+  "retryServerReception": "Retry restoration",
+  "callSettings": "Call settings",
+  "defaultOutgoingNumber": "Default outgoing number",
+  "outgoingNumber": "Outgoing number",
+  "receiveOnThisPhone": "Receive on this iPhone",
+  "incomingDisabled": "Incoming calls disabled on this iPhone",
+  "incomingViaTelegram": "Incoming calls go to Telegram",
+  "incomingNotForwarded": "Incoming calls are not forwarded",
+  "incomingPreferenceFailed": "Could not save. Check your connection and try again.",
+  "outgoingPreparing": "Preparing your call"
 }

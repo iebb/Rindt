@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -101,6 +102,88 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   List<SavedAccount> accounts = [];
   SavedAccount? current;
+  String? _defaultOutgoingE164;
+  String? _outgoingE164;
+  List<Map<String, dynamic>> _outgoingHistory = [];
+
+  SavedAccount? get defaultOutgoingAccount =>
+      accounts.where((a) => a.e164 == _defaultOutgoingE164).firstOrNull ??
+      current ??
+      accounts.firstOrNull;
+  SavedAccount? get outgoingAccount => !supportsIosBackend
+      ? current
+      : accounts.where((a) => a.e164 == _outgoingE164).firstOrNull ??
+            defaultOutgoingAccount;
+  List<Map<String, dynamic>> get dialCallHistory =>
+      !supportsIosBackend || outgoingAccount?.e164 == current?.e164
+      ? callHistory
+      : _outgoingHistory;
+
+  Future<void> _loadOutgoingPreference() async {
+    if (!supportsIosBackend) return;
+    _defaultOutgoingE164 = await vault.loadDefaultOutgoingE164();
+    final account = outgoingAccount;
+    _outgoingHistory = account == null
+        ? []
+        : await vault.loadCalls(account.e164);
+  }
+
+  Future<void> selectOutgoingAccount(
+    SavedAccount account, {
+    bool makeDefault = false,
+  }) async {
+    if (!supportsIosBackend ||
+        accountActionsBlocked ||
+        !accounts.any((a) => a.e164 == account.e164)) {
+      return;
+    }
+    if (makeDefault) {
+      _defaultOutgoingE164 = account.e164;
+      await vault.saveDefaultOutgoingE164(account.e164);
+    }
+    _outgoingE164 = account.e164;
+    _outgoingHistory = await vault.loadCalls(account.e164);
+    notifyListeners();
+  }
+
+  bool incomingEnabled(SavedAccount account) =>
+      !supportsIosBackend ||
+      !iosBackend.hasIncomingPreferences ||
+      iosBackend.incomingAccounts.contains(account.e164);
+
+  Future<void> setIncomingEnabled(SavedAccount account, bool enabled) async {
+    if (!supportsIosBackend || accountActionsBlocked) return;
+    if (usesIosBackend &&
+        {
+          'telegram',
+          'none',
+        }.contains(iosBackend.incomingRoutes[account.e164])) {
+      return;
+    }
+    final allowed = usesIosBackend
+        ? _backendNumbers
+        : accounts.map((a) => a.e164).toList();
+    final selection = accounts
+        .where(incomingEnabled)
+        .map((a) => a.e164)
+        .toSet();
+    if (enabled) {
+      selection.add(account.e164);
+    } else {
+      selection.remove(account.e164);
+    }
+    busy = true;
+    notifyListeners();
+    try {
+      await iosBackend.setIncomingAccounts(
+        allowed.where(selection.contains).toList(),
+      );
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   String? localeCode;
   AppThemeMode themeMode = AppThemeMode.system;
   bool addingAccount = false;
@@ -118,6 +201,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool _restoringFreeCall = false;
   Timer? _voiceReconnectTimer;
   Future<bool>? _voiceConnectTask;
+  String? _voiceConnectAccount;
   int _voiceGeneration = 0;
   bool _changingBackend = false;
   bool _disposed = false;
@@ -131,15 +215,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get usesIosBackend => supportsIosBackend && iosBackend.configured;
   bool get accountOperationPending =>
-      busy || _changingBackend || iosBackend.takeoverPending;
+      busy ||
+      _changingBackend ||
+      (supportsIosBackend &&
+          (iosBackend.takeoverPending ||
+              iosBackend.preparingAccount.isNotEmpty));
   bool get accountActionsBlocked => accountOperationPending || voice.inCall;
-  bool get canDial =>
-      current != null &&
-      !accountActionsBlocked &&
-      !accountNeedsRelogin(current!) &&
-      !currentNeedsJochenSync &&
-      (_canTakeOverAccount(current!) ||
-          (voice.loggedIn && routerStatusFor(current!).online));
+  bool get canDial {
+    final account = outgoingAccount;
+    return account != null &&
+        !accountActionsBlocked &&
+        !accountNeedsRelogin(account) &&
+        !accountNeedsJochenSync(account) &&
+        (!usesIosBackend ||
+            !iosBackend.otherDeviceAccounts.contains(account.e164)) &&
+        (_canTakeOverAccount(account) ||
+            (routerStatusFor(account).online &&
+                (supportsIosBackend || voice.loggedIn)));
+  }
 
   bool accountIsLocal(SavedAccount account) =>
       usesIosBackend &&
@@ -166,8 +259,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       account.sipPasswordEnc.isNotEmpty;
 
   bool get canTakeOverLocally =>
-      current != null &&
-      _canTakeOverAccount(current!) &&
+      current != null && canTakeOverAccountLocally(current!);
+  bool canTakeOverAccountLocally(SavedAccount account) =>
+      _canTakeOverAccount(account) &&
       !iosBackend.connected &&
       !{
         'unauthorized',
@@ -176,7 +270,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         'unsupported_server',
         'invalid_response',
       }.contains(iosBackend.errorCode) &&
-      !accountIsLocal(current!);
+      !accountIsLocal(account);
   bool get currentNeedsJochenSync =>
       current != null && accountNeedsJochenSync(current!);
 
@@ -270,8 +364,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final saved = await vault.saveCall(owner, {...record, 'accountKey': owner});
     if (current != null && _messageAccountKey(current!) == owner) {
       callHistory = saved;
-      notifyListeners();
     }
+    if (outgoingAccount?.e164 == owner) _outgoingHistory = saved;
+    notifyListeners();
   }
 
   Future<void> bootstrap() async {
@@ -296,6 +391,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await vault.saveAll(accounts);
     }
     current = await vault.active();
+    await _loadOutgoingPreference();
     if (current != null) {
       api.token = current!.httpToken;
       records = await vault.loadMessages(_messageAccountKey(current!));
@@ -397,6 +493,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     required String token,
     required bool callkitEnabled,
     bool upload = false,
+    Set<String>? uploadNumbers,
+    Future<Set<String>?> Function(List<SavedAccount>)? chooseNumbers,
   }) async {
     _checkBackendChange();
     final normalized = IosBackend.normalizeUrl(url);
@@ -407,9 +505,20 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       // Authenticate and discover accounts before changing any local login.
       var remote = await iosBackend.fetchAccounts(normalized, token);
+      if (!upload && chooseNumbers != null && remote.length > 1) {
+        final selection = await chooseNumbers(remote);
+        if (selection == null) {
+          throw PlatformException(code: 'operation_cancelled');
+        }
+        remote = remote.where((a) => selection.contains(a.e164)).toList();
+      }
       if (voice.inCall) throw PlatformException(code: 'call_in_progress');
       if (upload) {
-        final candidates = accountsForJochenUpload(normalized);
+        final candidates = accountsForJochenUpload(normalized)
+            .where(
+              (a) => uploadNumbers == null || uploadNumbers.contains(a.e164),
+            )
+            .toList();
         if (candidates.isEmpty) {
           throw PlatformException(code: 'no_accounts_to_upload');
         }
@@ -428,7 +537,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
               );
             } on ApiException catch (error) {
               if (error.isAuthenticationFailure) {
-                await _setLoginExpired(account.mobile, true);
+                await _setLoginExpired(account.e164, true);
               }
               throw PlatformException(
                 code: error.isAuthenticationFailure
@@ -474,7 +583,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (current != null) {
           current = accounts.firstWhere((a) => a.e164 == current!.e164);
         }
+        final retained = normalized == iosBackend.url
+            ? _backendNumbers.toSet()
+            : <String>{};
         remote = await iosBackend.uploadAccounts(normalized, token, prepared);
+        remote = remote
+            .where(
+              (a) => retained.contains(a.e164) || uploaded.contains(a.e164),
+            )
+            .toList();
       }
       if (voice.inCall) throw PlatformException(code: 'call_in_progress');
       await iosBackend.configure(
@@ -505,7 +622,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           accounts.where((a) => a.e164 == previous).firstOrNull ??
           accounts.firstOrNull;
       await vault.saveAll(accounts);
-      await vault.setActive(current?.mobile);
+      await vault.setActive(current?.e164);
+      await _loadOutgoingPreference();
       api.token = current?.httpToken;
       addingAccount = false;
       loginMobile = null;
@@ -554,6 +672,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       accounts = accounts.where((a) => a.jochenUrl != oldUrl).toList();
       await vault.saveAll(accounts);
       current = await vault.active();
+      await _loadOutgoingPreference();
       api.token = current?.httpToken;
       records = current == null
           ? []
@@ -571,26 +690,42 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  String _messageAccountKey(SavedAccount account) =>
-      account.accountId.isNotEmpty ? account.accountId : account.mobile;
+  String _messageAccountKey(SavedAccount account) => account.e164;
+
+  // Keep Android's existing native protocol keys; storage uses full numbers.
+  String _nativeAccountKey(SavedAccount account) => supportsIosBackend
+      ? account.e164
+      : account.accountId.isNotEmpty
+      ? account.accountId
+      : account.mobile;
 
   String accountKey(SavedAccount account) => _messageAccountKey(account);
 
   String _resolveEventAccountKey(String key) {
-    // A cold PushKit launch knows the E.164 number before Flutter has sent its
-    // local account IDs to the native bridge.
-    for (final account in accounts) {
-      if (key == account.e164 || key == _messageAccountKey(account)) {
-        return _messageAccountKey(account);
-      }
-    }
-    return key;
+    final exact = accounts.where((account) => account.e164 == key).firstOrNull;
+    if (exact != null) return exact.e164;
+    final matches = accounts
+        .where(
+          (account) =>
+              key.isNotEmpty &&
+              (key == account.accountId || key == account.mobile),
+        )
+        .toList();
+    return matches.length == 1 ? matches.single.e164 : '';
+  }
+
+  SavedAccount? accountForEventKey(String key) {
+    final resolved = _resolveEventAccountKey(key);
+    return accounts.where((a) => a.e164 == resolved).firstOrNull;
   }
 
   RouterAccountStatus routerStatusFor(SavedAccount account) {
     final status =
-        voice.accountStatuses[_messageAccountKey(account)] ??
-        voice.accountStatuses[account.e164];
+        voice.accountStatuses[account.e164] ??
+        voice.accountStatuses[_nativeAccountKey(account)] ??
+        (accounts.where((a) => a.accountId == account.accountId).length == 1
+            ? voice.accountStatuses[account.accountId]
+            : null);
     if (usesIosBackend &&
         !accountIsLocal(account) &&
         account.jochenUrl == iosBackend.url &&
@@ -617,7 +752,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     if (status != null) return status;
-    if (account.mobile == current?.mobile) {
+    if (account.e164 == current?.e164) {
       return RouterAccountStatus(
         voice.loggedIn ? 'online' : voice.status,
         detail: voice.lastError ?? '',
@@ -632,7 +767,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await vault.upsert(account);
     accounts = await vault.loadAll();
     for (final saved in accounts) {
-      if (saved.mobile == account.mobile) {
+      if (saved.e164 == account.e164) {
         current = saved;
         return;
       }
@@ -647,13 +782,20 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final selected = current;
     if (selected == null) return;
     final incomingKey = '${message['accountKey'] ?? ''}';
-    final accountKey = incomingKey.isEmpty
+    final accountKey = incomingKey.isEmpty && accounts.length == 1
         ? _messageAccountKey(selected)
         : _resolveEventAccountKey(incomingKey);
+    if (accountKey.isEmpty) return;
     final id = '${message['messageId'] ?? ''}';
     if (id.isEmpty) return;
     final previous = await vault.loadMessages(accountKey);
-    final duplicate = previous.any((row) => '${row['messageId']}' == id);
+    final messageKey = '${message['messageKey'] ?? ''}';
+    final duplicate = previous.any(
+      (row) =>
+          '${row['messageId']}' == id ||
+          (row['messageAliases'] as List? ?? const []).contains(id) ||
+          (messageKey.isNotEmpty && row['messageKey'] == messageKey),
+    );
     final saved = await vault.saveMessage(accountKey, {
       ...message,
       'source': message['source'] ?? 'live',
@@ -668,7 +810,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         message['source'] == 'history' ||
         message['notificationPresented'] == true) {
       if (duplicate || message['notificationPresented'] == true) {
-        await iosBackend.claimMessagePresentation(id);
+        await iosBackend.claimMessagePresentation(
+          id,
+          account: accountKey,
+          messageKey: messageKey,
+        );
         await iosBackend.acknowledgeMessage(message);
       }
       return;
@@ -722,6 +868,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         final message = _pendingToasts.removeAt(0);
         if (!await iosBackend.claimMessagePresentation(
           '${message['messageId']}',
+          account: '${message['accountKey'] ?? ''}',
+          messageKey: '${message['messageKey'] ?? ''}',
         )) {
           await iosBackend.acknowledgeMessage(message);
           continue;
@@ -835,7 +983,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     String mobile,
     Map<String, dynamic> body,
   ) async {
-    final existing = accounts.where((a) => a.mobile == mobile).firstOrNull;
+    final loginE164 = '+${country.replaceAll('+', '')}$mobile';
+    final existing = accounts.where((a) => a.e164 == loginE164).firstOrNull;
     final device = existing != null && existing.deviceId.isNotEmpty
         ? existing.deviceId
         : vault.stableDeviceId('+${country.replaceAll('+', '')}$mobile');
@@ -860,8 +1009,18 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     );
     await vault.upsert(account);
     accounts = await vault.loadAll();
-    await _disconnectVoice();
-    current = account;
+    if (!supportsIosBackend) await _disconnectVoice();
+    current = accounts.firstWhere((a) => a.e164 == account.e164);
+    if (supportsIosBackend &&
+        !usesIosBackend &&
+        existing == null &&
+        iosBackend.hasIncomingPreferences) {
+      await iosBackend.setIncomingAccounts([
+        ...iosBackend.incomingAccounts,
+        account.e164,
+      ]);
+    }
+    await _loadOutgoingPreference();
     addingAccount = false;
     loginMobile = null;
     records = await vault.loadMessages(_messageAccountKey(account));
@@ -901,8 +1060,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> switchAccount(SavedAccount account) async {
     if (accountActionsBlocked || current?.e164 == account.e164) return;
     await _guard(() async {
-      await _disconnectVoice();
-      await vault.setActive(account.mobile);
+      if (!supportsIosBackend) await _disconnectVoice();
+      await vault.setActive(account.e164);
       current = account;
       api.token = account.httpToken;
       callStatus = {};
@@ -911,12 +1070,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       records = await vault.loadMessages(_messageAccountKey(account));
       callHistory = await vault.loadCalls(_messageAccountKey(account));
       await _importHistory();
-      if (usesIosBackend) {
-        await _syncSmsAccounts();
-        await _connectCachedVoice();
-      } else {
-        await _refreshStatus();
-      }
+      if (!supportsIosBackend) await _refreshStatus();
       notifyListeners();
     });
   }
@@ -924,16 +1078,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> logout() async {
     if (accountActionsBlocked) return;
     await _guard(() async {
-      if (current != null) await vault.remove(current!.mobile);
+      if (current != null) await vault.remove(current!.e164);
       accounts = await vault.loadAll();
       current = accounts.isEmpty ? null : accounts.first;
+      await _loadOutgoingPreference();
       api.token = current?.httpToken;
       callStatus = {};
       showPhone = {};
       voipStatus = {};
       records = [];
       callHistory = [];
-      await _disconnectVoice();
+      if (!supportsIosBackend) await _disconnectVoice();
       if (current != null) {
         records = await vault.loadMessages(_messageAccountKey(current!));
         callHistory = await vault.loadCalls(_messageAccountKey(current!));
@@ -1065,6 +1220,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   CloudClient createAccountClient(SavedAccount account) =>
       CloudClient(token: account.httpToken);
 
+  @visibleForTesting
+  CloudClient createPublicClient() => CloudClient();
+
   Future<void> _refreshStatus() async {
     final target = current;
     if (target == null) return;
@@ -1074,7 +1232,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         current?.httpToken == target.httpToken &&
         current?.jochenUrl == target.jochenUrl;
     if (target.httpToken.isEmpty) {
-      await _setLoginExpired(target.mobile, true);
+      await _setLoginExpired(target.e164, true);
       if (!stillSelected()) return;
       await _syncSmsAccounts();
       await _connectCachedVoice();
@@ -1091,7 +1249,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (mobile != target.mobile ||
             country.replaceAll('+', '') !=
                 target.countryCode.replaceAll('+', '')) {
-          await _setLoginExpired(target.mobile, true);
+          await _setLoginExpired(target.e164, true);
           return;
         }
         refreshed = target.copyWith(
@@ -1103,7 +1261,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       } on ApiException catch (error) {
         if (!stillSelected()) return;
         if (error.isAuthenticationFailure) {
-          await _setLoginExpired(target.mobile, true);
+          await _setLoginExpired(target.e164, true);
           return;
         }
       } catch (_) {}
@@ -1178,7 +1336,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (target == null) return false;
     // A late status response must not undo a newer user choice.
     _parkingRevision++;
-    if (current?.mobile != target.mobile) {
+    if (current?.e164 != target.e164) {
       await switchAccount(target);
       if (current?.e164 != target.e164) return false;
     }
@@ -1287,19 +1445,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
-  Future<void> connectVoice() async {
-    if (current == null || accountActionsBlocked) return;
+  Future<void> connectVoice([SavedAccount? target]) async {
+    if ((target ?? current) == null || accountActionsBlocked) return;
     await _guard(() async {
       await _syncSmsAccounts();
-      await _connectVoiceSession(force: true);
+      await _connectVoiceSession(force: true, target: target);
       _flash(voice.lastError);
     });
   }
 
-  Future<void> takeOverLocally() async {
-    if (!canTakeOverLocally || accountActionsBlocked) return;
+  Future<void> takeOverLocally([SavedAccount? target]) async {
+    final account = target ?? current;
+    if (account == null ||
+        !canTakeOverAccountLocally(account) ||
+        accountActionsBlocked) {
+      return;
+    }
     await _guard(() async {
-      await _prepareLocalAccount('foreground');
+      await _prepareLocalAccount('foreground', account);
       _flash(voice.lastError);
     });
   }
@@ -1322,19 +1485,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
-  Future<bool> _prepareLocalAccount(String purpose) async {
-    final account = current;
-    if (account == null || !_canTakeOverAccount(account) || voice.inCall) {
+  Future<bool> _prepareLocalAccount(
+    String purpose,
+    SavedAccount account,
+  ) async {
+    if (!_canTakeOverAccount(account) || voice.inCall) {
       return false;
     }
     final generation = _voiceGeneration;
     bool stillCurrent() =>
         !_disposed &&
         generation == _voiceGeneration &&
-        current?.e164 == account.e164 &&
-        current?.httpToken == account.httpToken &&
-        current?.jochenUrl == account.jochenUrl &&
-        !currentNeedsJochenSync;
+        accounts.any(
+          (a) =>
+              a.e164 == account.e164 &&
+              a.httpToken == account.httpToken &&
+              a.jochenUrl == account.jochenUrl &&
+              !accountNeedsJochenSync(a),
+        );
     final client = createAccountClient(account);
     try {
       final result = await client
@@ -1345,12 +1513,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       if (token.isEmpty) {
         throw ApiException('empty_token', 'No Router credential returned.');
       }
-      final saved = await vault.updatePhoneLoginToken(account.mobile, token);
+      final saved = await vault.updatePhoneLoginToken(account.e164, token);
       if (!saved || !stillCurrent()) return false;
-      current = current!.copyWith(phoneLoginToken: token);
+      if (current?.e164 == account.e164) {
+        current = current!.copyWith(phoneLoginToken: token);
+      }
       accounts = accounts
           .map(
-            (value) => value.mobile == account.mobile
+            (value) => value.e164 == account.e164
                 ? value.copyWith(phoneLoginToken: token)
                 : value,
           )
@@ -1359,13 +1529,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         e164: account.e164,
         csbToken: token,
         sipPwd: decryptSipPassword(account.sipPasswordEnc),
-        accountKey: _messageAccountKey(account),
+        accountKey: _nativeAccountKey(account),
         takeoverPurpose: purpose,
       );
     } catch (error) {
       if (stillCurrent()) {
         if (error is ApiException && error.isAuthenticationFailure) {
-          await _setLoginExpired(account.mobile, true);
+          await _setLoginExpired(account.e164, true);
         }
         voice.lastError = error is PlatformException
             ? error.message ?? error.code
@@ -1383,41 +1553,53 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> _dial(String number) async {
-    final account = current;
+    final account = outgoingAccount;
     final normalized = normalizeDialNumber(
       number,
       countryCode: account?.countryCode ?? '86',
     );
     if (account == null || normalized.isEmpty) return false;
     voice.lastError = null;
-    bool started;
+    var started = false;
+    var reserved = false;
+    final client = createAccountClient(account);
+    final guest = createPublicClient();
+    bool stillAvailable() =>
+        !voice.inCall &&
+        accounts.any(
+          (a) => a.e164 == account.e164 && a.httpToken == account.httpToken,
+        );
     try {
-      final freeNumbers = await CloudClient().freeLoginNumbers();
+      if (supportsIosBackend) {
+        await voice.reserveOutgoingCall(account.e164);
+        reserved = true;
+      }
+      final freeNumbers = await guest.freeLoginNumbers();
       var authenticated = !account.loginExpired;
       if (authenticated) {
         try {
-          await api.getUser();
+          await client.getUser();
         } on ApiException catch (error) {
           if (!error.isAuthenticationFailure) rethrow;
           authenticated = false;
-          await _setLoginExpired(account.mobile, true);
+          await _setLoginExpired(account.e164, true);
         }
       }
       if (!authenticated && freeNumbers.contains(normalized)) {
-        if (voice.inCall || current?.e164 != account.e164) return false;
+        if (!stillAvailable()) return false;
         started = await _dialWithFreeAccount(normalized, account);
       } else {
         if (!authenticated) {
           throw ApiException('login_expired', 'Log in again before calling.');
         }
-        final forbidden = await api.hasForbidCallPhone(normalized);
+        final forbidden = await client.hasForbidCallPhone(normalized);
         if (forbidden['hasForbidCall'] == true ||
             forbidden['has_forbid_call_phone'] == true ||
             forbidden['forbid'] == true ||
             '${forbidden['value']}' == 'true') {
           throw ApiException('call_forbidden', 'This number cannot be called.');
         }
-        dialProfile = await api.getProfile();
+        dialProfile = await client.getProfile();
         final profiles = dialProfile['list'];
         final policy = profiles is List && profiles.firstOrNull is Map
             ? Map<String, dynamic>.from(profiles.first as Map)
@@ -1429,36 +1611,48 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             'Cloud calling is not enabled for this account.',
           );
         }
-        if (voice.inCall || current?.e164 != account.e164) return false;
+        if (!stillAvailable()) return false;
         if (usesIosBackend) {
-          if (!await _prepareLocalAccount('outgoing')) return false;
+          if (!await _prepareLocalAccount('outgoing', account)) return false;
+        } else if (supportsIosBackend) {
+          if (!await _connectVoiceSession(target: account)) return false;
         } else if (!voice.loggedIn || !routerStatusFor(account).online) {
           return false;
         }
-        started = await voice.dial(normalized, displayName: account.e164);
-        if (!started && usesIosBackend && !voice.inCall) {
-          await voice.releaseLocalAccount(account.e164);
-        }
+        started = await voice.dial(
+          normalized,
+          displayName: account.e164,
+          e164: supportsIosBackend ? account.e164 : null,
+        );
       }
+      return started;
     } on ApiException catch (error) {
       voice.lastError = '${error.code} ${error.message}';
-      notifyListeners();
       return false;
     } catch (error) {
-      voice.lastError = '$error';
-      notifyListeners();
+      voice.lastError = error is PlatformException
+          ? error.message ?? error.code
+          : '$error';
       return false;
+    } finally {
+      client.close();
+      guest.close();
+      if (reserved && !started) {
+        try {
+          await voice.cancelPreparedCall(account.e164);
+        } on PlatformException catch (error) {
+          voice.lastError ??= error.message ?? error.code;
+        }
+      }
+      notifyListeners();
     }
-    if (!started) return false;
-    notifyListeners();
-    return true;
   }
 
   Future<bool> _dialWithFreeAccount(String number, SavedAccount account) async {
     final deviceId = account.deviceId.isNotEmpty
         ? account.deviceId
         : vault.newDeviceId();
-    final guest = CloudClient();
+    final guest = createPublicClient();
     final deviceInfo = await voice.deviceInfo();
     final credentials = await guest.applyFreeAccount(
       number: number,
@@ -1475,21 +1669,30 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       );
     }
 
-    _freeCallSession = {'username': username, 'deviceId': deviceId};
-    await _disconnectVoice();
+    _freeCallSession = {
+      'username': username,
+      'deviceId': deviceId,
+      'originalE164': account.e164,
+    };
+    if (!supportsIosBackend) await _disconnectVoice();
     final connected = await voice.login(
       e164: username,
       csbToken: token,
       sipPwd: password,
       accountKey: 'free:$deviceId',
       historyAccountKey: _messageAccountKey(account),
+      outgoingAccount: supportsIosBackend ? account.e164 : null,
       registerGateway: false,
     );
     if (!connected) {
       await _restoreAfterFreeCall();
       return false;
     }
-    final started = await voice.dial(number, displayName: username);
+    final started = await voice.dial(
+      number,
+      displayName: username,
+      e164: supportsIosBackend ? username : null,
+    );
     if (!started) await _restoreAfterFreeCall();
     return started;
   }
@@ -1508,9 +1711,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       // Recovery is best-effort; restoring the saved account is more important.
     }
-    await _disconnectVoice();
     try {
-      await _connectVoiceSession();
+      if (supportsIosBackend) {
+        await voice.finishTemporaryAccount(session['username']!);
+      } else {
+        await _disconnectVoice();
+      }
+      await _connectVoiceSession(
+        target: supportsIosBackend
+            ? accounts
+                  .where((a) => a.e164 == session['originalE164'])
+                  .firstOrNull
+            : null,
+      );
     } finally {
       if (callError != null && callError.isNotEmpty) {
         voice.lastError = callError;
@@ -1521,24 +1734,41 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _connectVoiceSession({bool force = false}) {
+  Future<bool> _connectVoiceSession({
+    bool force = false,
+    SavedAccount? target,
+  }) {
     final running = _voiceConnectTask;
-    if (running != null) return running;
+    final requestedAccount = (target ?? current)?.e164;
+    if (running != null) {
+      if (!supportsIosBackend || requestedAccount == _voiceConnectAccount) {
+        return running;
+      }
+      return running.then(
+        (_) => _connectVoiceSession(force: force, target: target),
+      );
+    }
+    _voiceConnectAccount = requestedAccount;
     _voiceReconnectTimer?.cancel();
     _voiceReconnectTimer = null;
     late final Future<bool> task;
-    task = _performVoiceConnection(force, _voiceGeneration).whenComplete(() {
-      if (_voiceConnectTask == task) {
-        _voiceConnectTask = null;
-        _scheduleVoiceReconnect();
-      }
-    });
+    task = _performVoiceConnection(force, _voiceGeneration, target)
+        .whenComplete(() {
+          if (_voiceConnectTask == task) {
+            _voiceConnectTask = null;
+            _scheduleVoiceReconnect();
+          }
+        });
     _voiceConnectTask = task;
     return task;
   }
 
-  Future<bool> _performVoiceConnection(bool force, int generation) async {
-    final account = current;
+  Future<bool> _performVoiceConnection(
+    bool force,
+    int generation,
+    SavedAccount? target,
+  ) async {
+    final account = target ?? current;
     if (_disposed || account == null) return false;
     final e164 = account.e164;
     if (account.jochenUrl.isNotEmpty &&
@@ -1548,19 +1778,24 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (usesIosBackend) {
-      if (accountIsLocal(account)) return voice.loggedIn;
+      if (accountIsLocal(account)) return routerStatusFor(account).online;
       if (account.jochenUrl != iosBackend.url || account.pendingJochenSync) {
         voice.loggedIn = false;
         voice.status = 'failed';
         return false;
       }
-      if (voice.loggedIn && !force) return true;
+      if (voice.loggedIn &&
+          !force &&
+          (!supportsIosBackend ||
+              voice.activeAccountKey == _nativeAccountKey(account))) {
+        return true;
+      }
       // Jochen owns this account's provider session and refreshes its token.
       return voice.login(
         e164: e164,
         csbToken: '',
         sipPwd: '',
-        accountKey: _messageAccountKey(account),
+        accountKey: _nativeAccountKey(account),
       );
     }
     if (account.pendingJochenSync) return false;
@@ -1569,14 +1804,25 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await voice.setBackgroundStatus('loginExpired');
       return false;
     }
-    if (voice.loggedIn && !force) return true;
+    if (voice.loggedIn &&
+        !force &&
+        (!supportsIosBackend ||
+            voice.activeAccountKey == _nativeAccountKey(account))) {
+      return true;
+    }
     bool stillCurrent() =>
         !_disposed &&
         generation == _voiceGeneration &&
-        current?.e164 == e164 &&
-        current?.httpToken == account.httpToken &&
-        current?.jochenUrl == account.jochenUrl &&
-        current?.pendingJochenSync == account.pendingJochenSync &&
+        (supportsIosBackend
+            ? accounts.any(
+                (a) =>
+                    a.e164 == e164 &&
+                    a.httpToken == account.httpToken &&
+                    a.jochenUrl == account.jochenUrl &&
+                    a.pendingJochenSync == account.pendingJochenSync,
+              )
+            : current?.e164 == e164 &&
+                  current?.httpToken == account.httpToken) &&
         !usesIosBackend;
     final client = createAccountClient(account);
     try {
@@ -1596,30 +1842,32 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (token.isEmpty) {
           throw ApiException('empty_token', 'No Router credential returned.');
         }
-        final saved = await vault.updatePhoneLoginToken(account.mobile, token);
+        final saved = await vault.updatePhoneLoginToken(account.e164, token);
         if (!saved || !stillCurrent()) return false;
-        current = current!.copyWith(phoneLoginToken: token);
+        if (current?.e164 == account.e164) {
+          current = current!.copyWith(phoneLoginToken: token);
+        }
         accounts = accounts
             .map(
-              (stored) => stored.mobile == account.mobile
+              (stored) => stored.e164 == account.e164
                   ? stored.copyWith(phoneLoginToken: token)
                   : stored,
             )
             .toList();
       }
       if (!stillCurrent()) return false;
-      final password = decryptSipPassword(current!.sipPasswordEnc);
+      final password = decryptSipPassword(account.sipPasswordEnc);
       return await voice.login(
         e164: e164,
         csbToken: token,
         sipPwd: password,
-        accountKey: _messageAccountKey(current!),
+        accountKey: _nativeAccountKey(account),
         forceReconnect: force,
       );
     } catch (error) {
       if (!stillCurrent()) return false;
       if (error is ApiException && error.isAuthenticationFailure) {
-        await _setLoginExpired(account.mobile, true);
+        await _setLoginExpired(account.e164, true);
       }
       if (!stillCurrent()) return false;
       voice.loggedIn = false;
@@ -1631,7 +1879,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         detail: '$error',
       );
       await voice.setBackgroundStatus(
-        current!.loginExpired ? 'loginExpired' : 'failed',
+        account.loginExpired ? 'loginExpired' : 'failed',
       );
       return false;
     } finally {
@@ -1659,29 +1907,29 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (usesIosBackend) {
       await voice.syncSmsAccounts([
         for (final account in accounts)
-          if (account.mobile != current?.mobile &&
-              _backendNumbers.contains(account.e164))
+          if (_backendNumbers.contains(account.e164))
             {
-              'accountKey': _messageAccountKey(account),
+              'accountKey': _nativeAccountKey(account),
               'e164': account.e164,
               'password': '',
               'sipPwd': '',
+              'incomingEnabled': incomingEnabled(account),
             },
       ]);
       return;
     }
-    final activeMobile = current?.mobile;
+    final activeE164 = current?.e164;
     final updated = [...accounts];
-    final registrations = <Map<String, String>>[];
+    final registrations = <Map<String, dynamic>>[];
     var changed = false;
 
     for (var index = 0; index < updated.length; index++) {
       var account = updated[index];
-      if (account.mobile == activeMobile) continue;
+      if (!supportsIosBackend && account.e164 == activeE164) continue;
       if (account.jochenUrl.isNotEmpty) continue;
       var token = account.phoneLoginToken;
       var encryptedPassword = account.sipPasswordEnc;
-      final client = CloudClient(token: account.httpToken);
+      final client = createAccountClient(account);
       var authenticated = account.httpToken.isNotEmpty;
       if (authenticated) {
         try {
@@ -1748,10 +1996,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           continue;
         }
         registrations.add({
-          'accountKey': _messageAccountKey(account),
+          'accountKey': _nativeAccountKey(account),
           'e164': account.e164,
           'password': token,
           'sipPwd': sipPassword,
+          if (supportsIosBackend) 'incomingEnabled': incomingEnabled(account),
         });
       } catch (error) {
         voice.lastError = 'SMS ${account.display}: $error';
@@ -1761,25 +2010,25 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (changed) {
       await vault.saveAll(updated);
       accounts = updated;
-      if (activeMobile != null) {
-        current = updated
-            .where((item) => item.mobile == activeMobile)
-            .firstOrNull;
+      if (activeE164 != null) {
+        current = updated.where((item) => item.e164 == activeE164).firstOrNull;
       }
     }
     registrations.sort(
-      (left, right) => left['accountKey']!.compareTo(right['accountKey']!),
+      (left, right) => (left['accountKey'] as String).compareTo(
+        right['accountKey'] as String,
+      ),
     );
     await voice.syncSmsAccounts(registrations);
   }
 
-  Future<void> _setLoginExpired(String mobile, bool expired) async {
-    final index = accounts.indexWhere((account) => account.mobile == mobile);
+  Future<void> _setLoginExpired(String e164, bool expired) async {
+    final index = accounts.indexWhere((account) => account.e164 == e164);
     if (index < 0 || accounts[index].loginExpired == expired) return;
     final updated = [...accounts];
     updated[index] = updated[index].copyWith(loginExpired: expired);
     accounts = updated;
-    if (current?.mobile == mobile) current = updated[index];
+    if (current?.e164 == e164) current = updated[index];
     await vault.saveAll(updated);
     notifyListeners();
   }
@@ -1792,11 +2041,36 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<int> _importRaw(String raw) async {
+    final parsed = jsonDecode(raw);
+    final rows = parsed is Map && parsed['accounts'] is List
+        ? parsed['accounts'] as List
+        : parsed is List
+        ? parsed
+        : parsed is Map
+        ? [parsed]
+        : const [];
+    final imported = rows
+        .whereType<Map>()
+        .map(
+          (row) => SavedAccount.fromJson(Map<String, dynamic>.from(row)).e164,
+        )
+        .toSet();
     final n = await vault.importJson(raw);
     if (n == 0) return 0;
-    await _disconnectVoice();
+    if (!supportsIosBackend) await _disconnectVoice();
     accounts = await vault.loadAll();
+    if (usesIosBackend) {
+      accounts = accounts
+          .map(
+            (account) => imported.contains(account.e164)
+                ? account.copyWith(pendingJochenSync: true)
+                : account,
+          )
+          .toList();
+      await vault.saveAll(accounts);
+    }
     current = await vault.active();
+    await _loadOutgoingPreference();
     api.token = current?.httpToken;
     callStatus = {};
     showPhone = {};

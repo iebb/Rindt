@@ -576,4 +576,31 @@ class L10nZh extends L10n {
 
   @override
   String get retryServerReception => '重试恢复';
+
+  @override
+  String get callSettings => '通话设置';
+
+  @override
+  String get defaultOutgoingNumber => '默认外呼号码';
+
+  @override
+  String get outgoingNumber => '本次外呼号码';
+
+  @override
+  String get receiveOnThisPhone => '本机接听';
+
+  @override
+  String get incomingDisabled => '本机接听已关闭';
+
+  @override
+  String get incomingViaTelegram => '来电由 Telegram 接听';
+
+  @override
+  String get incomingNotForwarded => '来电不转接';
+
+  @override
+  String get incomingPreferenceFailed => '保存失败，请检查连接后重试';
+
+  @override
+  String get outgoingPreparing => '正在准备外呼';
 }

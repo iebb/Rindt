@@ -208,7 +208,7 @@ void main() {
   );
 
   test(
-    'manual import switches message history and stops the previous voice account',
+    'manual import changes history without stopping unrelated iOS accounts',
     () async {
       final state = AppState();
       await loadAccounts(state);
@@ -237,10 +237,9 @@ void main() {
       expect(state.callHistory.single['id'], 'second-call');
       expect(
         nativeCalls.where((call) => call.method == 'logout'),
-        hasLength(1),
+        isEmpty,
       );
       // Exported credentials are local until explicitly uploaded to Jochen.
-      expect(state.voice.loggedIn, false);
       expect(state.currentNeedsJochenSync, true);
       expect(nativeCalls.where((call) => call.method == 'login'), isEmpty);
       state.dispose();

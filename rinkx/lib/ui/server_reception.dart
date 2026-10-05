@@ -26,7 +26,13 @@ String serverReceptionLabel(AppState state, SavedAccount account, L10n l) {
   }
   if (state.accountNeedsRelogin(account)) return l.loginExpired;
   if (state.accountNeedsJochenSync(account)) return l.jochenSyncPending;
-  if (status.online) return l.serverReceptionReady;
+  if (status.online) {
+    final route = state.iosBackend.incomingRoutes[account.e164];
+    if (route == 'telegram') return l.incomingViaTelegram;
+    if (route == 'none') return l.incomingNotForwarded;
+    if (!state.incomingEnabled(account)) return l.incomingDisabled;
+    return l.serverReceptionReady;
+  }
   if (status.connecting) return l.routerConnecting;
   if (status.failed) return l.routerFailed;
   if (status.state == 'paused') return l.serverReceptionPaused;

@@ -399,9 +399,12 @@ class Vault {
     for (var source = 0; source < rows.length; source++) {
       final row = rows[source];
       final id = '${row['messageId'] ?? ''}';
+      final stableKey = '${row['messageKey'] ?? ''}';
       final index = result.indexWhere(
         (old) => id.isNotEmpty
-            ? '${old['messageId'] ?? ''}' == id
+            ? '${old['messageId'] ?? ''}' == id ||
+                  (old['messageAliases'] as List? ?? const []).contains(id) ||
+                  (stableKey.isNotEmpty && old['messageKey'] == stableKey)
             : jsonEncode(old) == jsonEncode(row),
       );
       if (index < 0) {
@@ -411,7 +414,24 @@ class Vault {
           result.insert(addedIncoming++, Map.of(row));
         }
       } else {
-        result[index] = {...result[index], ...row};
+        final previous = result[index];
+        final aliases = <String>{
+          '${previous['messageId'] ?? ''}',
+          id,
+          ...(previous['messageAliases'] as List? ?? const [])
+              .whereType<String>(),
+          ...(row['messageAliases'] as List? ?? const []).whereType<String>(),
+        }..remove('');
+        result[index] = {
+          ...previous,
+          ...row,
+          if ('${previous['messageId'] ?? ''}'.isNotEmpty)
+            'messageId': previous['messageId'],
+          if (aliases.length > 1) 'messageAliases': aliases.toList(),
+          if (stableKey.isEmpty && previous['messageKey'] != null)
+            'messageKey': previous['messageKey'],
+          if (previous['read'] == true || row['read'] == true) 'read': true,
+        };
       }
     }
     return _sortHistory(result, _messageTime);

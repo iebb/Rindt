@@ -25,6 +25,29 @@ class IosBackend extends ChangeNotifier {
   bool get configured => url.isNotEmpty;
   List<String> get accountNumbers =>
       (_value['accounts'] as List? ?? const []).whereType<String>().toList();
+  bool get hasIncomingPreferences =>
+      _value['incomingAccountsConfigured'] == true ||
+      (configured && _value['incomingAccounts'] is List);
+  List<String> get incomingAccounts =>
+      (_value['incomingAccounts'] as List? ?? accountNumbers)
+          .whereType<String>()
+          .toList();
+  String get preparingAccount => '${_value['preparingAccount'] ?? ''}';
+  Map<String, String> get incomingRoutes => {
+    for (final entry in (_value['incomingRoutes'] as Map? ?? const {}).entries)
+      if (entry.key is String && entry.value is String)
+        entry.key as String: entry.value as String,
+  };
+
+  Future<void> setIncomingAccounts(List<String> accounts) async {
+    if (!supportsIosBackend) return;
+    final result = await _channel.invokeMapMethod<String, dynamic>(
+      'setIncomingAccounts',
+      {'accounts': accounts},
+    );
+    if (result != null) updateStatus(result);
+  }
+
   bool get connected => _value['connected'] == true;
   List<String> get localAccounts =>
       (_value['localAccounts'] as List? ?? const [])
@@ -159,10 +182,16 @@ class IosBackend extends ChangeNotifier {
     }
   }
 
-  Future<bool> claimMessagePresentation(String messageId) async {
+  Future<bool> claimMessagePresentation(
+    String messageId, {
+    String account = '',
+    String messageKey = '',
+  }) async {
     if (!supportsIosBackend) return true;
     return await _channel.invokeMethod<bool>('claimMessagePresentation', {
           'messageId': messageId,
+          'account': account,
+          'messageKey': messageKey,
         }) ??
         false;
   }

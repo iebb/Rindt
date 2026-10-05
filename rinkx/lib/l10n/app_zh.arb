@@ -194,5 +194,14 @@
   "restoreServerReceptionHint": "恢复后由 Jochen 转接来电",
   "restoreServerReceptionWhenConnected": "连接后会自动恢复服务器接听",
   "receptionOnOtherDevice": "其他手机正在接听",
-  "retryServerReception": "重试恢复"
+  "retryServerReception": "重试恢复",
+  "callSettings": "通话设置",
+  "defaultOutgoingNumber": "默认外呼号码",
+  "outgoingNumber": "本次外呼号码",
+  "receiveOnThisPhone": "本机接听",
+  "incomingDisabled": "本机接听已关闭",
+  "incomingViaTelegram": "来电由 Telegram 接听",
+  "incomingNotForwarded": "来电不转接",
+  "incomingPreferenceFailed": "保存失败，请检查连接后重试",
+  "outgoingPreparing": "正在准备外呼"
 }

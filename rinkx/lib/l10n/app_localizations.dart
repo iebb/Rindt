@@ -1224,6 +1224,60 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Retry restoration'**
   String get retryServerReception;
+
+  /// No description provided for @callSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Call settings'**
+  String get callSettings;
+
+  /// No description provided for @defaultOutgoingNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Default outgoing number'**
+  String get defaultOutgoingNumber;
+
+  /// No description provided for @outgoingNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Outgoing number'**
+  String get outgoingNumber;
+
+  /// No description provided for @receiveOnThisPhone.
+  ///
+  /// In en, this message translates to:
+  /// **'Receive on this iPhone'**
+  String get receiveOnThisPhone;
+
+  /// No description provided for @incomingDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming calls disabled on this iPhone'**
+  String get incomingDisabled;
+
+  /// No description provided for @incomingViaTelegram.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming calls go to Telegram'**
+  String get incomingViaTelegram;
+
+  /// No description provided for @incomingNotForwarded.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming calls are not forwarded'**
+  String get incomingNotForwarded;
+
+  /// No description provided for @incomingPreferenceFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save. Check your connection and try again.'**
+  String get incomingPreferenceFailed;
+
+  /// No description provided for @outgoingPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing your call'**
+  String get outgoingPreparing;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

@@ -40,7 +40,7 @@ class CallHistoryPage extends StatelessWidget {
         child: ListenableBuilder(
           listenable: state,
           builder: (context, _) {
-            if (state.callHistory.isEmpty) {
+            if (state.dialCallHistory.isEmpty) {
               return Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -58,12 +58,12 @@ class CallHistoryPage extends StatelessWidget {
             }
             return ListView.separated(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-              itemCount: state.callHistory.length + 1,
+              itemCount: state.dialCallHistory.length + 1,
               separatorBuilder: (_, _) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 if (index == 0) {
                   return Text(
-                    state.current?.display ?? '',
+                    state.outgoingAccount?.display ?? '',
                     style: TextStyle(
                       fontSize: 13,
                       color: CupertinoColors.secondaryLabel.resolveFrom(
@@ -72,7 +72,7 @@ class CallHistoryPage extends StatelessWidget {
                     ),
                   );
                 }
-                final call = state.callHistory[index - 1];
+                final call = state.dialCallHistory[index - 1];
                 final number = call['number'] as String;
                 final incoming = call['direction'] == 'incoming';
                 final time = DateTime.fromMillisecondsSinceEpoch(

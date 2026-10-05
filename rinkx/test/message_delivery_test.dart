@@ -40,13 +40,13 @@ void main() {
       await incoming('first');
       await incoming('second');
       await tester.pump();
-      expect((await state.vault.loadMessages('local-account')).length, 2);
+      expect((await state.vault.loadMessages(account.e164)).length, 2);
       state.dismissToast();
       await incoming('first');
       await incoming('history', source: 'history');
       await tester.pump();
       expect(state.toast, isNull);
-      expect((await state.vault.loadMessages('local-account')).length, 3);
+      expect((await state.vault.loadMessages(account.e164)).length, 3);
       await tester.pump(const Duration(seconds: 4));
       state.dispose();
       messenger.setMockMethodCallHandler(channel, null);

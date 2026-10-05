@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../models/account.dart';
 import '../voice/ios_backend.dart';
 import 'server_reception.dart';
+import 'account_selection_page.dart';
 
 class JochenSettingsPage extends StatefulWidget {
   const JochenSettingsPage({
@@ -100,7 +101,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     try {
       await operation();
     } on PlatformException catch (error) {
-      if (mounted) setState(() => _error = _errorText(error.code));
+      if (mounted && error.code != 'operation_cancelled') {
+        setState(() => _error = _errorText(error.code));
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _error = L10n.of(context).jochenConnectionFailed);
@@ -137,11 +140,30 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
           callkitEnabled: _callkit,
         );
       } else {
+        Set<String>? uploadNumbers;
+        final pending = widget.state.accountsForJochenUpload(normalized);
+        if (upload && pending.length > 1) {
+          uploadNumbers = await _chooseAccounts(
+            pending,
+            L10n.of(context).jochenUpload,
+            pending.map((a) => a.e164).toSet(),
+          );
+          if (uploadNumbers == null) return;
+        }
         await widget.state.connectJochen(
           url: normalized,
           token: _token.text.trim(),
           callkitEnabled: _callkit,
           upload: upload,
+          uploadNumbers: uploadNumbers,
+          chooseNumbers: (accounts) => _chooseAccounts(
+            accounts,
+            L10n.of(context).jochenSyncServerAccounts,
+            widget.state.iosBackend.url == normalized &&
+                    widget.state.iosBackend.accountNumbers.isNotEmpty
+                ? widget.state.iosBackend.accountNumbers.toSet()
+                : accounts.map((a) => a.e164).toSet(),
+          ),
         );
       }
       if (!mounted) return;
@@ -159,6 +181,23 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
         );
       }
     });
+  }
+
+  Future<Set<String>?> _chooseAccounts(
+    List<SavedAccount> accounts,
+    String title,
+    Set<String> selected,
+  ) {
+    if (!mounted) return Future.value(null);
+    return Navigator.of(context).push<Set<String>>(
+      CupertinoPageRoute<Set<String>>(
+        builder: (_) => AccountSelectionPage(
+          title: title,
+          accounts: accounts,
+          selected: selected,
+        ),
+      ),
+    );
   }
 
   Widget? _accountAction(SavedAccount account) {

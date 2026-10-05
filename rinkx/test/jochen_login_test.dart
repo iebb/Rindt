@@ -65,6 +65,84 @@ void main() {
   });
 
   test(
+    'selecting server accounts changes only this phone subscriptions',
+    () async {
+      final second = SavedAccount.fromJson({
+        ...serverAccount.toJson(),
+        'mobile': '13800000002',
+        'user_id': '+8613800000002',
+        'accountid': 'second',
+      });
+      final requests = <http.Request>[];
+      final backend = IosBackend(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            jsonEncode({
+              'accounts': [serverAccount.toJson(), second.toJson()],
+            }),
+            200,
+          );
+        }),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      await state.connectJochen(
+        url: serverUrl,
+        token: 'test-token',
+        callkitEnabled: true,
+        chooseNumbers: (accounts) async => {second.e164},
+      );
+      expect(state.accounts.map((a) => a.e164), [second.e164]);
+      expect(nativeState['accounts'], [second.e164]);
+      expect(requests.every((request) => request.method == 'GET'), true);
+      state.dispose();
+    },
+  );
+
+  test(
+    'cancelling account selection leaves the existing server and accounts intact',
+    () async {
+      final second = SavedAccount.fromJson({
+        ...serverAccount.toJson(),
+        'mobile': '13800000002',
+        'user_id': '+8613800000002',
+      });
+      final backend = IosBackend(
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'accounts': [serverAccount.toJson(), second.toJson()],
+            }),
+            200,
+          ),
+        ),
+      );
+      final state = AppState(iosBackend: backend);
+      await state.ready;
+      await expectLater(
+        state.connectJochen(
+          url: serverUrl,
+          token: 'test-token',
+          callkitEnabled: true,
+          chooseNumbers: (_) async => null,
+        ),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'code',
+            'operation_cancelled',
+          ),
+        ),
+      );
+      expect(state.accounts, isEmpty);
+      expect(backend.configured, false);
+      expect(nativeCalls.where((c) => c.method == 'configureBackend'), isEmpty);
+      state.dispose();
+    },
+  );
+
+  test(
     'Jochen login restores the account without direct login and keeps denied notifications separate',
     () async {
       final requests = <http.Request>[];
@@ -490,7 +568,7 @@ void main() {
   );
 
   test(
-    'switching to an account without HTTP credentials still selects voice and updates subscriptions',
+    'viewing an account without HTTP credentials preserves voice and removing it updates subscriptions',
     () async {
       final backend = IosBackend(
         client: MockClient(
@@ -523,10 +601,9 @@ void main() {
       };
       await backend.refresh();
       await state.switchAccount(other);
-      expect(
-        nativeCalls.lastWhere((c) => c.method == 'login').arguments['e164'],
-        other.e164,
-      );
+      expect(state.current?.e164, other.e164);
+      expect(nativeCalls.where((c) => c.method == 'login'), isEmpty);
+      expect(nativeCalls.where((c) => c.method == 'logout'), isEmpty);
       await state.logout();
       expect(
         nativeCalls

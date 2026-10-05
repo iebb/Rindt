@@ -70,7 +70,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(state.records.single['messageId'], 'second-message');
       expect(
-        (await vault.loadMessages('first')).single['messageId'],
+        (await vault.loadMessages(first.e164)).single['messageId'],
         'first-message',
       );
       state.dispose();

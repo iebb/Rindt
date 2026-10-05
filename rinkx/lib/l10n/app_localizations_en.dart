@@ -590,4 +590,32 @@ class L10nEn extends L10n {
 
   @override
   String get retryServerReception => 'Retry restoration';
+
+  @override
+  String get callSettings => 'Call settings';
+
+  @override
+  String get defaultOutgoingNumber => 'Default outgoing number';
+
+  @override
+  String get outgoingNumber => 'Outgoing number';
+
+  @override
+  String get receiveOnThisPhone => 'Receive on this iPhone';
+
+  @override
+  String get incomingDisabled => 'Incoming calls disabled on this iPhone';
+
+  @override
+  String get incomingViaTelegram => 'Incoming calls go to Telegram';
+
+  @override
+  String get incomingNotForwarded => 'Incoming calls are not forwarded';
+
+  @override
+  String get incomingPreferenceFailed =>
+      'Could not save. Check your connection and try again.';
+
+  @override
+  String get outgoingPreparing => 'Preparing your call';
 }
