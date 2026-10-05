@@ -881,7 +881,10 @@ class _VoiceTabState extends State<_VoiceTab> {
                     CupertinoTextField(
                       controller: number,
                       placeholder: l10n.enterNumber,
-                      readOnly: true,
+                      readOnly: !supportsIosBackend,
+                      keyboardType: supportsIosBackend
+                          ? TextInputType.none
+                          : null,
                       showCursor: true,
                       textAlign: TextAlign.center,
                       style: const TextStyle(

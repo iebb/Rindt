@@ -94,6 +94,77 @@ void main() {
                         .decoration!
                     as BoxDecoration)
                 .color;
+        final fieldFinder = find.byType(CupertinoTextField);
+        final field = tester.widget<CupertinoTextField>(fieldFinder);
+        if (defaultTargetPlatform == TargetPlatform.iOS) {
+          var clipboard = '+852 1234-5678';
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            return switch (call.method) {
+              'Clipboard.getData' => {'text': clipboard},
+              'Clipboard.hasStrings' => {'value': clipboard.isNotEmpty},
+              _ => null,
+            };
+          });
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          expect(field.readOnly, isFalse);
+          expect(field.keyboardType, TextInputType.none);
+          await tester.longPress(fieldFinder);
+          await tester.pumpAndSettle();
+          expect(find.text('Paste'), findsOneWidget);
+          await tester.tap(find.text('Paste'));
+          await tester.pumpAndSettle();
+          expect(number(), '+852 1234-5678');
+          expect(state.dialedNumbers, isEmpty);
+          expect(dialButton().onPressed, isNull);
+          await tester.tap(find.text('9'));
+          await tester.pump();
+          expect(number(), '+852 1234-56789');
+          await tester.tap(find.byIcon(CupertinoIcons.delete_left));
+          await tester.pump();
+          expect(number(), '+852 1234-5678');
+
+          // Pasting replaces the selection, not the entire phone number.
+          clipboard = '9876';
+          final editable = tester.state<EditableTextState>(
+            find.byType(EditableText),
+          );
+          editable.widget.focusNode.requestFocus();
+          await tester.pump();
+          field.controller!.selection = const TextSelection(
+            baseOffset: 5,
+            extentOffset: 9,
+          );
+          await tester.pumpAndSettle();
+          expect(editable.showToolbar(), isTrue);
+          await tester.pumpAndSettle();
+          // On compact screens, Cupertino places Paste on the next menu page.
+          if (find.text('Paste').evaluate().isEmpty) {
+            await tester.tap(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is CustomPaint &&
+                    widget.painter.runtimeType.toString() ==
+                        '_RightCupertinoChevronPainter',
+              ),
+            );
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.text('Paste'));
+          await tester.pumpAndSettle();
+          expect(number(), '+852 9876-5678');
+          field.controller!.clear();
+          FocusManager.instance.primaryFocus?.unfocus();
+          await tester.pumpAndSettle();
+        } else {
+          expect(field.readOnly, isTrue);
+        }
         expect(find.textContaining('Voice disconnected'), findsOneWidget);
         expect(dialButton().onPressed, isNull);
         expect(dialColor(), CupertinoColors.systemGrey3);
