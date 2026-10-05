@@ -29,6 +29,7 @@ from .accounts import (
 )
 from .config import Config
 from .account_sessions import AccountSessions, SessionError
+from .account_routes import effective_incoming_route
 from .runtime_status import initial_account_state, merge_account_event, mobile_account_event, public_account_state
 
 log = logging.getLogger(__name__)
@@ -76,13 +77,14 @@ class MobileBackend:
         if not isinstance(self.devices, dict):
             self.devices = {}
         self.accounts: dict[str, dict[str, Any]] = {}
+        self.account_definitions: dict[str, dict] = {}
         try:
-            document = json.loads(config.accounts.read_text(encoding="utf-8"))
-            accounts = document if isinstance(document, list) else document.get("accounts", [])
+            _, accounts = load_configured_account_document(config.accounts)
             # Mirror the monitor's loader, which skips entries without mobile.
             for index, account in enumerate(account for account in accounts if isinstance(account, dict) and str(account.get("mobile") or "").strip()):
                 number = _account_number(account)
                 self.accounts[number] = initial_account_state(account, index)
+                self.account_definitions[number] = account
         except (OSError, ValueError, TypeError, AttributeError):
             pass  # The web UI remains available while an installation is configured.
         self.calls: dict[tuple[int, str], dict[str, Any]] = {}
@@ -90,6 +92,9 @@ class MobileBackend:
         self.outgoing: dict[tuple[int, str], str] = {}
         self.mobile_calls: set[tuple[int, str]] = set()
         self.media_routes: dict[tuple[int, str], dict[str, Any]] = {}
+        self.skipped_devices: dict[tuple[int, str], set[str]] = {}
+        self.recording_fallbacks: set[tuple[int, str]] = set()
+        self.on_unanswered = None
         self.connections: dict[str, tuple[web.WebSocketResponse, asyncio.Queue]] = {}
         self.disconnects: dict[str, asyncio.Task] = {}
         self.push_tasks: set[asyncio.Task] = set()
@@ -113,6 +118,7 @@ class MobileBackend:
                 web.post("/api/mobile/register", self.register),
                 web.delete("/api/mobile/register", self.unregister),
                 web.get("/api/mobile/accounts", self.account_list),
+                web.post("/api/mobile/preferences", self.preferences),
                 web.get("/api/mobile/messages", self.messages),
                 web.get("/api/mobile/ws", self.websocket),
             ])
@@ -186,7 +192,67 @@ class MobileBackend:
         # Always derive them at delivery time, never retain them in shared state.
         result.pop("restore_session_id", None)
         result.update(self.account_sessions.reception_status(str(value.get("account") or ""), device_id))
+        definition = self.account_definitions.get(str(value.get("account") or ""), {})
+        result.update(incoming_route=definition.get("incoming_route", "default"), effective_incoming_route=effective_incoming_route(self.config, definition))
         return result
+
+    def incoming_route(self, account: str) -> str:
+        return effective_incoming_route(self.config, self.account_definitions.get(account, {}))
+
+    @staticmethod
+    def _incoming_accounts(device: dict) -> list[str]:
+        return [number for number in device.get("incoming_accounts", device.get("accounts", [])) if number in device.get("accounts", [])]
+
+    def _snapshot(self, device_id: str) -> dict:
+        device = self.devices[device_id]
+        return {
+            "type": "snapshot", "accounts": self._visible_accounts(device, device_id),
+            "incoming_accounts": self._incoming_accounts(device),
+            "calls": [self._for_device(event, device_id) for key, event in self.calls.items()
+                      if key in self.mobile_calls and event.get("account") in device["accounts"]
+                      and (event.get("direction") == "outgoing" or event.get("account") in self._incoming_accounts(device))
+                      and device_id not in self.skipped_devices.get(key, set())],
+        }
+
+    def set_incoming_accounts(self, device_id: str, incoming: object) -> None:
+        device = self.devices.get(device_id)
+        if device is None:
+            raise ValueError("设备尚未注册")
+        if not isinstance(incoming, list) or any(not isinstance(number, str) or number not in device["accounts"] for number in incoming):
+            raise ValueError("接听号码必须是本设备已关联的号码")
+        editable = {number for number in device["accounts"] if number in self.accounts and self.incoming_route(number) == "ios"}
+        # Non-iOS destinations have no phone switch. Keep their stored choice
+        # so changing the account back to iOS restores that existing preference.
+        incoming = list(dict.fromkeys([number for number in self._incoming_accounts(device) if number not in editable]
+                                     + [number for number in incoming if number in editable]))
+        if set(incoming) == set(self._incoming_accounts(device)):
+            return
+        if device_id in self.owners.values() or device_id in self.outgoing.values() or any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values()):
+            raise ValueError("请先结束通话并恢复服务器接听，再修改接听号码")
+        previous = dict(device)
+        device["incoming_accounts"] = incoming
+        try:
+            self._save_devices()
+        except OSError:
+            self.devices[device_id] = previous
+            raise
+        for key, event in self.calls.items():
+            if event.get("direction") != "outgoing" and event.get("account") not in incoming:
+                self._enqueue(device_id, {**event, "state": "ended", "reason": "incoming_disabled"})
+        self._enqueue(device_id, self._snapshot(device_id))
+
+    async def preferences(self, request: web.Request) -> web.Response:
+        self._authorize(request)
+        self._require_available()
+        try:
+            value = await request.json()
+            device_id = str(value.get("device_id") or "")
+            if device_id not in self.devices:
+                raise web.HTTPForbidden(text="Register this device first")
+            self.set_incoming_accounts(device_id, value.get("incoming_accounts"))
+        except (ValueError, TypeError, AttributeError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        return web.json_response({"ok": True, **self._snapshot(device_id)})
 
     def _visible_accounts(self, device: dict[str, Any], device_id: str) -> list[dict[str, Any]]:
         return [self._account_for_device(public_account_state({**value, **(self.account_sessions.status(key) or {})}), device_id) for key, value in self.accounts.items() if key in device["accounts"]]
@@ -264,6 +330,12 @@ class MobileBackend:
                 known_accounts.update(previous["accounts"])
             if not isinstance(accounts, list) or any(not isinstance(account, str) or account not in known_accounts for account in accounts):
                 raise ValueError("accounts must name imported Jochen accounts in E.164 format")
+            incoming = value.get("incoming_accounts")
+            if incoming is None:
+                incoming = ([number for number in previous["incoming_accounts"] if number in accounts]
+                            + [number for number in accounts if number not in previous["accounts"]]) if previous and "incoming_accounts" in previous else list(accounts)
+            if not isinstance(incoming, list) or any(not isinstance(number, str) or number not in accounts for number in incoming):
+                raise ValueError("incoming_accounts must be a subset of accounts")
             tokens = {}
             for field in ("apns_token", "voip_token"):
                 token = str(value.get(field) or "").lower()
@@ -271,19 +343,20 @@ class MobileBackend:
                     raise ValueError(f"{field} is invalid")
                 tokens[field] = token
             self._require_available()
-            if previous and set(previous["accounts"]) != set(accounts) and (
+            if previous and (set(previous["accounts"]) != set(accounts) or set(self._incoming_accounts(previous)) != set(incoming)) and (
                 device_id in self.owners.values() or device_id in self.outgoing.values()
                 or any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values())
             ):
                 raise web.HTTPConflict(text="请在通话结束后修改关联号码")
             self.devices[device_id] = {
                 "accounts": list(dict.fromkeys(accounts)), "environment": environment,
+                "incoming_accounts": list(dict.fromkeys(incoming)),
                 "name": str(value.get("name") or "iPhone")[:80], "last_seen": int(time.time()), **tokens,
             }
             self._save_devices()
         except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
-        return web.json_response({"ok": True, "accounts": self._visible_accounts(self.devices[device_id], device_id)})
+        return web.json_response({"ok": True, "accounts": self._visible_accounts(self.devices[device_id], device_id), "incoming_accounts": self._incoming_accounts(self.devices[device_id])})
 
     async def unregister(self, request: web.Request) -> web.Response:
         self._authorize(request)
@@ -304,7 +377,7 @@ class MobileBackend:
 
     async def account_list(self, request: web.Request) -> web.Response:
         device_id, device = self._device(request)
-        return web.json_response({"accounts": self._visible_accounts(device, device_id)})
+        return web.json_response({"accounts": self._visible_accounts(device, device_id), "incoming_accounts": self._incoming_accounts(device)})
 
     async def messages(self, request: web.Request) -> web.Response:
         _, device = self._device(request)
@@ -321,6 +394,8 @@ class MobileBackend:
             with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
                 connection.row_factory = sqlite3.Row
                 try:
+                    columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
+                    message_key = ", message_key" if "message_key" in columns else ""
                     rows = [dict(row) for row in connection.execute(
                         "SELECT event_id, account_index, account, sender, text, received_at" + message_key + " FROM messages WHERE account = ? ORDER BY received_at DESC, rowid DESC LIMIT ?",
                         (account, limit),
@@ -346,10 +421,7 @@ class MobileBackend:
             timeout.cancel()
         device["last_seen"] = int(time.time())
         self._save_devices()
-        await ws.send_json({
-            "type": "snapshot", "accounts": self._visible_accounts(device, device_id),
-            "calls": [self._for_device(event, device_id) for key, event in self.calls.items() if key in self.mobile_calls and event.get("account") in device["accounts"]],
-        })
+        await ws.send_json(self._snapshot(device_id))
         # Reconnects restore the current media decision only to its owner. A
         # relay decision supersedes an offer and must never restart local media.
         for key, event in self.media_routes.items():
@@ -390,8 +462,6 @@ class MobileBackend:
         await self._release_device_calls(device_id)
         self.disconnects.pop(device_id, None)
 
-                    columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
-                    message_key = ", message_key" if "message_key" in columns else ""
     async def _release_device_calls(self, device_id: str) -> None:
         for (index, call_id), owner in list(self.owners.items()):
             if owner == device_id:
@@ -425,7 +495,7 @@ class MobileBackend:
         kind = value.get("type")
         if account in self.account_sessions.owners and kind in {"dial_call", "answer_call"}:
             raise ValueError("该号码正在本地接管，请先恢复服务器接听")
-        if kind not in {"dial_call", "answer_call", "hangup_call", "call_audio", "call_dtmf", "call_media_ready", "call_media_fallback"}:
+        if kind not in {"dial_call", "answer_call", "hangup_call", "call_audio", "call_dtmf", "call_media_ready", "call_media_fallback", "device_busy"}:
             raise ValueError("Unsupported mobile command")
         request_id = str(value.get("request_id") or "")[:128]
         command: dict[str, Any] = {"type": kind, "account_index": index, "request_id": request_id}
@@ -453,6 +523,8 @@ class MobileBackend:
         key = (index, call_id)
         call = self.calls.get(key)
         if call is None:
+            if kind == "device_busy":
+                return
             # An outgoing call can be cancelled before the provider assigns its ID.
             if kind == "hangup_call" and self.outgoing.get((index, request_id)) == device_id:
                 await self._write(command)
@@ -460,11 +532,29 @@ class MobileBackend:
             raise ValueError("Call is no longer available")
         command["call_id"] = call_id
         owner = self.owners.get(key)
+        if kind == "device_busy":
+            if device_id in self.skipped_devices.get(key, set()):
+                return
+            if call.get("direction") == "outgoing" or key not in self.mobile_calls or account not in self._incoming_accounts(device):
+                raise ValueError("This device is not receiving this incoming call")
+            if owner is not None:
+                return  # A late busy response cannot affect an answered call.
+            skipped = self.skipped_devices.setdefault(key, set())
+            skipped.add(device_id)
+            self._enqueue(device_id, {**call, "state": "ended", "reason": "device_busy"})
+            eligible = {identifier for identifier, registration in self.devices.items() if account in self._incoming_accounts(registration)}
+            if eligible and eligible <= skipped and self.on_unanswered is not None:
+                self.recording_fallbacks.add(key)
+                self.mobile_calls.discard(key)
+                await self.on_unanswered({**call, "record_only": True})
+            return
         if owner is not None and owner != device_id:
             raise ValueError("Call is controlled by another device")
         if kind == "answer_call":
-            if not self.config.notifications.call_ios:
+            if self.incoming_route(account) != "ios":
                 raise ValueError("Select iOS Rindt as the incoming call destination in Jochen first")
+            if account not in self._incoming_accounts(device) or device_id in self.skipped_devices.get(key, set()):
+                raise ValueError("This device is not receiving this incoming call")
             if key not in self.mobile_calls or call.get("state") != "ringing" or call.get("direction") == "outgoing":
                 raise ValueError("Call is no longer ringing")
             command["mode"] = "bridge"
@@ -478,6 +568,8 @@ class MobileBackend:
             return
         if kind == "hangup_call" and owner is None and key not in self.mobile_calls:
             raise ValueError("Call is controlled by another service")
+        if kind == "hangup_call" and owner is None and account not in self._incoming_accounts(device):
+            raise ValueError("This device is not receiving this incoming call")
         if kind in {"call_audio", "call_dtmf"} and owner != device_id:
             raise ValueError("Answer this call before sending audio")
         if kind in {"call_media_ready", "call_media_fallback"}:
@@ -542,6 +634,8 @@ class MobileBackend:
             event = {**event, "delivery_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"jochen:delivery:{device_id}:{event['delivery_id']}"))}
         key = (int(event.get("account_index", -1)), str(event.get("call_id") or ""))
         owner = self.owners.get(key)
+        if event.get("type") == "call" and event.get("direction") != "outgoing" and device_id in self.skipped_devices.get(key, set()):
+            return {**event, "state": "ended", "reason": "device_busy"}
         if owner and owner != device_id and event.get("type") == "call" and event.get("state") in {"answering", "connected"}:
             return {**event, "state": "ended", "reason": "answered_elsewhere"}
         return event
@@ -613,7 +707,7 @@ class MobileBackend:
             if previous and not event.get("peer"):
                 event["peer"] = previous.get("peer", "")
             fresh_call = previous is None and event.get("state") == "ringing" and event.get("direction") != "outgoing"
-            if fresh_call and self.config.notifications.call_ios:
+            if fresh_call and self.incoming_route(account) == "ios":
                 self.mobile_calls.add(key)
             outgoing_key = (index, str(event.get("request_id") or ""))
             if outgoing_key in self.outgoing:
@@ -637,25 +731,32 @@ class MobileBackend:
                 continue
             if kind in {"call", "call_audio"} and not mobile_call:
                 continue
+            if kind in {"call", "call_audio"} and event.get("direction") != "outgoing" and self.calls.get(key, {}).get("direction") != "outgoing" and account not in self._incoming_accounts(device):
+                continue
             self._enqueue(device_id, event)
             delivery_id = self._for_device(event, device_id).get("delivery_id", "")
             if kind == "sms" and device.get("apns_token"):
                 payload = {"aps": {"alert": {"title": str(event.get("sender") or "新短信"), "body": str(event.get("text") or "")[:350]}, "sound": "default"}, "type": "sms", "event_id": str(event.get("event_id") or ""), "account": account, "sender": str(event.get("sender") or ""), "text": str(event.get("text") or "")[:350]}
+                if isinstance(event.get("message_key"), str) and event["message_key"]:
+                    payload["message_key"] = event["message_key"]
                 self._push(device_id, device, payload, voip=False, delivery_id=delivery_id)
             elif fresh_call and mobile_call and device.get("voip_token"):
                 payload = {key: event[key] for key in ("call_uuid", "call_id", "account", "account_index", "peer") if key in event}
                 payload.update(aps={}, type="call", state="ringing")
                 self._push(device_id, device, payload, voip=True, delivery_id=delivery_id, call_key=key)
+        recording_fallback = key in self.recording_fallbacks
         if kind == "call" and event.get("state") in TERMINAL_STATES:
             self.calls.pop(key, None)
             self.owners.pop(key, None)
             self.mobile_calls.discard(key)
             self.media_routes.pop(key, None)
+            self.skipped_devices.pop(key, None)
+            self.recording_fallbacks.discard(key)
             self.outgoing.pop((index, str(event.get("request_id") or "")), None)
         # The selected destination applies only to incoming calls. Outgoing
         # calls and their audio follow the client that initiated them.
         return mobile_call or (
-            self.config.notifications.call_ios
+            self.incoming_route(account) == "ios" and not recording_fallback
             and kind == "call"
             and event.get("direction") != "outgoing"
         )
@@ -681,7 +782,7 @@ class MobileBackend:
     async def _push_after_ack(self, device_id: str, device: dict, payload: dict, *, voip: bool, delivery_id: str, call_key: tuple[int, str] | None) -> None:
         await asyncio.sleep(PUSH_ACK_TIMEOUT)
         self.pending_pushes.pop((device_id, delivery_id), None)
-        if voip and (self.calls.get(call_key, {}).get("state") != "ringing" or call_key in self.owners):
+        if voip and (self.calls.get(call_key, {}).get("state") != "ringing" or call_key in self.owners or device_id in self.skipped_devices.get(call_key, set())):
             return
         await self._send_push(device_id, device, payload, voip=voip)
 
@@ -694,6 +795,7 @@ class MobileBackend:
             or current.get(field) != device.get(field)
             or current.get("environment") != device.get("environment")
             or (voip and self.reloading)
+            or (voip and (payload.get("account") not in self._incoming_accounts(current) or self.incoming_route(str(payload.get("account") or "")) != "ios"))
         ):
             return
         try:
@@ -713,7 +815,7 @@ class MobileBackend:
 
     def status(self) -> dict:
         return {"enabled": self.config.mobile.enabled, "connected_devices": len(self.connections), "devices": [
-            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": [account for account in device.get("accounts", []) if account in self.accounts], "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token")), "media_state": self._device_media_state(device_id)}
+            {"device_id": device_id, "name": device.get("name", "iPhone"), "accounts": [account for account in device.get("accounts", []) if account in self.accounts], "incoming_accounts": self._incoming_accounts(device), "environment": device.get("environment", ""), "last_seen": device.get("last_seen", 0), "connected": device_id in self.connections, "apns_registered": bool(device.get("apns_token")), "voip_registered": bool(device.get("voip_token")), "media_state": self._device_media_state(device_id)}
             for device_id, device in self.devices.items()
         ]}
 
@@ -733,8 +835,6 @@ class MobileBackend:
             if self.calls[key].get("media_mode") == "direct_mobile":
                 return "connecting"
             if self.calls[key].get("state") in {"connected", "answering", "dialing", "ringing"}:
-                if isinstance(event.get("message_key"), str) and event["message_key"]:
-                    payload["message_key"] = event["message_key"]
                 return "relay"
         return ""
 

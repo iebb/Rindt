@@ -185,6 +185,8 @@ def load_config(path: str | pathlib.Path) -> Config:
 def validate_runtime(config: Config) -> None:
     validate_settings(config)
     _, accounts = load_configured_account_document(config.accounts)
+    from .account_routes import validate_account_routes
+    validate_account_routes(config, accounts)
     if not accounts:
         return
     if not config.monitor.is_file():
@@ -221,14 +223,22 @@ def validate_settings(config: Config) -> None:
         enabled=config.notifications.message_bark or config.notifications.call_bark,
     )
     validate_mobile(config)
+    from .account_routes import validate_account_routes
+    try:
+        _, accounts = load_configured_account_document(config.accounts)
+    except ValueError:
+        accounts = []
+    validate_account_routes(config, accounts)
 
 
 def telegram_enabled(config: Config) -> bool:
     # Retained credentials do not enable a destination the user has turned off.
+    from .account_routes import configured_routes
     return (
         config.notifications.call_telegram_user
         or config.notifications.message_telegram_bot
         or config.notifications.message_telegram_user
+        or "telegram" in configured_routes(config).values()
     )
 
 

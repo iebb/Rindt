@@ -98,20 +98,22 @@ document.addEventListener("submit", async event => {
   const form = event.target;
   const button = event.submitter;
   const bark = button?.matches("[data-bark-test]");
+  const telegramRetry = button?.matches("[data-telegram-retry]") || form.matches("[data-telegram-retry-form]");
   const resume = button?.matches("[data-resume-confirm-submit]");
   const account = form.matches("[data-account-form]");
-  if (!bark && !account) return;
+  const devicePreferences = form.matches("[data-device-preferences]");
+  if (!bark && !account && !devicePreferences && !telegramRetry) return;
   event.preventDefault();
   const submit = button || form.querySelector('button[type="submit"],button[name="action"]');
   if (submit.disabled) return;
-  const feedback = form.querySelector(bark ? "[data-bark-result]" : "[data-inline-result]");
+  const feedback = form.querySelector(bark ? "[data-bark-result]" : telegramRetry ? "[data-telegram-result]" : "[data-inline-result]");
   const body = new FormData(form);
-  if (bark) {
+  if (bark || telegramRetry) {
     // A test notification must not submit unrelated credentials being edited.
     for (const name of [...body.keys()]) {
-      if (name !== "csrf" && !name.startsWith("bark_")) body.delete(name);
+      if (name !== "csrf" && (!bark || !name.startsWith("bark_"))) body.delete(name);
     }
-  } else {
+  } else if (account) {
     body.set("action", resume ? "resume" : "update");
     if (resume) body.set("confirm", "resume");
   }
@@ -120,11 +122,11 @@ document.addEventListener("submit", async event => {
   const cancel = resumeNode?.querySelector("[data-resume-cancel]");
   if (cancel) cancel.disabled = true;
   submit.disabled = true;
-  submit.textContent = bark ? "发送中…" : resume ? "正在恢复…" : "保存中…";
+  submit.textContent = bark ? "发送中…" : telegramRetry ? "正在连接…" : resume ? "正在恢复…" : "保存中…";
   showFeedback(feedback, "");
   try {
-    const data = await requestJSON(bark ? submit.formAction : form.getAttribute("action"), {method: "POST", body});
-    if (bark || resume || form.elements.namedItem("label").value === body.get("label")) {
+    const data = await requestJSON(bark || telegramRetry ? submit.formAction : form.getAttribute("action"), {method: "POST", body});
+    if (bark || telegramRetry || resume || devicePreferences || (form.elements.namedItem("label").value === body.get("label") && form.elements.namedItem("incoming_route").value === body.get("incoming_route"))) {
       showFeedback(feedback, data.message);
     }
     if (resumeNode) {
@@ -214,7 +216,8 @@ if (messageForm) {
 
 const liveAccounts = document.querySelector("[data-live-accounts]");
 const liveDevices = document.querySelector("[data-live-devices]");
-if (liveAccounts || liveDevices) {
+const liveTelegram = document.querySelector("[data-live-telegram]");
+if (liveAccounts || liveDevices || liveTelegram) {
   const feedback = document.querySelector("[data-live-status-feedback]");
   const accountNodes = [...document.querySelectorAll("[data-live-account]")];
   const accountKeys = accountNodes.map(node => node.dataset.liveAccount);
@@ -256,6 +259,7 @@ if (liveAccounts || liveDevices) {
         changes.hidden = JSON.stringify(accountKeys) === JSON.stringify(result.accounts.map(account => account.account));
       }
       if (liveDevices) updateFragment(liveDevices, result.mobile.devices_html);
+      if (liveTelegram) updateFragment(liveTelegram, result.telegram.html);
       if (summary && summary.textContent !== result.mobile.summary) summary.textContent = result.mobile.summary;
       showFeedback(feedback, "");
     } catch (error) {

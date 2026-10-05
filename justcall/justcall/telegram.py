@@ -34,7 +34,12 @@ from pytgcalls.types import (
 from pytgcalls.types.raw import AudioParameters
 
 from .config import Config
+from .account_routes import configured_routes
 from .bot import TelegramBot
+
+
+class TelegramLoginRequired(RuntimeError):
+    pass
 
 
 log = logging.getLogger(__name__)
@@ -71,6 +76,7 @@ class _AudioMeter:
 class TelegramSink:
     def __init__(self, config: Config, deliveries: Any) -> None:
         self.config = config
+        self.ready = False
         self.deliveries = deliveries
         self.can_start_calls: Callable[[], bool] = lambda: True
         self.bot = TelegramBot(config.bot_token, config.allowed_user_ids)
@@ -81,6 +87,7 @@ class TelegramSink:
         )
         self.calls = PyTgCalls(self.client)
         self._account_status: dict[int, tuple[str, str]] = {}
+        self._incoming_routes = configured_routes(config)
         self._account_balances: dict[int, str] = {}
         self._awaiting_dial_number: set[int] = set()
         self._dial_choices: dict[str, tuple[int, str, float]] = {}
@@ -106,10 +113,22 @@ class TelegramSink:
     def call_in_progress(self) -> bool:
         return self._active_call_id is not None or any(not task.done() for task in self._call_tasks)
 
+    @staticmethod
+    def _call_key(account_index: int, call_id: str) -> str:
+        return f"{account_index}:{call_id}"
+
+    def _account_route(self, account_index: int, account: str = "") -> str:
+        if not account:
+            account = getattr(self, "_account_status", {}).get(account_index, ("", ""))[0]
+        return getattr(self, "_incoming_routes", {}).get(account, "telegram" if self.config.notifications.call_telegram_user else "ios" if self.config.notifications.call_ios else "none")
+
+    def _telegram_calls_enabled(self) -> bool:
+        return self.config.notifications.call_telegram_user or "telegram" in getattr(self, "_incoming_routes", {}).values()
+
     async def start(self) -> None:
         await self.client.connect()
         if not await self.client.is_user_authorized():
-            raise RuntimeError("Telegram session is not authorized; run `justcall login` first")
+            raise TelegramLoginRequired("Telegram login is required")
         await self.client.get_dialogs()
         await self.client.get_input_entity(self.config.target_user_id)
         await self.calls.start()
@@ -127,11 +146,13 @@ class TelegramSink:
         self.calls.add_handler(self._on_remote_audio, remote_audio)
         self.calls.add_handler(self._on_telegram_hangup, hangup)
         await self.bot.start(self._handle_bot_command)
+        self.ready = True
 
     def attach_monitor(self, writer: asyncio.StreamWriter) -> None:
         self._monitor_input = writer
 
     async def close(self) -> None:
+        self.ready = False
         for task in self._call_tasks:
             task.cancel()
         if self._call_tasks:
@@ -141,6 +162,8 @@ class TelegramSink:
             await self.client.disconnect()
 
     async def sms(self, event: dict[str, Any]) -> None:
+        if not self.ready:
+            return
         account = html.escape(str(event.get("account") or event.get("account_index", "Unknown account")))
         sender = html.escape(str(event.get("sender") or "Unknown sender"))
         text = html.escape(str(event.get("text") or ""))
@@ -161,15 +184,18 @@ class TelegramSink:
                 log.warning("Telegram user SMS notification failed")
 
     async def incoming_call(self, event: dict[str, Any]) -> None:
+        if not self.ready:
+            return
         if event.get("direction") == "outgoing":
             await self._outgoing_call_event(event)
             return
         account_index = int(event.get("account_index", -1))
         account = html.escape(str(event.get("account") or account_index))
         peer = str(event.get("peer") or "Unknown caller")
-        call_id = str(event.get("call_id") or "")
+        raw_id = str(event.get("call_id") or "")
+        call_id = self._call_key(account_index, raw_id)
         state = str(event.get("state") or "ringing")
-        if not call_id:
+        if not raw_id:
             return
         if state == "ended":
             done = self._call_done.get(call_id)
@@ -185,25 +211,30 @@ class TelegramSink:
             return
         if not self.can_start_calls():
             return
+        if self.call_in_progress:
+            return  # Never queue a stale second invitation behind an active call.
         key = (account_index, peer)
         now = time.monotonic()
         if now - self._last_call.get(key, 0) < 60:
             return
         self._last_call[key] = now
-        if (
-            not self.config.notifications.call_telegram_user
-            and not self.config.notifications.record_unanswered
-        ):
+        route = self._account_route(account_index, str(event.get("account") or ""))
+        record_only = event.get("record_only") is True or route == "none"
+        if route == "ios" and not record_only:
+            return
+        if record_only and not self.config.notifications.record_unanswered:
             return
         task = asyncio.create_task(
-            self._route_call(call_id, account_index, account, peer),
+            self._route_call(call_id, account_index, account, peer, record_only=record_only),
             name=f"telegram-call-{call_id}",
         )
         self._call_tasks.add(task)
         task.add_done_callback(self._call_tasks.discard)
 
     async def call_audio(self, event: dict[str, Any]) -> None:
-        call_id = str(event.get("call_id") or "")
+        if not self.ready:
+            return
+        call_id = self._call_key(int(event.get("account_index", -1)), str(event.get("call_id") or ""))
         try:
             pcm = base64.b64decode(str(event.get("audio") or ""), validate=True)
         except ValueError:
@@ -236,7 +267,12 @@ class TelegramSink:
         account_index = int(event.get("account_index", -1))
         account = str(event.get("account") or account_index)
         error = str(event.get("error") or "")
-        self._account_status[account_index] = (account, "reconnecting" if error else "online")
+        state = "online" if event.get("type") == "ready" else event.get("state")
+        if state == "rejected":
+            return
+        if state == "resuming":
+            state = "connecting"
+        self._account_status[account_index] = (account, state or ("reconnecting" if error else "online"))
         if not error:
             return
         log.warning(
@@ -258,7 +294,7 @@ class TelegramSink:
             return await self._handle_bot_callback(text.removeprefix("callback:"), user_id)
         parts = text.split()
         command = parts[0].split("@", 1)[0].lower() if text.startswith("/") else ""
-        if (command == "/dial" or (not command and user_id in self._awaiting_dial_number)) and not self.config.notifications.call_telegram_user:
+        if (command == "/dial" or (not command and user_id in self._awaiting_dial_number)) and not self._telegram_calls_enabled():
             self._awaiting_dial_number.discard(user_id)
             return self._response("Telegram calling is disabled.")
         if command in {"/start", "/help"}:
@@ -288,7 +324,7 @@ class TelegramSink:
         return None
 
     async def _handle_bot_callback(self, data: str, user_id: int) -> str | dict[str, Any]:
-        if (data == "menu:dial" or data.startswith("dial:")) and not self.config.notifications.call_telegram_user:
+        if (data == "menu:dial" or data.startswith("dial:")) and not self._telegram_calls_enabled():
             return self._response("Telegram calling is disabled.")
         if data == "menu:home":
             return self._home_response()
@@ -321,8 +357,10 @@ class TelegramSink:
                 account_index = int(account_text)
             except ValueError:
                 return self._response("This dial request is invalid.")
-            if self._call_lock.locked() or self._active_call_id is not None:
+            if self._call_lock.locked() or self.call_in_progress:
                 return self._response("Another call is already active.")
+            if self._account_status.get(account_index, ("", ""))[1] != "online" or self._account_route(account_index) != "telegram":
+                return self._response("This account is not available for Telegram calling.")
             task = asyncio.create_task(
                 self._dial_outgoing(user_id, account_index, choice[1]),
                 name=f"outgoing-call-{nonce}",
@@ -361,7 +399,7 @@ class TelegramSink:
         self._dial_choices[nonce] = (user_id, number, time.monotonic() + 300)
         buttons = []
         for index, (account, state) in sorted(self._account_status.items()):
-            if state != "online":
+            if state != "online" or self._account_route(index, account) != "telegram":
                 continue
             remaining = self._account_balances.get(index, "unknown")
             buttons.append([(f"Account {index} - {account} - {remaining} min", f"dial:{nonce}:{index}")])
@@ -389,7 +427,7 @@ class TelegramSink:
     def _response(text: str, buttons: list[list[tuple[str, str]]] | None = None) -> dict[str, Any]:
         return {"text": text, "buttons": buttons or [[("Back", "menu:home")]]}
 
-    async def _route_call(self, call_id: str, account_index: int, account: str, peer: str) -> None:
+    async def _route_call(self, call_id: str, account_index: int, account: str, peer: str, *, record_only: bool = False) -> None:
         async with self._call_lock:
             if call_id in self._ended_calls:
                 self._ended_calls.discard(call_id)
@@ -400,7 +438,7 @@ class TelegramSink:
             self._call_accounts[call_id] = account_index
             self._active_call_id = call_id
             try:
-                if self.config.notifications.call_telegram_user:
+                if not record_only:
                     outcome = await self._connect_telegram(target, call_id, done)
                 else:
                     outcome = await self._wait_for_voicemail(done)
@@ -437,10 +475,13 @@ class TelegramSink:
 
     async def _dial_outgoing(self, user_id: int, account_index: int, number: str) -> None:
         async with self._call_lock:
-            if not self.config.notifications.call_telegram_user or not self.can_start_calls():
+            if self._account_route(account_index) != "telegram" or not self.can_start_calls():
+                return
+            if account_index in getattr(self, "_account_status", {}) and self._account_status[account_index][1] != "online":
                 return
             target = self.config.target_user_id
             request_id = secrets.token_urlsafe(12)
+            call_key = self._call_key(account_index, request_id)
             done = asyncio.Event()
             account = html.escape(
                 self._account_status.get(account_index, (str(account_index), "unknown"))[0]
@@ -451,20 +492,20 @@ class TelegramSink:
                 "account_index": account_index,
                 "account": account,
                 "number": number,
-                "call_id": request_id,
+                "call_id": call_key,
             }
-            self._call_done[request_id] = done
-            self._call_modes[request_id] = "bridge"
-            self._call_accounts[request_id] = account_index
-            self._recordings[request_id] = bytearray()
-            self._active_call_id = request_id
+            self._call_done[call_key] = done
+            self._call_modes[call_key] = "bridge"
+            self._call_accounts[call_key] = account_index
+            self._recordings[call_key] = bytearray()
+            self._active_call_id = call_key
             try:
-                outcome = await self._connect_telegram(target, request_id, done)
+                outcome = await self._connect_telegram(target, call_key, done)
                 if outcome != "connected":
                     await self.bot.send_message("Dial cancelled because the Telegram call was not answered.", chat_id=user_id)
                     return
                 self._telegram_connected = True
-                self._start_playback(target, request_id)
+                self._start_playback(target, call_key)
                 await self._send_monitor_command(
                     request_id,
                     account_index,
@@ -488,12 +529,12 @@ class TelegramSink:
                     await self.calls.leave_call(target)
                 context = self._outgoing_pending.pop(request_id, {})
                 call_id = str(context.get("call_id") or request_id)
-                for key in {request_id, call_id}:
+                for key in {call_key, call_id}:
                     self._call_done.pop(key, None)
                     self._call_modes.pop(key, None)
                     self._call_accounts.pop(key, None)
                     self._recordings.pop(key, None)
-                if self._active_call_id in {request_id, call_id}:
+                if self._active_call_id in {call_key, call_id}:
                     self._active_call_id = None
 
     async def _outgoing_call_event(self, event: dict[str, Any]) -> None:
@@ -501,11 +542,14 @@ class TelegramSink:
         context = self._outgoing_pending.get(request_id)
         if context is None:
             return
+        if int(event.get("account_index", -1)) != context["account_index"]:
+            return
         state = str(event.get("state") or "")
         log.info("Outgoing provider event: account=%s state=%s", context["account_index"], state)
-        call_id = str(event.get("call_id") or "")
+        raw_id = str(event.get("call_id") or "")
+        call_id = self._call_key(context["account_index"], raw_id)
         user_id = int(context["user_id"])
-        if state == "dialing" and call_id and call_id != "0":
+        if state == "dialing" and raw_id and raw_id != "0":
             old_id = str(context["call_id"])
             context["call_id"] = call_id
             for mapping in (self._call_done, self._call_modes, self._call_accounts, self._recordings):
@@ -727,7 +771,7 @@ class TelegramSink:
         payload: dict[str, Any] = {
             "type": command,
             "account_index": account_index,
-            "call_id": call_id,
+            "call_id": call_id.removeprefix(f"{account_index}:"),
         }
         if mode:
             payload["mode"] = mode

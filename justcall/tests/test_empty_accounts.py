@@ -102,7 +102,7 @@ def test_zero_to_one_to_zero_to_one_keeps_mobile_setup_available(tmp_path, monke
             assert response.status == 200
             assert (await response.json())["accounts"] == []
             ws = await client.ws_connect("/api/mobile/ws?device_id=phone", headers=HEADERS)
-            assert await ws.receive_json() == {"type": "snapshot", "accounts": [], "calls": []}
+            assert await ws.receive_json() == {"type": "snapshot", "accounts": [], "calls": [], "incoming_accounts": []}
             await ws.close()
             assert admin.mobile.writer is None
             assert not admin.mobile.reloading

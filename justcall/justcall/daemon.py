@@ -14,7 +14,7 @@ from .accounts import load_configured_account_document
 from .config import Config, load_config, telegram_enabled, validate_runtime
 from .mobile import MobileBackend
 from .notifications import NotificationManager
-from .telegram import TelegramSink
+from .telegram import TelegramSink, TelegramLoginRequired
 from .web import WebAdmin
 
 
@@ -280,7 +280,9 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
     if isinstance(sink, TelegramSink):
         if mobile is not None:
             mobile.other_calls_active = lambda: sink.call_in_progress
-        sink.can_start_calls = lambda: not (mobile and mobile.reloading) and not (admin and admin.reloading)
+            if config.notifications.record_unanswered:
+                mobile.on_unanswered = sink.incoming_call
+        sink.can_start_calls = lambda: sink.ready and not (mobile and mobile.reloading) and not (admin and admin.reloading)
     if admin is not None:
         admin.calls_active = lambda: bool(
             (mobile and (mobile.calls or mobile.outgoing))
@@ -289,17 +291,19 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
     notifications = NotificationManager(config.bark, config.notifications)
     process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[None] | None = None
+    telegram_task: asyncio.Task[None] | None = None
     try:
-        await sink.start()
         await notifications.start()
         if mobile is not None:
             await mobile.start()
-        await _replay_pending(
-            config.session.parent / "monitor-events.jsonl",
-            sink,
-            deliveries,
-            notifications,
-        )
+        if isinstance(sink, TelegramSink):
+            if admin is not None:
+                admin.telegram_state = "connecting"
+            telegram_task = asyncio.create_task(_start_telegram(sink, config, deliveries, notifications, admin), name="telegram-connect")
+        else:
+            if admin is not None:
+                admin.telegram_state = "disabled"
+            await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
         diagnostic_args = []
         if probe_after := os.environ.get("JOCHEN_PROBE_AFTER") or os.environ.get(
             "JUSTCALL_PROBE_AFTER"
@@ -346,6 +350,10 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         return_code = await process.wait()
         raise RuntimeError(f"Jochen monitor exited with status {return_code}")
     finally:
+        if telegram_task is not None:
+            telegram_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await telegram_task
         if mobile is not None:
             mobile.writer = None
             mobile.account_sessions.monitor_changed()
@@ -363,6 +371,29 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         await notifications.close()
         await sink.close()
         deliveries.close()
+
+
+async def _start_telegram(sink, config, deliveries, notifications, admin) -> None:
+    """Telegram readiness is independent of the provider monitor and iOS."""
+    try:
+        await asyncio.wait_for(sink.start(), 20)
+    except TelegramLoginRequired:
+        if admin is not None:
+            admin.telegram_state = "login_required"
+        log.warning("Telegram is waiting for web login; iOS and provider monitoring continue")
+        with contextlib.suppress(Exception):
+            await sink.close()
+        return
+    except Exception as error:
+        if admin is not None:
+            admin.telegram_state = "failed"
+        log.warning("Telegram connection failed (%s); iOS and provider monitoring continue", type(error).__name__)
+        with contextlib.suppress(Exception):
+            await sink.close()
+        return
+    if admin is not None:
+        admin.telegram_state = "online"
+    await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
 
 
 async def _log_stderr(process: asyncio.subprocess.Process) -> None:
@@ -416,6 +447,8 @@ async def _dispatch(
     elif event_type in {"auth", "account_control"}:
         if mobile is not None:
             await mobile.handle_event(event)
+        if event_type == "account_control":
+            await sink.status(event)
     elif event_type == "balance":
         if mobile is not None:
             await mobile.handle_event(event)

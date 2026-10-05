@@ -8,7 +8,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from justcall.account_sessions import SessionError
-from justcall.daemon import _dispatch, _reset_mobile_bridge
+from justcall.daemon import _dispatch, _reset_mobile_bridge, _NoTelegramSink
 from justcall.mobile import MobileBackend
 from justcall.web import WebAdmin
 from test_mobile import ACCOUNT, TOKEN, Writer, configuration, device, ringing
@@ -173,7 +173,7 @@ def test_provider_replacement_remains_paused_and_can_be_claimed_by_registered_ph
         backend, writer = setup_backend(tmp_path)
         admin = WebAdmin(backend.config, lambda: None, backend)
         event = {"type": "account_control", "account": ACCOUNT, "account_index": 0, "state": "paused", "error_code": "session_replaced"}
-        await _dispatch(event, None, None, mobile=backend, admin=admin)
+        await _dispatch(event, _NoTelegramSink(), None, mobile=backend, admin=admin)
         assert backend.account_sessions.owners[ACCOUNT]["device_id"] == ""
         assert admin._runtime_account({"e164": ACCOUNT})["error_code"] == "session_replaced"
         await _reset_mobile_bridge(backend, admin)

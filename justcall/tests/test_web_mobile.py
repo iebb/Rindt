@@ -32,6 +32,10 @@ async def _exercise_mobile_setup(tmp_path) -> None:
 
     class Backend:
         account_sessions = SimpleNamespace(owners={})
+        accounts = {"<untrusted-account>": {}}
+
+        def incoming_route(self, account):
+            return "ios"
 
         def add_routes(self, app):
             app.add_routes([web.get("/api/mobile/example", self.example)])
@@ -133,7 +137,7 @@ async def _exercise_mobile_setup(tmp_path) -> None:
         body = await response.text()
         assert 'name="call_route" type="radio" value="ios" checked' in body
         assert 'name="call_telegram_user" type="checkbox"' not in body
-        assert "来电接听方式（单选）" in body
+        assert "默认来电接听方式" in body
         assert "不影响 Rindt 主动拨号" in body
 
         response = await client.post("/mobile/save", data={"csrf": csrf})

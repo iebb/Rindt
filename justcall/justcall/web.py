@@ -52,6 +52,7 @@ from .accounts import (
 from .web_help import USAGE_GUIDE
 from .web_sessions import AdminSessions, SESSION_SECONDS
 from .account_sessions import SessionError
+from .account_routes import effective_incoming_route, validate_account_routes
 from .web_assets import ADMIN_SCRIPT
 from .runtime_status import initial_account_state, merge_account_event, public_account_state, connection_hint
 
@@ -129,6 +130,7 @@ class WebAdmin:
         }
         self.calls_active: Callable[[], bool] | None = None
         self.reloading = False
+        self.telegram_state = "waiting"
         self.sessions = AdminSessions(config.path.parent / ".local" / "web-sessions.sqlite3")
         self.telegram_logins: dict[str, TelegramLogin] = {}
         self.runner: web.AppRunner | None = None
@@ -162,6 +164,8 @@ class WebAdmin:
                 web.get("/help", self.help_page),
                 web.post("/mobile/save", self.save_mobile),
                 web.post("/mobile/token", self.show_mobile_token),
+                web.get("/mobile/device", self.device_preferences_page),
+                web.post("/mobile/device", self.save_device_preferences),
                 web.get("/login", self.login_page),
                 web.post("/login", self.login),
                 web.post("/save", self.save),
@@ -171,6 +175,7 @@ class WebAdmin:
                     "/providers/telegram-user/send-code", self.telegram_send_code
                 ),
                 web.post("/providers/telegram-user/verify", self.telegram_verify),
+                web.post("/providers/telegram-user/retry", self.retry_telegram),
                 web.post("/logout", self.logout),
                 web.get("/healthz", self.health),
             ]
@@ -227,9 +232,9 @@ class WebAdmin:
     def _runtime_account(self, account: dict) -> dict:
         number = _account_key(account)
         ownership = self.mobile.account_sessions.status(number) if self.mobile is not None else None
-        return public_account_state(
+        return {**public_account_state(
             {**(self.account_states.get(number) or initial_account_state(account, -1)), **(ownership or {})}
-        )
+        ), "incoming_route": account.get("incoming_route", "default"), "effective_incoming_route": effective_incoming_route(self.config, account)}
 
     async def runtime_status(self, request: web.Request) -> web.Response:
         if self._session(request) is None:
@@ -244,7 +249,37 @@ class WebAdmin:
                 "summary": self._mobile_summary(),
                 "devices_html": self._mobile_devices(),
             },
+            "telegram": {"state": self.telegram_state, "html": self._telegram_runtime_html()},
         })
+
+    def _telegram_runtime_html(self) -> str:
+        label = {"waiting": "Telegram 尚未连接", "disabled": "Telegram 未启用", "connecting": "Telegram 正在连接", "online": "Telegram 已连接", "login_required": "Telegram 需要登录", "failed": "Telegram 连接失败"}.get(self.telegram_state, "Telegram 尚未连接")
+        html = f'<span class="tag neutral">{label}</span>'
+        if self.telegram_state == "login_required":
+            html += ' <a href="/providers/telegram-user">去登录</a>'
+        elif self.telegram_state == "failed":
+            html += ' <button class="secondary" type="submit" formaction="/providers/telegram-user/retry" formnovalidate data-telegram-retry>重试</button>'
+        return html
+
+    async def retry_telegram(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            if _wants_json(request):
+                return web.json_response({"error": "请重新登录"}, status=401)
+            raise web.HTTPFound("/login")
+        form = await request.post()
+        self._check_csrf(form, session[1])
+        try:
+            self._begin_reload()
+        except ValueError as error:
+            if _wants_json(request):
+                return web.json_response({"error": str(error)}, status=409)
+            return self._page("设置", self._configuration_form(session[1], str(error)), status=409)
+        self.telegram_state = "connecting"
+        self._schedule_reload()
+        if _wants_json(request):
+            return web.json_response({"message": "正在重新连接 Telegram"})
+        return self._page("设置", self._configuration_form(session[1], "", notice="正在重新连接 Telegram"))
 
     async def favicon(self, _request: web.Request) -> web.Response:
         return web.Response(text=_FAVICON_SVG, content_type="image/svg+xml")
@@ -328,6 +363,7 @@ class WebAdmin:
             else:
                 raise ValueError("导入模式无效")
             load_account_document_from_value(document)
+            validate_account_routes(self.config, document["accounts"])
             reload_started = self._begin_reload()
             save_account_document(self.config.accounts, document)
         except (UnicodeDecodeError, ValueError, OSError) as error:
@@ -383,6 +419,7 @@ class WebAdmin:
         form = await request.post()
         self._check_csrf(form, session[1])
         reload_started = False
+        route_changed = False
         try:
             document, accounts = load_account_document(self.config.accounts)
             index = _resolve_account_index(accounts, form.get("index", "-1"), form.get("account_key"))
@@ -420,10 +457,16 @@ class WebAdmin:
                 if len(label) > 100:
                     raise ValueError("账户名称不能超过 100 个字符")
                 accounts[index]["label"] = label
+                route = str(form.get("incoming_route", accounts[index].get("incoming_route", "default")))
+                if route not in {"default", "ios", "telegram", "none"}:
+                    raise ValueError("来电接听方式无效")
+                route_changed = route != accounts[index].get("incoming_route", "default")
+                accounts[index]["incoming_route"] = route
+                validate_account_routes(self.config, accounts)
             else:
                 raise ValueError("账户操作无效")
             document["accounts"] = accounts
-            if action == "delete":
+            if action == "delete" or route_changed:
                 reload_started = self._begin_reload()
             save_account_document(self.config.accounts, document)
         except (TypeError, ValueError, OSError, SessionError) as error:
@@ -435,9 +478,9 @@ class WebAdmin:
                 self._accounts_view(session[1], _safe_accounts(self.config.accounts), str(error)),
                 status=400,
             )
-        if action == "delete":
+        if action == "delete" or route_changed:
             self._schedule_reload()
-        message = "账户已删除" if action == "delete" else "账户名称已保存"
+        message = "账户已删除" if action == "delete" else "接听方式已保存，正在更新连接" if route_changed else "账户名称已保存"
         if _wants_json(request):
             return web.json_response({"message": message})
         return self._page("账户管理", self._accounts_view(session[1], accounts, "", notice=message))
@@ -544,6 +587,70 @@ class WebAdmin:
             return web.json_response({"token": self.config.mobile.api_token})
         return self._page("iOS 接入", self._mobile_view(session[1], reveal_token=True))
 
+    def _device_preferences_view(self, csrf: str, device_id: str, error: str = "", notice: str = "") -> str:
+        device = self.mobile.devices.get(device_id) if self.mobile is not None else None
+        if device is None:
+            raise web.HTTPNotFound(text="设备不存在")
+        incoming = set(self.mobile._incoming_accounts(device))
+        name = str(device.get("name") or "iPhone")
+        choices, editable = [], []
+        for number in device.get("accounts", []):
+            if number not in self.mobile.accounts:
+                continue
+            route = self.mobile.incoming_route(number)
+            if route == "ios":
+                editable.append(number)
+                choices.append(f'<input type="hidden" name="editable_accounts" value="{_h(number)}"><label class="inline-check"><input type="checkbox" name="incoming_accounts" value="{_h(number)}"{" checked" if number in incoming else ""}>{_h(number)}</label>')
+            else:
+                destination = "由 Telegram 接听" if route == "telegram" else "不转接"
+                choices.append(f'<p>{_h(number)} <span class="muted">{destination}</span></p>')
+        choices = "".join(choices)
+        save = '<button type="submit">保存</button>' if editable else ''
+        return f'''{self._navigation("mobile", csrf)}{_error(error)}{_notice(notice)}
+            <section class="card"><h1>iPhone 来电设置</h1><p>{_h(name)} <span class="muted">{_h(device_id[-8:])}</span></p>
+            <form method="post" action="/mobile/device" class="import-form" data-device-preferences>
+            <input type="hidden" name="csrf" value="{_h(csrf)}"><input type="hidden" name="device_id" value="{_h(device_id)}">
+            {choices or '<p>尚未关联号码</p>'}<p class="muted">在<a href="/accounts">账户页</a>选择来电去向；这里选择这台 iPhone 是否响铃。</p>
+            <div class="inline-action">{save}<a href="/mobile">返回 iOS 接入</a></div>
+            <span class="inline-feedback" data-inline-result role="status" hidden></span></form></section>'''
+
+    async def device_preferences_page(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        return self._page("接听号码", self._device_preferences_view(session[1], request.query.get("device_id", "")))
+
+    async def save_device_preferences(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            if _wants_json(request):
+                return web.json_response({"error": "请重新登录"}, status=401)
+            raise web.HTTPFound("/login")
+        form = await request.post()
+        self._check_csrf(form, session[1])
+        device_id = str(form.get("device_id", ""))
+        try:
+            if self.mobile is None or self.mobile.reloading:
+                raise ValueError("手机接入正在更新，请稍后重试")
+            device = self.mobile.devices.get(device_id)
+            if device is None:
+                raise ValueError("设备尚未注册")
+            current_editable = {number for number in device["accounts"] if number in self.mobile.accounts and self.mobile.incoming_route(number) == "ios"}
+            submitted_scope = set(form.getall("editable_accounts", []))
+            if submitted_scope != current_editable:
+                raise ValueError("号码的接听方式已更新，请重新打开此页再保存")
+            selected = form.getall("incoming_accounts", [])
+            if not set(selected) <= current_editable:
+                raise ValueError("只能选择由 iOS Rindt 接听的号码")
+            self.mobile.set_incoming_accounts(device_id, selected)
+        except (ValueError, OSError) as error:
+            if _wants_json(request):
+                return web.json_response({"error": str(error)}, status=400)
+            return self._page("接听号码", self._device_preferences_view(session[1], device_id, str(error)), status=400)
+        if _wants_json(request):
+            return web.json_response({"message": "接听号码已保存"})
+        return self._page("接听号码", self._device_preferences_view(session[1], device_id, notice="接听号码已保存"))
+
     def _mobile_summary(self) -> str:
         apns_status = "未启用"
         if self.config.apns.enabled:
@@ -560,6 +667,8 @@ class WebAdmin:
         rows = []
         for device in status.get("devices", []):
             accounts = "、".join(str(account) for account in device.get("accounts", [])) or "尚未选择号码"
+            incoming = "、".join(number for number in device.get("incoming_accounts", device.get("accounts", [])) if self.mobile is not None and number in self.mobile.accounts and self.mobile.incoming_route(number) == "ios") or "不接听来电"
+            preference_link = "/mobile/device?" + urlencode({"device_id": device.get("device_id", "")})
             environment = "生产 / TestFlight" if device.get("environment") == "production" else "开发测试"
             connected = "已连接" if device.get("connected") else "未连接"
             apns = "已注册" if device.get("apns_registered") else "未注册"
@@ -570,8 +679,8 @@ class WebAdmin:
                 "reconnecting": "等待手机重连",
                 "local_session": "手机完整接管", "local_session_offline": "手机接管，等待归还",
             }.get(device.get("media_state"), "无通话")
-            rows.append(f"""<tr><td data-label="设备"><div>{_h(str(device.get('device_id', ''))[:12])}<br><span class="muted">{_h(environment)}</span></div></td>
-                <td data-label="关联号码"><div>{_h(accounts)}</div></td><td data-label="App 连接"><div>{connected}</div></td><td data-label="推送令牌"><div>通知：{apns}<br>来电：{voip}</div></td><td data-label="通话音频"><div>{media}</div></td></tr>""")
+            rows.append(f"""<tr><td data-label="设备"><div>{_h(str(device.get('name') or 'iPhone'))}<br><span class="muted">{_h(str(device.get('device_id', ''))[-8:])} {_h(environment)}</span></div></td>
+                <td data-label="关联号码"><div>{_h(accounts)}<br><span class="muted">接听：{_h(incoming)}</span> <a href="{_h(preference_link)}">修改</a></div></td><td data-label="App 连接"><div>{connected}</div></td><td data-label="推送令牌"><div>通知：{apns}<br>来电：{voip}</div></td><td data-label="通话音频"><div>{media}</div></td></tr>""")
         return (
             '<div class="table-scroll"><table class="device-table"><thead><tr><th>设备</th><th>关联号码</th><th>App 连接</th><th>推送令牌</th><th>通话音频</th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>"
@@ -617,7 +726,7 @@ class WebAdmin:
               <li>在手机填写服务提供者给出的服务器地址，例如 <code>https://jochen.example.com</code>。</li>
               <li>服务器已有账户：在 iOS Rindt 选择「使用 Jochen 登录」，填写服务器地址和设备接入令牌。</li>
               <li>手机已验证码登录：打开「Jochen 服务器」，填写地址和令牌，上传账户。也可继续在<a href="/accounts">账户</a>页手动导入导出文件。</li>
-              <li>在<a href="/">设置</a>选择来电由 Telegram 或 iOS Rindt 接听。此选择不影响 Rindt 主动拨号，短信通知和 Bark 来电提醒可独立使用。</li>
+              <li>在<a href="/">设置</a>选择默认接听方式，也可在<a href="/accounts">账户</a>页按号码选择。此选择不影响 Rindt 主动拨号，短信通知和 Bark 来电提醒可独立使用。</li>
               <li>连接时允许系统通知权限。如需后台接听，启用「系统来电（CallKit）」。曾拒绝通知权限时，在 iPhone 系统设置中重新开启。</li>
             </ol>
             <p>退出 Jochen 只移除手机上的服务器登录，服务器账户保留。手机号登录仍可独立使用；后台接听需要服务器、有效推送配置和 CallKit。</p>
@@ -921,6 +1030,8 @@ class WebAdmin:
         label = labels.get(state.get("state"), "未连接")
         tone = "" if state.get("state") == "online" else " warning" if state.get("state") == "failed" else " neutral"
         tags = [f'<span class="tag{tone}">{label}</span>']
+        route_label = {"ios": "iOS Rindt", "telegram": "Telegram", "none": "不转接"}[effective_incoming_route(self.config, account)]
+        tags.append(f'<span class="tag neutral">来电：{route_label}</span>')
         expired = state.get("auth_expired") is True
         complete = _account_has_credentials(account)
         if expired:
@@ -933,6 +1044,9 @@ class WebAdmin:
         content = f'<div class="tags">{"".join(tags)}</div>'
         if hint and not expired:
             content += f'<p class="status-hint">{_h(hint)}</p>'
+        if effective_incoming_route(self.config, account) == "telegram" and self.telegram_state in {"login_required", "failed"}:
+            action = "需要登录" if self.telegram_state == "login_required" else "连接失败"
+            content += f'<p class="status-hint">Telegram {action}，<a href="/providers/telegram-user">前往处理</a></p>'
         if expired or not complete:
             content += '<details class="account-renew"><summary>在 Rindt 重新登录</summary>'
             content += '<p>在 Rindt 重新登录此号码，再同步到 Jochen；也可<a href="#account-import">导入更新后的凭据</a>。</p></details>'
@@ -952,6 +1066,7 @@ class WebAdmin:
             hosting = "已开启托管" if str(account.get("cs_forward", "")) == "2" else "未开启托管"
             account_key = _account_key(account)
             delete_query = urlencode({"index": index, "account_key": account_key})
+            route_options = "".join(f'<option value="{value}"{" selected" if account.get("incoming_route", "default") == value else ""}>{label}</option>' for value, label in (("default", "沿用默认"), ("ios", "iOS Rindt"), ("telegram", "Telegram"), ("none", "不转接")))
             cards.append(
                 f"""<form method="post" action="/accounts/update" class="account-card" data-account-form>
                 <input type="hidden" name="csrf" value="{_h(csrf)}">
@@ -962,6 +1077,7 @@ class WebAdmin:
                 <span class="tag" title="托管状态来自上次账户同步">{hosting}</span>
                 </div></div><span class="index">#{index + 1}</span></div>
                 <div data-live-account="{_h(account_key)}">{self._account_live_status(account)}</div>
+                <label>来电接听方式<select name="incoming_route">{route_options}</select></label>
                 <div class="account-edit"><input name="label" value="{_h(label)}" aria-label="账户名称" placeholder="账户名称（可选）">
                 <button name="action" value="update">保存</button>
                 <a class="button danger" href="/accounts/delete?{_h(delete_query)}">删除</a></div>
@@ -1062,7 +1178,11 @@ class WebAdmin:
               <button type="submit">验证并登录</button></form>"""
         return f"""{self._navigation("settings", csrf)}
         <section class="page-intro"><h1>Telegram 用户登录</h1></section>
-        {feedback}<section class="card"><p class="provider-status">状态：{status}</p>
+        {feedback}<section class="card"><p class="provider-status">登录会话：{status}</p>
+        <form method="post" action="/providers/telegram-user/retry" data-telegram-retry-form>
+          <input type="hidden" name="csrf" value="{_h(csrf)}"><div data-live-telegram>{self._telegram_runtime_html()}</div>
+          <span class="inline-feedback" data-live-status-feedback role="status" hidden></span>
+          <span class="inline-feedback" data-telegram-result role="status" hidden></span></form>
         <p class="muted">登录前请先在设置中保存 API ID 和 API Hash。</p>
         {form}</section>"""
 
@@ -1225,7 +1345,7 @@ class WebAdmin:
                 <label><input name="message_telegram_user" type="checkbox"{message_user}>Telegram 用户</label>
                 <label><input name="message_bark" type="checkbox"{message_bark}>Bark</label>
               </div></div>
-              <div class="rule-row"><span>来电接听方式（单选）</span><div class="rule-options">{call_options}</div></div>
+              <div class="rule-row"><span>默认来电接听方式</span><div class="rule-options">{call_options}</div></div>
               <div class="rule-row"><span>收到来电时通知</span><div class="rule-options">
                 <label><input name="call_bark" type="checkbox"{call_bark}>Bark</label>
               </div></div>
@@ -1233,7 +1353,7 @@ class WebAdmin:
                 <label class="seconds"><input name="record_after_seconds" type="number" min="1" value="{_h(record_seconds)}" required><span>秒后启用语音录制</span></label>
               </div>
             </div>
-            <p class="muted">来电只能由 Telegram 或 iOS Rindt 接听，不影响 Rindt 主动拨号。使用 Rindt 前，请在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。</p>
+            <p class="muted">各号码可在账户页单独设置，不影响 Rindt 主动拨号。使用 Rindt 前，请在<a href="/mobile">iOS 接入</a>启用服务器并关联设备。</p>
           </section>
           <section class="card provider-card"><div class="provider-head"><h2>Telegram 机器人</h2></div>
             <div class="grid">
@@ -1242,6 +1362,8 @@ class WebAdmin:
             </div>
           </section>
           <section class="card provider-card"><div class="provider-head"><h2>Telegram 用户</h2><span class="tag">{telegram_status}</span></div>
+            <div data-live-telegram>{self._telegram_runtime_html()}</div><span class="inline-feedback" data-telegram-result role="status" hidden></span>
+            <span class="inline-feedback" data-live-status-feedback role="status" hidden></span>
             <div class="grid">
               {field("API ID", "api_id", str(config.api_id), "number", required=True)}
               {field("API Hash", "api_key", config.api_key, placeholder="Telegram API Hash")}

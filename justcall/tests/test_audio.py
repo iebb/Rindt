@@ -65,6 +65,7 @@ def test_e164_validation() -> None:
 
 def test_connect_telegram_enables_microphone_capture() -> None:
     sink = TelegramSink.__new__(TelegramSink)
+    sink.ready = True
     sink.config = SimpleNamespace(
         notifications=SimpleNamespace(
             record_after_seconds=30,
@@ -82,9 +83,10 @@ def test_connect_telegram_enables_microphone_capture() -> None:
 
 def test_remote_audio_is_forwarded_to_monitor() -> None:
     sink = TelegramSink.__new__(TelegramSink)
-    sink._active_call_id = "42"
-    sink._call_modes = {"42": "bridge"}
-    sink._call_accounts = {"42": 3}
+    sink.ready = True
+    sink._active_call_id = "3:42"
+    sink._call_modes = {"3:42": "bridge"}
+    sink._call_accounts = {"3:42": 3}
     sink._monitor_input = _FakeWriter()
     sink._monitor_lock = asyncio.Lock()
     pcm_8k = b"".join(struct.pack("<h", sample) for sample in range(160))
@@ -100,9 +102,10 @@ def test_remote_audio_is_forwarded_to_monitor() -> None:
 
 def test_provider_audio_reaches_telegram_playback_with_levels() -> None:
     sink = TelegramSink.__new__(TelegramSink)
-    sink._active_call_id = "42"
-    sink._call_modes = {"42": "bridge"}
-    sink._call_accounts = {"42": 3}
+    sink.ready = True
+    sink._active_call_id = "3:42"
+    sink._call_modes = {"3:42": "bridge"}
+    sink._call_accounts = {"3:42": 3}
     sink._telegram_connected = True
     sink._pstn_connected = True
     sink._playback_buffer = bytearray()
@@ -117,8 +120,8 @@ def test_provider_audio_reaches_telegram_playback_with_levels() -> None:
     source = struct.pack("<h", 1000) * 160
 
     async def run():
-        await sink.call_audio({"call_id": "42", "audio": base64.b64encode(source).decode()})
-        await sink._playback_loop(123, "42")
+        await sink.call_audio({"account_index": 3, "call_id": "42", "audio": base64.b64encode(source).decode()})
+        await sink._playback_loop(123, "3:42")
 
     asyncio.run(run())
 
@@ -137,6 +140,8 @@ def test_establishment_beep_is_frame_aligned() -> None:
 
 def test_dial_account_buttons_include_phone_numbers() -> None:
     sink = TelegramSink.__new__(TelegramSink)
+    sink.ready = True
+    sink.config = SimpleNamespace(notifications=SimpleNamespace(call_telegram_user=True, call_ios=False))
     sink._account_status = {0: ("+15551234567", "online")}
     sink._account_balances = {0: "12"}
     sink._dial_choices = {}

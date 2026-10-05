@@ -14,4 +14,3 @@ def test_duplicate_numbers_rejected_and_credential_upload_preserves_routes():
     for update in ({"http_token": "new"}, {"http_token": "new", "incoming_route": "ios"}):
         merged = merge_account_document({"accounts": [original]}, [{"mobile": original["mobile"], "country_code": "86", **update}], preserve_display_metadata=True)
         assert merged["accounts"][0]["incoming_route"] == "telegram"
-
