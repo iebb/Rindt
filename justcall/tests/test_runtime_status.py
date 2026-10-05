@@ -113,7 +113,8 @@ def test_mobile_snapshots_match_web_auth_without_provider_error_details(tmp_path
                 {"type": "status", "state": "failed", "error_code": "connection_failed", "error": "private-error-token"},
             ):
                 await _dispatch({"account": ACCOUNT, "account_index": 0, **event}, SimpleNamespace(status=status), None, mobile=backend, admin=admin)
-            mobile = backend._visible_accounts(backend.devices["one"])[0]
+            mobile = backend._visible_accounts(backend.devices["one"], "one")[0]
+            assert mobile.pop("reception_owner") == "server"
             assert mobile == public_account_state(admin.account_states[ACCOUNT])
             assert mobile["state"] == "failed" and mobile["auth_expired"] is True
             events = []

@@ -180,8 +180,16 @@ class MobileBackend:
             raise web.HTTPForbidden(text="Register this device first")
         return device_id, device
 
-    def _visible_accounts(self, device: dict[str, Any]) -> list[dict[str, Any]]:
-        return [public_account_state({**value, **(self.account_sessions.status(key) or {})}) for key, value in self.accounts.items() if key in device["accounts"]]
+    def _account_for_device(self, value: dict[str, Any], device_id: str) -> dict[str, Any]:
+        result = dict(value)
+        # Recovery identifiers are private to the device that owns the session.
+        # Always derive them at delivery time, never retain them in shared state.
+        result.pop("restore_session_id", None)
+        result.update(self.account_sessions.reception_status(str(value.get("account") or ""), device_id))
+        return result
+
+    def _visible_accounts(self, device: dict[str, Any], device_id: str) -> list[dict[str, Any]]:
+        return [self._account_for_device(public_account_state({**value, **(self.account_sessions.status(key) or {})}), device_id) for key, value in self.accounts.items() if key in device["accounts"]]
 
     def _require_available(self) -> None:
         if self.reloading:
@@ -275,7 +283,7 @@ class MobileBackend:
             self._save_devices()
         except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
-        return web.json_response({"ok": True, "accounts": self._visible_accounts(self.devices[device_id])})
+        return web.json_response({"ok": True, "accounts": self._visible_accounts(self.devices[device_id], device_id)})
 
     async def unregister(self, request: web.Request) -> web.Response:
         self._authorize(request)
@@ -295,8 +303,8 @@ class MobileBackend:
         return web.json_response({"ok": True})
 
     async def account_list(self, request: web.Request) -> web.Response:
-        _, device = self._device(request)
-        return web.json_response({"accounts": self._visible_accounts(device)})
+        device_id, device = self._device(request)
+        return web.json_response({"accounts": self._visible_accounts(device, device_id)})
 
     async def messages(self, request: web.Request) -> web.Response:
         _, device = self._device(request)
@@ -339,7 +347,7 @@ class MobileBackend:
         device["last_seen"] = int(time.time())
         self._save_devices()
         await ws.send_json({
-            "type": "snapshot", "accounts": self._visible_accounts(device),
+            "type": "snapshot", "accounts": self._visible_accounts(device, device_id),
             "calls": [self._for_device(event, device_id) for key, event in self.calls.items() if key in self.mobile_calls and event.get("account") in device["accounts"]],
         })
         # Reconnects restore the current media decision only to its owner. A
@@ -526,6 +534,8 @@ class MobileBackend:
             await self.writer.drain()
 
     def _for_device(self, event: dict, device_id: str) -> dict:
+        if event.get("type") in {"ready", "status", "auth", "account_control"}:
+            event = self._account_for_device(event, device_id)
         if event.get("delivery_id"):
             event = {**event, "delivery_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"jochen:delivery:{device_id}:{event['delivery_id']}"))}
         key = (int(event.get("account_index", -1)), str(event.get("call_id") or ""))

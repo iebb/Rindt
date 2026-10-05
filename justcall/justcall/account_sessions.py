@@ -54,6 +54,16 @@ class AccountSessions:
             return None
         return {"state": "paused", "error_code": "local_ownership" if owner.get("device_id") else "session_replaced"}
 
+    def reception_status(self, account: str, device_id: str) -> dict[str, str]:
+        owner = self.owners.get(account)
+        if owner is None:
+            return {"reception_owner": "server"}
+        if not owner.get("device_id"):
+            return {"reception_owner": "unknown"}
+        if owner["device_id"] != device_id:
+            return {"reception_owner": "other_device"}
+        return {"reception_owner": "this_device", "restore_session_id": owner["session_id"]}
+
     async def acquire(self, account: str, device_id: str, session_id: str) -> None:
         async with self.locks.setdefault(account, asyncio.Lock()):
             owner = self.owners.get(account)

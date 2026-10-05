@@ -65,7 +65,7 @@ def test_mobile_handoff_is_authorized_and_only_returns_after_closed_ack(tmp_path
             count = len(writer.commands)
             response = await client.post("/api/mobile/session/acquire", headers=headers, json=body)
             assert response.status == 200 and len(writer.commands) == count
-            snapshot = backend._visible_accounts(backend.devices["one"])[0]
+            snapshot = backend._visible_accounts(backend.devices["one"], "one")[0]
             assert snapshot["state"] == "paused" and snapshot["error_code"] == "local_ownership"
             request = asyncio.create_task(client.post("/api/mobile/session/release", headers=headers, json=body))
             command = await acknowledge(backend, writer, "resuming")
@@ -268,4 +268,98 @@ def test_web_recovery_is_csrf_protected_and_pause_blocks_reload_without_changing
             await client.close()
             await backend.close()
             await admin.close()
+    asyncio.run(exercise())
+
+
+def test_reception_recovery_is_private_to_original_device_after_restart(tmp_path):
+    async def exercise():
+        backend, writer = setup_backend(tmp_path)
+        session_id = str(uuid.uuid4())
+        acquire = asyncio.create_task(backend.account_sessions.acquire(ACCOUNT, "one", session_id))
+        await acknowledge(backend, writer, "paused")
+        await acquire
+        backend._save_devices()
+        await backend.close()
+
+        restored = MobileBackend(backend.config)
+        writer = ControlWriter()
+        restored.attach_monitor(writer)
+        app = web.Application()
+        restored.add_routes(app)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        headers = {"Authorization": "Bearer " + TOKEN}
+        sockets = {}
+
+        def check(value, device_id):
+            assert value["reception_owner"] == ("this_device" if device_id == "one" else "other_device")
+            if device_id == "one":
+                assert value["restore_session_id"] == session_id
+            else:
+                assert "restore_session_id" not in value
+                assert session_id not in json.dumps(value)
+
+        try:
+            for device_id in ("one", "two"):
+                registration = await client.post("/api/mobile/register", headers=headers, json={"device_id": device_id, **device()})
+                assert registration.status == 200
+                check((await registration.json())["accounts"][0], device_id)
+                listing = await client.get("/api/mobile/accounts", headers=headers, params={"device_id": device_id})
+                check((await listing.json())["accounts"][0], device_id)
+                sockets[device_id] = await client.ws_connect("/api/mobile/ws?device_id=" + device_id, headers=headers)
+                snapshot = await sockets[device_id].receive_json()
+                check(snapshot["accounts"][0], device_id)
+            # Even knowledge of the UUID cannot release another device's session.
+            response = await client.post("/api/mobile/session/release", headers=headers, json={"device_id": "two", "account": ACCOUNT, "session_id": session_id})
+            assert response.status == 409 and not writer.commands
+            for kind in ("ready", "status", "account_control"):
+                await restored.handle_event({"type": kind, "account": ACCOUNT, "account_index": 0, "state": "paused"})
+                for device_id, ws in sockets.items():
+                    check(await asyncio.wait_for(ws.receive_json(), 1), device_id)
+            request = asyncio.create_task(client.post("/api/mobile/session/release", headers=headers, json={"device_id": "one", "account": ACCOUNT, "session_id": session_id}))
+            await acknowledge(restored, writer, "resuming")
+            assert (await request).status == 200
+            for device_id, ws in sockets.items():
+                event = await asyncio.wait_for(ws.receive_json(), 1)
+                assert event["reception_owner"] == "server"
+                assert "restore_session_id" not in event
+                listing = await client.get("/api/mobile/accounts", headers=headers, params={"device_id": device_id})
+                account = (await listing.json())["accounts"][0]
+                assert account["reception_owner"] == "server" and "restore_session_id" not in account
+            assert all("restore_session_id" not in state for state in restored.accounts.values())
+            assert session_id not in json.dumps(restored.status())
+        finally:
+            for ws in sockets.values():
+                await ws.close()
+            await client.close()
+            await restored.close()
+    asyncio.run(exercise())
+
+
+def test_unknown_reception_owner_exposes_no_session_and_resolves_for_all_devices(tmp_path):
+    async def exercise():
+        backend, writer = setup_backend(tmp_path)
+        queues = {device_id: asyncio.Queue() for device_id in backend.devices}
+        backend.connections = {device_id: (None, queue) for device_id, queue in queues.items()}
+        try:
+            await backend.handle_event({"type": "account_control", "account": ACCOUNT, "state": "paused", "error_code": "session_replaced"})
+            for device_id, queue in queues.items():
+                event = queue.get_nowait()
+                assert event["reception_owner"] == "unknown" and "restore_session_id" not in event
+                snapshot = backend._visible_accounts(backend.devices[device_id], device_id)[0]
+                assert snapshot["reception_owner"] == "unknown" and "restore_session_id" not in snapshot
+            release = asyncio.create_task(backend.account_sessions.release(ACCOUNT, "one", str(uuid.uuid4())))
+            await acknowledge(backend, writer, "resuming")
+            await release
+            for queue in queues.values():
+                event = queue.get_nowait()
+                assert event["reception_owner"] == "server" and "restore_session_id" not in event
+            # A copied/old event must never retain a previous recipient's ID.
+            stale = {"type": "status", "account": ACCOUNT, "restore_session_id": "stale-id", "reception_owner": "this_device"}
+            for device_id in backend.devices:
+                delivered = backend._for_device(stale, device_id)
+                assert delivered["reception_owner"] == "server" and "restore_session_id" not in delivered
+        finally:
+            backend.connections.clear()
+            await backend.close()
     asyncio.run(exercise())

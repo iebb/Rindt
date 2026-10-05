@@ -153,7 +153,7 @@ def test_zero_to_one_to_zero_to_one_keeps_mobile_setup_available(tmp_path, monke
                 assert (await response.json())["accounts"] == []
             recovered = MobileBackend(config)
             assert recovered.devices["phone"]["accounts"] == [ACCOUNT]
-            assert recovered._visible_accounts(recovered.devices["phone"]) == []
+            assert recovered._visible_accounts(recovered.devices["phone"], "phone") == []
             assert recovered.status()["devices"][0]["accounts"] == []
             await recovered.close()
             unknown = await admin.client.post("/api/mobile/register", headers=HEADERS, json={"device_id": "new-phone", **device()})
