@@ -633,4 +633,22 @@ class L10nZh extends L10n {
 
   @override
   String get recordingOpenFailed => '无法打开录音，请重试';
+
+  @override
+  String get callDiagnostics => '通话诊断';
+
+  @override
+  String get callDiagnosticsHint => '开启后复现一次，再关闭并导出';
+
+  @override
+  String get exportCallDiagnostics => '导出诊断';
+
+  @override
+  String get callDiagnosticsLoadFailed => '无法读取诊断状态，请重试';
+
+  @override
+  String get callDiagnosticsChangeFailed => '诊断设置未保存，请重试';
+
+  @override
+  String get callDiagnosticsExportFailed => '无法导出诊断，请重试';
 }

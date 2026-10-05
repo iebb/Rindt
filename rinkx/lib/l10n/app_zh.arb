@@ -213,5 +213,11 @@
   "recordingIncomplete": "录音未完成",
   "recordingWaitForCall": "通话结束后可播放或导出",
   "recordingFileMissing": "录音文件不存在",
-  "recordingOpenFailed": "无法打开录音，请重试"
+  "recordingOpenFailed": "无法打开录音，请重试",
+  "callDiagnostics": "通话诊断",
+  "callDiagnosticsHint": "开启后复现一次，再关闭并导出",
+  "exportCallDiagnostics": "导出诊断",
+  "callDiagnosticsLoadFailed": "无法读取诊断状态，请重试",
+  "callDiagnosticsChangeFailed": "诊断设置未保存，请重试",
+  "callDiagnosticsExportFailed": "无法导出诊断，请重试"
 }

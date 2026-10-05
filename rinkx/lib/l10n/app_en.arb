@@ -213,5 +213,11 @@
   "recordingIncomplete": "Recording incomplete",
   "recordingWaitForCall": "Play or export after the call ends",
   "recordingFileMissing": "Recording file not found",
-  "recordingOpenFailed": "Could not open the recording. Try again."
+  "recordingOpenFailed": "Could not open the recording. Try again.",
+  "callDiagnostics": "Call diagnostics",
+  "callDiagnosticsHint": "Enable, reproduce the issue, then disable and export.",
+  "exportCallDiagnostics": "Export diagnostics",
+  "callDiagnosticsLoadFailed": "Could not load diagnostics. Try again.",
+  "callDiagnosticsChangeFailed": "Could not save the diagnostic setting. Try again.",
+  "callDiagnosticsExportFailed": "Could not export diagnostics. Try again."
 }

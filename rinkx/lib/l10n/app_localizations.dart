@@ -1338,6 +1338,42 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Could not open the recording. Try again.'**
   String get recordingOpenFailed;
+
+  /// No description provided for @callDiagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Call diagnostics'**
+  String get callDiagnostics;
+
+  /// No description provided for @callDiagnosticsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable, reproduce the issue, then disable and export.'**
+  String get callDiagnosticsHint;
+
+  /// No description provided for @exportCallDiagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Export diagnostics'**
+  String get exportCallDiagnostics;
+
+  /// No description provided for @callDiagnosticsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load diagnostics. Try again.'**
+  String get callDiagnosticsLoadFailed;
+
+  /// No description provided for @callDiagnosticsChangeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the diagnostic setting. Try again.'**
+  String get callDiagnosticsChangeFailed;
+
+  /// No description provided for @callDiagnosticsExportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not export diagnostics. Try again.'**
+  String get callDiagnosticsExportFailed;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

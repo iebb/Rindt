@@ -648,4 +648,26 @@ class L10nEn extends L10n {
 
   @override
   String get recordingOpenFailed => 'Could not open the recording. Try again.';
+
+  @override
+  String get callDiagnostics => 'Call diagnostics';
+
+  @override
+  String get callDiagnosticsHint =>
+      'Enable, reproduce the issue, then disable and export.';
+
+  @override
+  String get exportCallDiagnostics => 'Export diagnostics';
+
+  @override
+  String get callDiagnosticsLoadFailed =>
+      'Could not load diagnostics. Try again.';
+
+  @override
+  String get callDiagnosticsChangeFailed =>
+      'Could not save the diagnostic setting. Try again.';
+
+  @override
+  String get callDiagnosticsExportFailed =>
+      'Could not export diagnostics. Try again.';
 }
