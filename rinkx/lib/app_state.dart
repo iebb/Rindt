@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api/client.dart';
+import 'app_theme.dart';
 import 'crypto/codec.dart';
 import 'models/account.dart';
 import 'session/vault.dart';
@@ -101,6 +102,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   List<SavedAccount> accounts = [];
   SavedAccount? current;
   String? localeCode;
+  AppThemeMode themeMode = AppThemeMode.system;
   bool addingAccount = false;
   String? loginMobile;
   bool busy = false;
@@ -273,6 +275,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> bootstrap() async {
+    themeMode = await vault.loadThemeMode();
     if (supportsIosBackend) {
       try {
         await iosBackend.refresh();
@@ -741,6 +744,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _flash(String? msg) => flash(msg);
+
+  Future<void> setThemeMode(AppThemeMode mode) async {
+    themeMode = mode;
+    notifyListeners();
+    await vault.saveThemeMode(mode);
+  }
 
   Future<void> setLocale(String code) async {
     if (code != 'en' && code != 'zh') return;

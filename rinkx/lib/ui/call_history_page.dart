@@ -30,7 +30,7 @@ class CallHistoryPage extends StatelessWidget {
     final l10n = L10n.of(context);
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xFFFFFFFF),
+        backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
         middle: Text(l10n.callHistory),
@@ -45,10 +45,10 @@ class CallHistoryPage extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
+                    Icon(
                       CupertinoIcons.clock,
                       size: 36,
-                      color: CupertinoColors.systemGrey,
+                      color: CupertinoColors.systemGrey.resolveFrom(context),
                     ),
                     const SizedBox(height: 12),
                     Text(l10n.noRecentCalls),
@@ -64,9 +64,11 @@ class CallHistoryPage extends StatelessWidget {
                 if (index == 0) {
                   return Text(
                     state.current?.display ?? '',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
-                      color: CupertinoColors.secondaryLabel,
+                      color: CupertinoColors.secondaryLabel.resolveFrom(
+                        context,
+                      ),
                     ),
                   );
                 }
@@ -90,9 +92,8 @@ class CallHistoryPage extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: CupertinoColors.systemBackground.resolveFrom(
-                        context,
-                      ),
+                      color: CupertinoColors.secondarySystemGroupedBackground
+                          .resolveFrom(context),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Row(
@@ -101,8 +102,10 @@ class CallHistoryPage extends StatelessWidget {
                         Container(
                           width: 38,
                           height: 38,
-                          decoration: const BoxDecoration(
-                            color: CupertinoColors.systemGrey6,
+                          decoration: BoxDecoration(
+                            color: CupertinoColors.systemGrey6.resolveFrom(
+                              context,
+                            ),
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
@@ -111,8 +114,12 @@ class CallHistoryPage extends StatelessWidget {
                                 : CupertinoIcons.arrow_up_right,
                             size: 21,
                             color: notConnected
-                                ? CupertinoColors.destructiveRed
-                                : CupertinoColors.activeBlue,
+                                ? CupertinoColors.destructiveRed.resolveFrom(
+                                    context,
+                                  )
+                                : CupertinoColors.activeBlue.resolveFrom(
+                                    context,
+                                  ),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -127,7 +134,10 @@ class CallHistoryPage extends StatelessWidget {
                                   fontWeight: FontWeight.w600,
                                   color: missed
                                       ? CupertinoColors.destructiveRed
-                                      : CupertinoColors.label,
+                                            .resolveFrom(context)
+                                      : CupertinoColors.label.resolveFrom(
+                                          context,
+                                        ),
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -139,29 +149,33 @@ class CallHistoryPage extends StatelessWidget {
                                     : l10n.outgoingCallType}'
                                 '${notConnected && !missed ? '  ${l10n.callNotConnected}' : ''}'
                                 '  ${l10n.callDuration} $duration',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13,
-                                  color: CupertinoColors.secondaryLabel,
+                                  color: CupertinoColors.secondaryLabel
+                                      .resolveFrom(context),
                                 ),
                               ),
                               const SizedBox(height: 5),
                               Text(
                                 DateFormat('yyyy/MM/dd HH:mm:ss').format(time),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13,
-                                  color: CupertinoColors.secondaryLabel,
+                                  color: CupertinoColors.secondaryLabel
+                                      .resolveFrom(context),
                                 ),
                               ),
                             ],
                           ),
                         ),
                         const SizedBox(width: 8),
-                        const Padding(
+                        Padding(
                           padding: EdgeInsets.only(top: 8),
                           child: Icon(
                             CupertinoIcons.chevron_forward,
                             size: 14,
-                            color: CupertinoColors.tertiaryLabel,
+                            color: CupertinoColors.tertiaryLabel.resolveFrom(
+                              context,
+                            ),
                           ),
                         ),
                       ],

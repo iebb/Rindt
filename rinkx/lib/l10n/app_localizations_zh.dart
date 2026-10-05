@@ -280,6 +280,21 @@ class L10nZh extends L10n {
   String get language => '语言';
 
   @override
+  String get preferences => '偏好设置';
+
+  @override
+  String get appearance => '外观';
+
+  @override
+  String get darkMode => '暗色模式';
+
+  @override
+  String get lightMode => '浅色模式';
+
+  @override
+  String get followSystem => '跟随系统';
+
+  @override
   String get english => 'English';
 
   @override

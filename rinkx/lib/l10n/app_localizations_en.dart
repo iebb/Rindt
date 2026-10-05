@@ -286,6 +286,21 @@ class L10nEn extends L10n {
   String get language => 'Language';
 
   @override
+  String get preferences => 'Preferences';
+
+  @override
+  String get appearance => 'Appearance';
+
+  @override
+  String get darkMode => 'Dark mode';
+
+  @override
+  String get lightMode => 'Light mode';
+
+  @override
+  String get followSystem => 'Follow system';
+
+  @override
   String get english => 'English';
 
   @override

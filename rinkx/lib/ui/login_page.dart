@@ -141,7 +141,7 @@ class _LoginPageState extends State<LoginPage> {
     final canSubmit = _phoneOk && secret.text.trim().isNotEmpty && !s.busy;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xFFFFFFFF),
+        backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
         leading: s.addingAccount
@@ -175,8 +175,8 @@ class _LoginPageState extends State<LoginPage> {
               if (!s.addingAccount && s.loginMobile == null) ...[
                 Text(
                   l10n.welcome,
-                  style: const TextStyle(
-                    color: CupertinoColors.secondaryLabel,
+                  style: TextStyle(
+                    color: CupertinoColors.secondaryLabel.resolveFrom(context),
                     fontSize: 15,
                   ),
                 ),
@@ -201,15 +201,17 @@ class _LoginPageState extends State<LoginPage> {
                 const SizedBox(height: 24),
                 Text(
                   l10n.jochenPhoneLogin,
-                  style: const TextStyle(color: CupertinoColors.secondaryLabel),
+                  style: TextStyle(
+                    color: CupertinoColors.secondaryLabel.resolveFrom(context),
+                  ),
                 ),
                 const SizedBox(height: 12),
               ],
               if (s.loginMobile != null) ...[
                 Text(
                   l10n.reloginSubtitle,
-                  style: const TextStyle(
-                    color: CupertinoColors.secondaryLabel,
+                  style: TextStyle(
+                    color: CupertinoColors.secondaryLabel.resolveFrom(context),
                     fontSize: 15,
                   ),
                 ),
@@ -285,8 +287,10 @@ class _LoginPageState extends State<LoginPage> {
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
                     s.notice!,
-                    style: const TextStyle(
-                      color: CupertinoColors.secondaryLabel,
+                    style: TextStyle(
+                      color: CupertinoColors.secondaryLabel.resolveFrom(
+                        context,
+                      ),
                     ),
                   ),
                 ),

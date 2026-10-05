@@ -14,6 +14,7 @@ import 'app_version_label.dart';
 import 'call_history_page.dart';
 import 'call_page.dart';
 import 'language_picker.dart';
+import 'theme_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
 import 'server_reception.dart';
@@ -72,7 +73,9 @@ class _HomePageState extends State<HomePage> {
         CupertinoTabScaffold(
           controller: _tabs,
           tabBar: CupertinoTabBar(
-            backgroundColor: const Color(0xFFFFFFFF),
+            backgroundColor: CupertinoColors.systemBackground.resolveFrom(
+              context,
+            ),
             items: [
               BottomNavigationBarItem(
                 icon: const Icon(CupertinoIcons.chat_bubble_2),
@@ -229,8 +232,10 @@ class IncomingToast extends StatelessWidget {
                     '${toast['text'] ?? ''}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: CupertinoColors.secondaryLabel,
+                    style: TextStyle(
+                      color: CupertinoColors.secondaryLabel.resolveFrom(
+                        context,
+                      ),
                     ),
                   ),
                 ],
@@ -264,16 +269,16 @@ class _AccountSwitcher extends StatelessWidget {
             child: Text(
               current?.display ?? 'Rindt',
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.w600,
-                color: CupertinoColors.label,
+                color: CupertinoColors.label.resolveFrom(context),
               ),
             ),
           ),
-          const Icon(
+          Icon(
             CupertinoIcons.chevron_down,
             size: 14,
-            color: CupertinoColors.secondaryLabel,
+            color: CupertinoColors.secondaryLabel.resolveFrom(context),
           ),
         ],
       ),
@@ -395,7 +400,9 @@ class _InboxTabState extends State<_InboxTab> {
         final itemCount = query.isEmpty ? threads.length : matches.length;
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
-            backgroundColor: const Color(0xFFFFFFFF),
+            backgroundColor: CupertinoColors.systemBackground.resolveFrom(
+              context,
+            ),
             automaticBackgroundVisibility: false,
             transitionBetweenRoutes: false,
             leading: _AccountSwitcher(state: state),
@@ -428,7 +435,9 @@ class _InboxTabState extends State<_InboxTab> {
                                       ? CupertinoIcons.chat_bubble_2
                                       : CupertinoIcons.search,
                                   size: 36,
-                                  color: CupertinoColors.systemGrey,
+                                  color: CupertinoColors.systemGrey.resolveFrom(
+                                    context,
+                                  ),
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
@@ -441,8 +450,9 @@ class _InboxTabState extends State<_InboxTab> {
                                   Text(
                                     l10n.noMessagesHint,
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: CupertinoColors.secondaryLabel,
+                                    style: TextStyle(
+                                      color: CupertinoColors.secondaryLabel
+                                          .resolveFrom(context),
                                     ),
                                   ),
                                 ],
@@ -456,7 +466,9 @@ class _InboxTabState extends State<_InboxTab> {
                           itemCount: itemCount,
                           separatorBuilder: (_, _) => Container(
                             height: 0.5,
-                            color: CupertinoColors.separator,
+                            color: CupertinoColors.separator.resolveFrom(
+                              context,
+                            ),
                             margin: const EdgeInsets.only(left: 76),
                           ),
                           itemBuilder: (context, i) {
@@ -496,10 +508,10 @@ class _InboxTabState extends State<_InboxTab> {
                                                   maxLines: 1,
                                                   overflow:
                                                       TextOverflow.ellipsis,
-                                                  style: const TextStyle(
+                                                  style: TextStyle(
                                                     fontWeight: FontWeight.w600,
-                                                    color:
-                                                        CupertinoColors.label,
+                                                    color: CupertinoColors.label
+                                                        .resolveFrom(context),
                                                   ),
                                                 ),
                                               ),
@@ -509,10 +521,11 @@ class _InboxTabState extends State<_InboxTab> {
                                                   context,
                                                   thread.time,
                                                 ),
-                                                style: const TextStyle(
+                                                style: TextStyle(
                                                   fontSize: 13,
                                                   color: CupertinoColors
-                                                      .secondaryLabel,
+                                                      .secondaryLabel
+                                                      .resolveFrom(context),
                                                 ),
                                               ),
                                             ],
@@ -525,9 +538,10 @@ class _InboxTabState extends State<_InboxTab> {
                                             ),
                                             maxLines: query.isEmpty ? 1 : 2,
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               color: CupertinoColors
-                                                  .secondaryLabel,
+                                                  .secondaryLabel
+                                                  .resolveFrom(context),
                                             ),
                                           ),
                                         ],
@@ -568,8 +582,8 @@ class _SyncBadge extends StatelessWidget {
         style: TextStyle(
           fontSize: 13,
           color: live
-              ? CupertinoColors.activeGreen
-              : CupertinoColors.secondaryLabel,
+              ? CupertinoColors.activeGreen.resolveFrom(context)
+              : CupertinoColors.secondaryLabel.resolveFrom(context),
         ),
       ),
     );
@@ -633,7 +647,7 @@ class _ThreadPageState extends State<_ThreadPage> {
             maxWidth: MediaQuery.of(context).size.width * 0.78,
           ),
           decoration: BoxDecoration(
-            color: CupertinoColors.systemGrey5,
+            color: CupertinoColors.systemGrey5.resolveFrom(context),
             borderRadius: BorderRadius.circular(18),
           ),
           child: Column(
@@ -643,9 +657,9 @@ class _ThreadPageState extends State<_ThreadPage> {
               const SizedBox(height: 4),
               Text(
                 _shortTime(context, _messageTime(row)),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
-                  color: CupertinoColors.secondaryLabel,
+                  color: CupertinoColors.secondaryLabel.resolveFrom(context),
                 ),
               ),
             ],
@@ -675,7 +689,7 @@ class _ThreadPageState extends State<_ThreadPage> {
     final anchorIndex = targetIndex < 0 ? 0 : targetIndex;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xFFFFFFFF),
+        backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
         middle: Text(thread.title),
@@ -811,7 +825,9 @@ class _VoiceTabState extends State<_VoiceTab> {
         final canDial = state.canDial && number.text.trim().isNotEmpty;
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
-            backgroundColor: const Color(0xFFFFFFFF),
+            backgroundColor: CupertinoColors.systemBackground.resolveFrom(
+              context,
+            ),
             automaticBackgroundVisibility: false,
             transitionBetweenRoutes: false,
             leading: _AccountSwitcher(state: state),
@@ -873,8 +889,10 @@ class _VoiceTabState extends State<_VoiceTab> {
                         _callStatus(l10n, voice.callState),
                         style: TextStyle(
                           color: voice.connectedCall
-                              ? CupertinoColors.activeGreen
-                              : CupertinoColors.secondaryLabel,
+                              ? CupertinoColors.activeGreen.resolveFrom(context)
+                              : CupertinoColors.secondaryLabel.resolveFrom(
+                                  context,
+                                ),
                         ),
                       ),
                     )
@@ -892,9 +910,11 @@ class _VoiceTabState extends State<_VoiceTab> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
-                        color: CupertinoColors.destructiveRed,
+                        color: CupertinoColors.destructiveRed.resolveFrom(
+                          context,
+                        ),
                       ),
                     ),
                   if (!voice.inCall)
@@ -904,9 +924,11 @@ class _VoiceTabState extends State<_VoiceTab> {
                         children: [
                           Text(
                             l10n.recentCalls,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
-                              color: CupertinoColors.secondaryLabel,
+                              color: CupertinoColors.secondaryLabel.resolveFrom(
+                                context,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -916,9 +938,10 @@ class _VoiceTabState extends State<_VoiceTab> {
                                     alignment: Alignment.centerLeft,
                                     child: Text(
                                       l10n.noRecentCalls,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 13,
-                                        color: CupertinoColors.systemGrey,
+                                        color: CupertinoColors.systemGrey
+                                            .resolveFrom(context),
                                       ),
                                     ),
                                   )
@@ -939,7 +962,8 @@ class _VoiceTabState extends State<_VoiceTab> {
                                           horizontal: 10,
                                           vertical: 5,
                                         ),
-                                        color: CupertinoColors.systemGrey6,
+                                        color: CupertinoColors.systemGrey6
+                                            .resolveFrom(context),
                                         borderRadius: BorderRadius.circular(12),
                                         onPressed: () => _useHistory(value),
                                         child: Column(
@@ -950,17 +974,19 @@ class _VoiceTabState extends State<_VoiceTab> {
                                           children: [
                                             Text(
                                               value,
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontSize: 14,
-                                                color: CupertinoColors.label,
+                                                color: CupertinoColors.label
+                                                    .resolveFrom(context),
                                               ),
                                             ),
                                             Text(
                                               _shortTime(context, time),
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontSize: 11,
                                                 color: CupertinoColors
-                                                    .secondaryLabel,
+                                                    .secondaryLabel
+                                                    .resolveFrom(context),
                                               ),
                                             ),
                                           ],
@@ -1077,10 +1103,12 @@ class _VoiceTabState extends State<_VoiceTab> {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: voice.inCall
-                            ? CupertinoColors.destructiveRed
+                            ? CupertinoColors.destructiveRed.resolveFrom(
+                                context,
+                              )
                             : canDial
-                            ? CupertinoColors.activeGreen
-                            : CupertinoColors.systemGrey3,
+                            ? CupertinoColors.activeGreen.resolveFrom(context)
+                            : CupertinoColors.systemGrey3.resolveFrom(context),
                       ),
                       child: Icon(
                         voice.inCall
@@ -1169,17 +1197,17 @@ class _DialConnectionStatus extends StatelessWidget {
         children: [
           Text(
             message,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
-              color: CupertinoColors.secondaryLabel,
+              color: CupertinoColors.secondaryLabel.resolveFrom(context),
             ),
           ),
           if (hint.isNotEmpty)
             Text(
               hint,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
-                color: CupertinoColors.secondaryLabel,
+                color: CupertinoColors.secondaryLabel.resolveFrom(context),
               ),
             ),
           if (needsRestore || !connected)
@@ -1252,8 +1280,8 @@ class _DialConnectionStatus extends StatelessWidget {
             style: DefaultTextStyle.of(context).style.copyWith(
               fontSize: 13,
               color: canCall
-                  ? CupertinoColors.activeGreen
-                  : CupertinoColors.secondaryLabel,
+                  ? CupertinoColors.activeGreen.resolveFrom(context)
+                  : CupertinoColors.secondaryLabel.resolveFrom(context),
             ),
             child: Text(
               '${_routerStatusLabel(l10n, status)}  $availability',
@@ -1313,8 +1341,8 @@ class _DialRow extends StatelessWidget {
             child: Container(
               width: keySize,
               height: keySize,
-              decoration: const BoxDecoration(
-                color: CupertinoColors.systemGrey5,
+              decoration: BoxDecoration(
+                color: CupertinoColors.systemGrey5.resolveFrom(context),
                 shape: BoxShape.circle,
               ),
               child: Column(
@@ -1322,19 +1350,21 @@ class _DialRow extends StatelessWidget {
                 children: [
                   Text(
                     key.$1,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 30,
                       height: 1,
-                      color: CupertinoColors.label,
+                      color: CupertinoColors.label.resolveFrom(context),
                     ),
                   ),
                   if (key.$2.isNotEmpty)
                     Text(
                       key.$2,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10,
                         letterSpacing: 1.5,
-                        color: CupertinoColors.secondaryLabel,
+                        color: CupertinoColors.secondaryLabel.resolveFrom(
+                          context,
+                        ),
                       ),
                     ),
                 ],
@@ -1373,12 +1403,14 @@ class _CallControl extends StatelessWidget {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: selected
-                ? CupertinoColors.activeBlue
-                : CupertinoColors.systemGrey5,
+                ? CupertinoColors.activeBlue.resolveFrom(context)
+                : CupertinoColors.systemGrey5.resolveFrom(context),
           ),
           child: Icon(
             icon,
-            color: selected ? CupertinoColors.white : CupertinoColors.label,
+            color: selected
+                ? CupertinoColors.white
+                : CupertinoColors.label.resolveFrom(context),
           ),
         ),
       ),
@@ -1404,7 +1436,9 @@ class _AccountsTab extends StatelessWidget {
           children: [
             CupertinoPageScaffold(
               navigationBar: CupertinoNavigationBar(
-                backgroundColor: const Color(0xFFFFFFFF),
+                backgroundColor: CupertinoColors.systemBackground.resolveFrom(
+                  context,
+                ),
                 automaticBackgroundVisibility: false,
                 transitionBetweenRoutes: false,
                 leading: _AccountSwitcher(state: s),
@@ -1426,8 +1460,9 @@ class _AccountsTab extends StatelessWidget {
                           title: Text(
                             account.display,
                             style: s.accountNeedsRelogin(account)
-                                ? const TextStyle(
-                                    color: CupertinoColors.destructiveRed,
+                                ? TextStyle(
+                                    color: CupertinoColors.destructiveRed
+                                        .resolveFrom(context),
                                     fontWeight: FontWeight.w600,
                                   )
                                 : null,
@@ -1458,9 +1493,10 @@ class _AccountsTab extends StatelessWidget {
                               ).isNotEmpty)
                                 Text(
                                   serverReceptionHint(s, account, l10n),
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12,
-                                    color: CupertinoColors.secondaryLabel,
+                                    color: CupertinoColors.secondaryLabel
+                                        .resolveFrom(context),
                                   ),
                                 ),
                             ],
@@ -1541,7 +1577,6 @@ class _AccountsTab extends StatelessWidget {
                       ],
                     ),
                   CupertinoFormSection.insetGrouped(
-                    header: Text(l10n.language),
                     children: [
                       CupertinoListTile(
                         leading: const Icon(CupertinoIcons.globe),
@@ -1551,19 +1586,43 @@ class _AccountsTab extends StatelessWidget {
                           children: [
                             Text(
                               selectedLanguageName(context, s),
-                              style: const TextStyle(
-                                color: CupertinoColors.secondaryLabel,
+                              style: TextStyle(
+                                color: CupertinoColors.secondaryLabel
+                                    .resolveFrom(context),
                               ),
                             ),
                             const SizedBox(width: 6),
-                            const Icon(
+                            Icon(
                               CupertinoIcons.chevron_forward,
                               size: 17,
-                              color: CupertinoColors.tertiaryLabel,
+                              color: CupertinoColors.tertiaryLabel.resolveFrom(
+                                context,
+                              ),
                             ),
                           ],
                         ),
                         onTap: () => showLanguagePicker(context, s),
+                      ),
+                      CupertinoListTile(
+                        leading: const Icon(
+                          CupertinoIcons.circle_lefthalf_fill,
+                        ),
+                        title: Text(l10n.appearance),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              themeModeLabel(l10n, s.themeMode),
+                              style: TextStyle(
+                                color: CupertinoColors.secondaryLabel
+                                    .resolveFrom(context),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const CupertinoListTileChevron(),
+                          ],
+                        ),
+                        onTap: () => showThemePicker(context, s),
                       ),
                     ],
                   ),
@@ -1595,8 +1654,10 @@ class _AccountsTab extends StatelessWidget {
                       CupertinoListTile(
                         title: Text(
                           l10n.removeCurrent,
-                          style: const TextStyle(
-                            color: CupertinoColors.destructiveRed,
+                          style: TextStyle(
+                            color: CupertinoColors.destructiveRed.resolveFrom(
+                              context,
+                            ),
                           ),
                         ),
                         onTap: s.accountActionsBlocked ? null : s.logout,
@@ -1608,8 +1669,10 @@ class _AccountsTab extends StatelessWidget {
                       padding: const EdgeInsets.all(16),
                       child: Text(
                         s.notice!,
-                        style: const TextStyle(
-                          color: CupertinoColors.secondaryLabel,
+                        style: TextStyle(
+                          color: CupertinoColors.secondaryLabel.resolveFrom(
+                            context,
+                          ),
                         ),
                       ),
                     ),
@@ -1627,7 +1690,9 @@ class _AccountsTab extends StatelessWidget {
                         width: 68,
                         height: 68,
                         decoration: BoxDecoration(
-                          color: CupertinoColors.systemBackground,
+                          color: CupertinoColors.systemBackground.resolveFrom(
+                            context,
+                          ),
                           borderRadius: BorderRadius.circular(16),
                           boxShadow: const [
                             BoxShadow(
@@ -1672,14 +1737,14 @@ class _AccountConnectionLabel extends StatelessWidget {
             ? l10n.jochenSyncPending
             : _routerStatusLabel(l10n, status));
     final color = expired
-        ? CupertinoColors.destructiveRed
+        ? CupertinoColors.destructiveRed.resolveFrom(context)
         : needsSync
-        ? CupertinoColors.secondaryLabel
+        ? CupertinoColors.secondaryLabel.resolveFrom(context)
         : status.online
-        ? CupertinoColors.activeGreen
+        ? CupertinoColors.activeGreen.resolveFrom(context)
         : status.failed
-        ? CupertinoColors.destructiveRed
-        : CupertinoColors.secondaryLabel;
+        ? CupertinoColors.destructiveRed.resolveFrom(context)
+        : CupertinoColors.secondaryLabel.resolveFrom(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1781,7 +1846,7 @@ class _AccountAvatar extends StatelessWidget {
         child: url.isNotEmpty
             ? Image.network(url, fit: BoxFit.cover)
             : ColoredBox(
-                color: CupertinoColors.systemGrey5,
+                color: CupertinoColors.systemGrey5.resolveFrom(context),
                 child: Center(
                   child: Text(
                     initials,

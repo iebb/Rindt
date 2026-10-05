@@ -172,9 +172,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
           state.routerStatusFor(account).failed) {
         return Text(
           L10n.of(context).connectionRetryingAutomatically,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 13,
-            color: CupertinoColors.secondaryLabel,
+            color: CupertinoColors.secondaryLabel.resolveFrom(context),
           ),
         );
       }
@@ -217,8 +217,8 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
         _accountStatus(account),
         style: TextStyle(
           color: widget.state.accountNeedsRelogin(account)
-              ? CupertinoColors.destructiveRed
-              : CupertinoColors.secondaryLabel,
+              ? CupertinoColors.destructiveRed.resolveFrom(context)
+              : CupertinoColors.secondaryLabel.resolveFrom(context),
         ),
       ),
       if (serverReceptionHint(
@@ -228,9 +228,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
       ).isNotEmpty)
         Text(
           serverReceptionHint(widget.state, account, L10n.of(context)),
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
-            color: CupertinoColors.secondaryLabel,
+            color: CupertinoColors.secondaryLabel.resolveFrom(context),
           ),
         ),
     ],
@@ -402,8 +402,8 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                   _error ?? _success!,
                   style: TextStyle(
                     color: _error == null
-                        ? CupertinoColors.secondaryLabel
-                        : CupertinoColors.destructiveRed,
+                        ? CupertinoColors.secondaryLabel.resolveFrom(context)
+                        : CupertinoColors.destructiveRed.resolveFrom(context),
                   ),
                 ),
               ),
@@ -460,7 +460,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                       }),
                 child: Text(
                   l.jochenRemove,
-                  style: const TextStyle(color: CupertinoColors.destructiveRed),
+                  style: TextStyle(
+                    color: CupertinoColors.destructiveRed.resolveFrom(context),
+                  ),
                 ),
               ),
           ],
