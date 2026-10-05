@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -128,7 +129,56 @@ class DeliveryStore:
                 received_at TEXT DEFAULT CURRENT_TIMESTAMP
             )"""
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(messages)")}
+        if "message_key" not in columns:
+            self.connection.execute("ALTER TABLE messages ADD COLUMN message_key TEXT")
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS messages_account_message_key ON messages(account, message_key) WHERE message_key IS NOT NULL"
+        )
         self.connection.commit()
+
+    def _message_storage_id(self, event: dict[str, Any]) -> str:
+        event_id = str(event.get("event_id") or "")
+        account = str(event.get("account") or "")
+        previous = self.connection.execute(
+            "SELECT account FROM messages WHERE event_id = ?", (event_id,),
+        ).fetchone()
+        if not account or previous is None or not previous[0] or previous[0] == account:
+            return event_id
+        # Only a proven cross-account collision gets a new storage ID. Keep
+        # the old row and the provider-facing event_id untouched. Legacy events
+        # without a stable key can still be namespaced by their explicit owner.
+        key = str(event.get("message_key") or "") or event_id
+        digest = hashlib.sha256((account + "\0" + key).encode()).hexdigest()
+        return "message:v1:" + digest
+
+    def contains_message(self, event: dict[str, Any]) -> bool:
+        account = str(event.get("account") or "")
+        message_key = str(event.get("message_key") or "")
+        stored_id = self._message_storage_id(event)
+        if stored_id and self.contains(stored_id):
+            # For an old delivered-only ID there is no owner evidence, so keep
+            # its old deduplication behavior. A known different owner is instead
+            # checked through the namespaced ID above, never discarded globally.
+            if account and message_key:
+                self.connection.execute(
+                    "UPDATE messages SET message_key = ? WHERE event_id = ? AND account = ? AND message_key IS NULL",
+                    (message_key, stored_id, account),
+                )
+                self.connection.commit()
+            return True
+        if account and message_key:
+            existing = self.connection.execute(
+                """SELECT messages.event_id FROM messages
+                   JOIN delivered ON delivered.event_id = messages.event_id
+                   WHERE messages.account = ? AND messages.message_key = ? LIMIT 1""",
+                (account, message_key),
+            ).fetchone()
+            if existing is not None:
+                # The canonical row records ownership. Do not create unowned
+                # raw-ID aliases in delivered, which could hide another number.
+                return True
+        return False
 
     def contains(self, event_id: str) -> bool:
         return self.connection.execute(
@@ -141,23 +191,34 @@ class DeliveryStore:
         )
         self.connection.commit()
 
-    def add_message(self, event: dict[str, Any]) -> None:
+    def add_message(self, event: dict[str, Any]) -> str:
         event_id = str(event.get("event_id") or "")
         if not event_id:
-            return
+            return ""
+        account = str(event.get("account") or "")
+        message_key = str(event.get("message_key") or "") or None
+        stored_id = self._message_storage_id(event)
+        if account and message_key:
+            existing = self.connection.execute(
+                "SELECT event_id FROM messages WHERE account = ? AND message_key = ? ORDER BY rowid LIMIT 1",
+                (account, message_key),
+            ).fetchone()
+            if existing is not None:
+                return str(existing[0])
         self.connection.execute(
             """INSERT OR IGNORE INTO messages
-               (event_id, account_index, account, sender, text)
-               VALUES (?, ?, ?, ?, ?)""",
-            (
-                event_id,
-                int(event.get("account_index", -1)),
-                str(event.get("account") or ""),
-                str(event.get("sender") or ""),
-                str(event.get("text") or ""),
-            ),
+               (event_id, account_index, account, sender, text, message_key)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (stored_id, int(event.get("account_index", -1)), account,
+             str(event.get("sender") or ""), str(event.get("text") or ""), message_key),
         )
+        if account and message_key:
+            self.connection.execute(
+                "UPDATE messages SET message_key = ? WHERE event_id = ? AND account = ? AND message_key IS NULL",
+                (message_key, stored_id, account),
+            )
         self.connection.commit()
+        return stored_id
 
     def recent_messages(self, selector: str, limit: int) -> list[dict[str, Any]]:
         try:
@@ -325,17 +386,16 @@ async def _dispatch(
         return
     if event_type == "sms":
         event_id = str(event.get("event_id") or "")
-        if event_id and deliveries.contains(event_id):
+        if deliveries.contains_message(event):
             return
         if notifications is not None:
             notifications.enqueue(event)
-        if event_id:
-            deliveries.add_message(event)
+        stored_id = deliveries.add_message(event) if event_id else ""
         if mobile is not None:
             await mobile.handle_event(event)
         await sink.sms(event)
-        if event_id:
-            deliveries.add(event_id)
+        if stored_id:
+            deliveries.add(stored_id)
     elif event_type == "call":
         if notifications is not None:
             notifications.enqueue(event)

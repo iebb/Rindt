@@ -322,7 +322,7 @@ class MobileBackend:
                 connection.row_factory = sqlite3.Row
                 try:
                     rows = [dict(row) for row in connection.execute(
-                        "SELECT event_id, account_index, account, sender, text, received_at FROM messages WHERE account = ? ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                        "SELECT event_id, account_index, account, sender, text, received_at" + message_key + " FROM messages WHERE account = ? ORDER BY received_at DESC, rowid DESC LIMIT ?",
                         (account, limit),
                     )]
                 except sqlite3.OperationalError:
@@ -390,6 +390,8 @@ class MobileBackend:
         await self._release_device_calls(device_id)
         self.disconnects.pop(device_id, None)
 
+                    columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
+                    message_key = ", message_key" if "message_key" in columns else ""
     async def _release_device_calls(self, device_id: str) -> None:
         for (index, call_id), owner in list(self.owners.items()):
             if owner == device_id:
@@ -731,6 +733,8 @@ class MobileBackend:
             if self.calls[key].get("media_mode") == "direct_mobile":
                 return "connecting"
             if self.calls[key].get("state") in {"connected", "answering", "dialing", "ringing"}:
+                if isinstance(event.get("message_key"), str) and event["message_key"]:
+                    payload["message_key"] = event["message_key"]
                 return "relay"
         return ""
 

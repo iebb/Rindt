@@ -18,29 +18,31 @@ import (
 )
 
 type monitorEvent struct {
-	Type             string            `json:"type"`
-	AccountIndex     int               `json:"account_index"`
-	Account          string            `json:"account,omitempty"`
-	CallID           string            `json:"call_id,omitempty"`
-	State            string            `json:"state,omitempty"`
-	Mode             string            `json:"mode,omitempty"`
-	Audio            string            `json:"audio,omitempty"`
-	SampleRate       int               `json:"sample_rate,omitempty"`
-	Sender           string            `json:"sender,omitempty"`
-	Text             string            `json:"text,omitempty"`
-	Peer             string            `json:"peer,omitempty"`
-	Metadata         map[string]string `json:"metadata,omitempty"`
-	Error            string            `json:"error,omitempty"`
-	ErrorCode        string            `json:"error_code,omitempty"`
-	EventID          string            `json:"event_id,omitempty"`
-	RequestID        string            `json:"request_id,omitempty"`
-	Direction        string            `json:"direction,omitempty"`
-	Remaining        string            `json:"remaining_minutes,omitempty"`
-	TotalMinutes     string            `json:"total_minutes,omitempty"`
-	MediaMode        string            `json:"media_mode,omitempty"`
-	MediaRevision    int               `json:"media_revision,omitempty"`
-	MediaFields      map[string]string `json:"media_fields,omitempty"`
-	CodecPayloadType int               `json:"codec_payload_type,omitempty"`
+	Type               string            `json:"type"`
+	AccountIndex       int               `json:"account_index"`
+	Account            string            `json:"account,omitempty"`
+	CallID             string            `json:"call_id,omitempty"`
+	State              string            `json:"state,omitempty"`
+	Mode               string            `json:"mode,omitempty"`
+	Audio              string            `json:"audio,omitempty"`
+	SampleRate         int               `json:"sample_rate,omitempty"`
+	Sender             string            `json:"sender,omitempty"`
+	Text               string            `json:"text,omitempty"`
+	Peer               string            `json:"peer,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
+	Error              string            `json:"error,omitempty"`
+	ErrorCode          string            `json:"error_code,omitempty"`
+	EventID            string            `json:"event_id,omitempty"`
+	MessageKey         string            `json:"message_key,omitempty"`
+	messageFingerprint string
+	RequestID          string            `json:"request_id,omitempty"`
+	Direction          string            `json:"direction,omitempty"`
+	Remaining          string            `json:"remaining_minutes,omitempty"`
+	TotalMinutes       string            `json:"total_minutes,omitempty"`
+	MediaMode          string            `json:"media_mode,omitempty"`
+	MediaRevision      int               `json:"media_revision,omitempty"`
+	MediaFields        map[string]string `json:"media_fields,omitempty"`
+	CodecPayloadType   int               `json:"codec_payload_type,omitempty"`
 }
 
 func main() {
@@ -77,7 +79,7 @@ func main() {
 		output.Lock()
 		defer output.Unlock()
 		if event.AccountIndex >= 0 && event.AccountIndex < len(accounts) {
-			event.Account = accountNumber(accounts[event.AccountIndex])
+			event = event.withAccount(accountNumber(accounts[event.AccountIndex]))
 		}
 		if err := encoder.Encode(event); err != nil {
 			log.Printf("encode event: %v", err)
@@ -643,9 +645,8 @@ func handleMonitorRequest(index int, session *arcl.SwapSession, request arcl.Swa
 			session.Respond(request.ID, 1, nil)
 			return
 		}
-		sender, text := smsContent(message)
 		session.Respond(request.ID, 0, arcl.EncodeHandledResponse(true))
-		emit(monitorEvent{Type: "sms", AccountIndex: index, Sender: sender, Text: text, EventID: messageEventID(index, message)})
+		emit(smsMonitorEvent(index, message))
 	case arcl.CmdCallInvited:
 		invite, err := arcl.DecodeCallInvite(request.Arguments)
 		if err != nil {
@@ -678,10 +679,26 @@ func handleMonitorRequest(index int, session *arcl.SwapSession, request arcl.Swa
 
 func emitOfflineMessages(index int, messages []arcl.OfflineMessage, emit func(monitorEvent)) {
 	for _, offline := range messages {
-		message := offline.Message
-		sender, text := smsContent(message)
-		emit(monitorEvent{Type: "sms", AccountIndex: index, Sender: sender, Text: text, EventID: messageEventID(index, message)})
+		emit(smsMonitorEvent(index, offline.Message))
 	}
+}
+
+// Keep event_id byte-for-byte compatible with existing delivery databases.
+// The extra identity is scoped by the full number when the output binds the
+// account, so phone index 0 and a reordered server account refer to one SMS.
+func smsMonitorEvent(index int, message arcl.OnlineMessage) monitorEvent {
+	sender, text := smsContent(message)
+	return monitorEvent{Type: "sms", AccountIndex: index, Sender: sender, Text: text,
+		EventID: messageEventID(index, message), messageFingerprint: messageEventID(0, message)}
+}
+
+func (event monitorEvent) withAccount(account string) monitorEvent {
+	event.Account = account
+	if event.Type == "sms" && event.messageFingerprint != "" && account != "" {
+		digest := sha256.Sum256([]byte("rindt-sms-v1\x00" + account + "\x00" + event.messageFingerprint))
+		event.MessageKey = fmt.Sprintf("v1:%x", digest)
+	}
+	return event
 }
 
 func messageEventID(index int, message arcl.OnlineMessage) string {

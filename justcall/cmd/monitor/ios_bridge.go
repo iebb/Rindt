@@ -54,7 +54,7 @@ func RindtStart(configuration *C.char) C.longlong {
 		if session.stopping.Load() {
 			return
 		}
-		event.Account = accountNumber(config.Account)
+		event = event.withAccount(accountNumber(config.Account))
 		if event.Type == "call_audio" {
 			select {
 			case session.events <- event:
