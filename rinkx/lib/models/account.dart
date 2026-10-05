@@ -39,10 +39,15 @@ class SavedAccount {
   bool get trusted => authenticationCode == '1';
 
   String get e164 {
+    final number = mobile.trim().replaceAll(RegExp(r'\s'), '');
+    final country = countryCode.replaceAll(RegExp(r'[+\s]'), '');
     final value = userId.replaceAll(RegExp(r'[\s-]'), '');
-    if (value.startsWith('+') && value.endsWith(mobile)) return value;
-    return '+${countryCode.replaceAll('+', '')}$mobile';
+    if (value.startsWith('+') && value.endsWith(number)) return value;
+    return '+$country$number';
   }
+
+  /// The provider account ID and a national number are legacy aliases only.
+  String get accountKey => e164;
 
   String get display => label.isNotEmpty ? label : mobile;
 
