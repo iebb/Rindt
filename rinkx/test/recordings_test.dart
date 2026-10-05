@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -76,6 +77,66 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test(
+    'recording clock follows native segments, not call duration or responses',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final voice = RouterSession();
+      final startedAt = DateTime.now().millisecondsSinceEpoch - 65000;
+      await event({
+        'callId': 1,
+        'callUUID': 'one',
+        'state': 'connected',
+        'recording': true,
+        'recordingPath': 'one.wav',
+        'recordingStartedAt': startedAt,
+      });
+      expect(voice.recordingDuration.inSeconds, 65);
+      expect(voice.callDuration.inSeconds, 0);
+      await event({
+        'callId': 1,
+        'callUUID': 'one',
+        'state': 'connected',
+        'recording': true,
+        'recordingPath': 'one.wav',
+        'recordingStartedAt': startedAt,
+        'speaker': true,
+      });
+      expect(voice.recordingDuration.inSeconds, 65);
+      await event({'callId': 1, 'state': 'connected', 'recording': false});
+      expect(voice.recordingDuration, Duration.zero);
+      await event({
+        'callId': 1,
+        'state': 'connected',
+        'recording': true,
+        'recordingPath': 'two.wav',
+        'recordingStartedAt': DateTime.now().millisecondsSinceEpoch - 3000,
+      });
+      expect(voice.recordingDuration.inSeconds, 3);
+      await event({'callId': 1, 'state': 'ended'});
+      expect(voice.recordingDuration, Duration.zero);
+      await event({'callId': 2, 'callUUID': 'two', 'state': 'connected'});
+      expect(voice.recordingDuration, Duration.zero);
+      final pending = Completer<String>();
+      messenger.setMockMethodCallHandler(channel, (_) => pending.future);
+      final start = voice.startRecording();
+      await event({
+        'callId': 2,
+        'state': 'connected',
+        'recording': true,
+        'recordingPath': 'three.wav',
+        'recordingStartedAt': DateTime.now().millisecondsSinceEpoch - 2000,
+      });
+      // An interruption arrives before the start method result is delivered.
+      await event({'callId': 2, 'state': 'connected', 'recording': false});
+      pending.complete('three.wav');
+      expect(await start, false);
+      expect(voice.recordingDuration, Duration.zero);
+      await voice.dispose();
+    },
+  );
 
   test(
     'late finalization attaches every segment to the correct ended call',

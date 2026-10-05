@@ -50,6 +50,7 @@ class RouterSession {
   String callNumber = '';
   String? recordingPath;
   bool recording = false;
+  DateTime? _recordingStartedAt;
   int recordingRevision = 0;
   String _callUUID = '';
   final List<String> _recordingIds = [];
@@ -80,6 +81,26 @@ class RouterSession {
   String get callAccountKey => _callAccountKey;
   String get activeAccountKey => _activeAccountKey;
   Duration get callDuration => _callClock.elapsed;
+  Duration get recordingDuration {
+    final startedAt = _recordingStartedAt;
+    if (!recording || startedAt == null) return Duration.zero;
+    final elapsed = DateTime.now().difference(startedAt);
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
+  void _syncRecordingStartedAt([Object? value]) {
+    if (!recording) {
+      _recordingStartedAt = null;
+      return;
+    }
+    final milliseconds = value is num ? value.toInt() : int.tryParse('$value');
+    if (milliseconds != null && milliseconds > 0) {
+      _recordingStartedAt = DateTime.fromMillisecondsSinceEpoch(milliseconds);
+    } else {
+      _recordingStartedAt ??= DateTime.now();
+    }
+  }
+
   bool answering = false;
   int _callRevision = 0;
   int _accountRevision = 0;
@@ -161,6 +182,7 @@ class RouterSession {
           ? recordingPath
           : '${event['recordingPath']}';
       recording = event['recording'] == true && callState != 'ended';
+      _syncRecordingStartedAt(event['recordingStartedAt']);
       final eventIds = recordingIdsForCall(event);
       for (final id in eventIds) {
         if (!_recordingIds.contains(id)) _recordingIds.add(id);
@@ -244,6 +266,7 @@ class RouterSession {
     _recordingIds.clear();
     recordingPath = null;
     recording = false;
+    _recordingStartedAt = null;
     _callUUID = '';
   }
 
@@ -497,6 +520,7 @@ class RouterSession {
   Future<bool> startRecording() async {
     final owner = _activeCallRecord;
     final request = ++_recordingRequest;
+    final revision = _callRevision;
     try {
       final path = await _native.invokeMethod<String>('startRecording');
       if (!identical(owner, _activeCallRecord) ||
@@ -504,8 +528,16 @@ class RouterSession {
           !connectedCall) {
         return false;
       }
+      // Native state includes the actual segment start time. A later native
+      // stop/interruption also takes precedence over this method response.
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          _callRevision != revision) {
+        return recording;
+      }
+      if (recordingPath != path) _recordingStartedAt = null;
       recordingPath = path;
       recording = path != null && path.isNotEmpty;
+      _syncRecordingStartedAt();
       if (recording) {
         final id = recordingFileId(path!);
         if (!_recordingIds.contains(id)) _recordingIds.add(id);
@@ -533,6 +565,7 @@ class RouterSession {
       }
       recordingPath = path ?? recordingPath;
       recording = false;
+      _syncRecordingStartedAt();
       if (recordingPath?.isNotEmpty == true) {
         final id = recordingFileId(recordingPath!);
         if (!_recordingIds.contains(id)) _recordingIds.add(id);

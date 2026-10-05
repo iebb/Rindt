@@ -88,7 +88,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       if let call = self.current, item["callUUID"] as? String == call.uuid.uuidString {
         if let id = item["id"] as? String {
           if !call.recordingIds.contains(id) { call.recordingIds.append(id) }
-          if call.recordingPath == id { call.recording = false }
+          if call.recordingPath == id { call.recording = false; call.recordingStartedAt = nil }
         }
         self.emitCall()
       }
@@ -423,11 +423,12 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       audio.startRecording(metadata: metadata) { [weak self, call] response in DispatchQueue.main.async {
         guard let self else { result(FlutterError(code: "recording_unavailable", message: "录音服务已关闭", details: nil)); return }
         switch response {
-        case .success(let id):
+        case .success(let segment):
+          let id = segment.id
           if !call.recordingIds.contains(id) { call.recordingIds.append(id) }
           call.recordingPath = id
           guard self.current === call, call.state == "connected" else { result(id); return }
-          call.recording = true; self.emitCall(); result(id)
+          call.recording = true; call.recordingStartedAt = segment.startedAt; self.emitCall(); result(id)
         case .failure(let error): self.fail(result, "recording_failed", error.localizedDescription)
         }
       } }
@@ -436,7 +437,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       let id = call.recordingPath
       audio.stopRecording(id: id) { [weak self, call] saved in DispatchQueue.main.async {
         guard let self else { result(saved); return }
-        if self.current === call, call.recordingPath == (saved ?? id) { call.recording = false; self.emitCall() }
+        if self.current === call, call.recordingPath == (saved ?? id) { call.recording = false; call.recordingStartedAt = nil; self.emitCall() }
         result(saved)
       } }
     case "logout":
@@ -1131,7 +1132,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
-    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingPath": call.recordingPath ?? "", "recordingIds": call.recordingIds, "callUUID": call.uuid.uuidString, "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
+    emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingStartedAt": call.recordingStartedAt ?? 0, "recordingPath": call.recordingPath ?? "", "recordingIds": call.recordingIds, "callUUID": call.uuid.uuidString, "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
   }
   private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
     guard let call = current else { return }
@@ -1139,7 +1140,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     stopCallMedia(call)
     backend.discardMediaCommands(account: call.account, callID: call.id)
     rememberEndedCall(call)
-    call.state = "ended"; call.recording = false; emitCall(reason ?? "")
+    call.state = "ended"; call.recording = false; call.recordingStartedAt = nil; emitCall(reason ?? "")
     if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: systemReason) }
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
@@ -1398,6 +1399,7 @@ final class VoiceCall {
   var muted = false
   var speaker = false
   var recording = false
+  var recordingStartedAt: Int64?
   var recordingPath: String?
   var recordingIds: [String] = []
   init(account: String, number: String, incoming: Bool, uuid: UUID? = nil) {

@@ -1269,6 +1269,51 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(backend.acceptsIncoming(ownershipAccount))
   }
 
+  func testRecordingClockStartsOnlyOnSuccessAndResetsForEachSegment() {
+    let audio = RecordingCallbackAudio()
+    let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio)
+    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    call.id = "recording-clock"; call.state = "connected"; bridge.current = call
+    bridge.handle(FlutterMethodCall(methodName: "startRecording", arguments: nil)) { _ in }
+    XCTAssertNil(call.recordingStartedAt)
+    audio.startCompletion?(.failure(NSError(domain: "recording-fixture", code: 1))); drainMainQueue()
+    XCTAssertNil(call.recordingStartedAt); XCTAssertFalse(call.recording)
+    bridge.handle(FlutterMethodCall(methodName: "startRecording", arguments: nil)) { _ in }
+    audio.startCompletion?(.success(RecordingSegment(id: "segment-one.wav", startedAt: 1000))); drainMainQueue()
+    XCTAssertEqual(call.recordingStartedAt, 1000); XCTAssertTrue(call.recording)
+    bridge.handle(FlutterMethodCall(methodName: "stopRecording", arguments: nil)) { _ in }
+    audio.stopCompletion?("segment-one.wav"); drainMainQueue()
+    XCTAssertNil(call.recordingStartedAt)
+    bridge.handle(FlutterMethodCall(methodName: "startRecording", arguments: nil)) { _ in }
+    audio.startCompletion?(.success(RecordingSegment(id: "segment-two.wav", startedAt: 9000))); drainMainQueue()
+    XCTAssertEqual(call.recordingStartedAt, 9000)
+    audio.onRecordingFinished?(["id": "segment-one.wav", "callUUID": call.uuid.uuidString, "ready": true]); drainMainQueue()
+    XCTAssertEqual(call.recordingStartedAt, 9000, "A late prior segment completion must not reset the current timer")
+    bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
+    XCTAssertNil(call.recordingStartedAt); XCTAssertFalse(call.recording)
+  }
+
+  func testAudioRecordingStartTimestampIsStableForAnExistingSegment() {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let audio = VoiceAudio(recordingsDirectory: directory)
+    let earliest = Int64(Date().timeIntervalSince1970 * 1000)
+    var first: RecordingSegment?, duplicate: RecordingSegment?
+    let started = expectation(description: "First segment created")
+    audio.startRecording { result in first = try? result.get(); started.fulfill() }
+    wait(for: [started], timeout: 1)
+    let again = expectation(description: "Existing segment returned")
+    audio.startRecording { result in duplicate = try? result.get(); again.fulfill() }
+    wait(for: [again], timeout: 1)
+    XCTAssertNotNil(first)
+    XCTAssertEqual(first?.id, duplicate?.id)
+    XCTAssertEqual(first?.startedAt, duplicate?.startedAt)
+    XCTAssertGreaterThanOrEqual(first?.startedAt ?? 0, earliest)
+    let stopped = expectation(description: "Segment finalized")
+    audio.stopRecording { _ in stopped.fulfill() }
+    wait(for: [stopped], timeout: 1)
+  }
+
   func testGeneratedRecordingIsReadableAndSupportedByQuickLook() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -1336,23 +1381,23 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(audio.metadata["callUUID"] as? String, first.uuid.uuidString)
     let next = VoiceCall(account: "+85287654321", number: "+85222222222", incoming: false)
     next.id = "next"; next.state = "connected"; bridge.current = next
-    audio.startCompletion?(.success("first.wav")); drainMainQueue()
-    XCTAssertEqual(started, "first.wav"); XCTAssertFalse(next.recording); XCTAssertTrue(next.recordingIds.isEmpty)
+    audio.startCompletion?(.success(RecordingSegment(id: "first.wav", startedAt: 1000))); drainMainQueue()
+    XCTAssertEqual(started, "first.wav"); XCTAssertFalse(next.recording); XCTAssertTrue(next.recordingIds.isEmpty); XCTAssertNil(next.recordingStartedAt)
     bridge.current = first; first.recording = true
     bridge.handle(FlutterMethodCall(methodName: "stopRecording", arguments: nil)) { _ in }
-    bridge.current = next; next.recording = true; next.recordingPath = "next.wav"
+    bridge.current = next; next.recording = true; next.recordingPath = "next.wav"; next.recordingStartedAt = 2000
     audio.stopCompletion?("first.wav"); drainMainQueue()
-    XCTAssertTrue(next.recording); XCTAssertEqual(next.recordingPath, "next.wav")
+    XCTAssertTrue(next.recording); XCTAssertEqual(next.recordingPath, "next.wav"); XCTAssertEqual(next.recordingStartedAt, 2000)
   }
 
   func testAudioFinalizationKeepsSegmentsAndClearsRecordingState() {
     let audio = RecordingCallbackAudio()
     let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio)
     let call = VoiceCall(account: "+85212345678", number: "+85211111111", incoming: true)
-    call.state = "connected"; call.recording = true; call.recordingPath = "segment.wav"; bridge.current = call
+    call.state = "connected"; call.recording = true; call.recordingPath = "segment.wav"; call.recordingStartedAt = 1000; bridge.current = call
     audio.onRecordingFinished?(["id": "segment.wav", "callUUID": call.uuid.uuidString, "ready": true])
     drainMainQueue()
-    XCTAssertFalse(call.recording); XCTAssertEqual(call.recordingIds, ["segment.wav"])
+    XCTAssertFalse(call.recording); XCTAssertNil(call.recordingStartedAt); XCTAssertEqual(call.recordingIds, ["segment.wav"])
   }
 
   func testRecordingPreviewAndShareAreBlockedDuringCallsOrOutgoingPreparation() {
@@ -1583,9 +1628,9 @@ private final class BackendURLProtocol: URLProtocol {
 
 private final class RecordingCallbackAudio: VoiceAudio {
   var metadata: [String: Any] = [:]
-  var startCompletion: ((Result<String, Error>) -> Void)?
+  var startCompletion: ((Result<RecordingSegment, Error>) -> Void)?
   var stopCompletion: ((String?) -> Void)?
-  override func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<String, Error>) -> Void) { self.metadata = metadata; startCompletion = completion }
+  override func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<RecordingSegment, Error>) -> Void) { self.metadata = metadata; startCompletion = completion }
   override func stopRecording(id: String? = nil, completion: @escaping (String?) -> Void) { stopCompletion = completion }
   override func stop(deactivate: Bool) {}
 }

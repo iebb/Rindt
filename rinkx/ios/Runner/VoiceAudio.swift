@@ -133,12 +133,12 @@ class VoiceAudio {
   func setSpeaker(_ value: Bool) throws {
     try AVAudioSession.sharedInstance().overrideOutputAudioPort(value ? .speaker : .none)
   }
-  func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<String, Error>) -> Void) {
+  func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<RecordingSegment, Error>) -> Void) {
     queue.async { [self] in
       do {
-        if let recording { completion(.success(recording.url.lastPathComponent)); return }
+        if let recording { completion(.success(RecordingSegment(id: recording.url.lastPathComponent, startedAt: recording.createdAt))); return }
         let file = try recordingLibrary.create(metadata: metadata)
-        recording = file; completion(.success(file.url.lastPathComponent))
+        recording = file; completion(.success(RecordingSegment(id: file.url.lastPathComponent, startedAt: file.createdAt)))
       } catch { completion(.failure(error)) }
     }
   }
@@ -182,6 +182,11 @@ class VoiceAudio {
   }
 }
 
+struct RecordingSegment {
+  let id: String
+  let startedAt: Int64
+}
+
 /// The library resolves only WAV basenames in the app's recording directory.
 /// Old sandbox paths can be looked up after reinstall/restore without opening
 /// the original path or exposing the rest of Documents.
@@ -194,8 +199,8 @@ final class RecordingLibrary {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let url = directory.appendingPathComponent("call-\(UUID().uuidString).wav")
     var stored = metadata.filter { ["account", "number", "callUUID", "accountKey"].contains($0.key) && $0.value is String }
-    stored["createdAt"] = Int64(Date().timeIntervalSince1970 * 1000)
     let file = try PCMRecording(url: url)
+    stored["createdAt"] = file.createdAt
     do {
       try JSONSerialization.data(withJSONObject: stored).write(to: url.appendingPathExtension("json"), options: .atomic)
       return file
@@ -292,6 +297,7 @@ final class KeypadSounds {
 /// Two channels preserve both sides and their timing without doubling duration.
 final class PCMRecording {
   let url: URL
+  let createdAt = Int64(Date().timeIntervalSince1970 * 1000)
   private let file: FileHandle
   private let started = ProcessInfo.processInfo.systemUptime
   private var cursors = [Int64(0), Int64(0)]
