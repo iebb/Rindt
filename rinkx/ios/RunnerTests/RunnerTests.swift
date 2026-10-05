@@ -1270,6 +1270,271 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(backend.acceptsIncoming(ownershipAccount))
   }
 
+  func testAudioDiagnosticsAreOffByDefaultAndDiscardDisabledTraffic() {
+    let audio = VoiceAudio()
+    var events: [String] = []
+    audio.onDiagnosticEvent = { _, stage in events.append(stage) }
+    audio.beginDiagnostics("disabled-call")
+    audio.receive(Data([1, 0, 2, 0]))
+    XCTAssertNil(audioDiagnosticSnapshot(audio, callID: "disabled-call"))
+    audio.setDiagnosticsEnabled(true)
+    XCTAssertNil(audioDiagnosticSnapshot(audio, callID: "disabled-call"), "Enabling must not restore a call that began while off")
+    audio.beginDiagnostics("enabled-call")
+    audio.receive(Data([0, 0]))
+    let active = audioDiagnosticSnapshot(audio, callID: "enabled-call")
+    XCTAssertEqual(active?["received_buffers"] as? Int, 1)
+    XCTAssertEqual(active?["received_nonzero_buffers"] as? Int, 0)
+    XCTAssertEqual(active?["engine_exists"] as? Bool, false, "Enabling diagnostics must never start audio")
+    let disabled = expectation(description: "Disable completes on audio queue")
+    audio.setDiagnosticsEnabled(false) { disabled.fulfill() }
+    wait(for: [disabled], timeout: 1)
+    audio.receive(Data([3, 0])); audio.beginDiagnostics("ignored-call")
+    XCTAssertNil(audioDiagnosticSnapshot(audio, callID: "enabled-call"))
+    XCTAssertNil(audioDiagnosticSnapshot(audio, callID: "ignored-call"))
+    audio.setDiagnosticsEnabled(true); audio.beginDiagnostics("next-call")
+    let next = audioDiagnosticSnapshot(audio, callID: "next-call")
+    XCTAssertEqual(next?["received_buffers"] as? Int, 0)
+    XCTAssertEqual(next?["received_bytes"] as? Int, 0)
+    XCTAssertTrue(events.isEmpty)
+  }
+
+  func testAudioDiagnosticsIdentifyIncomingPCMDiscardedWithoutPlayerAndResetPerCall() {
+    let audio = VoiceAudio()
+    audio.setDiagnosticsEnabled(true); audio.beginDiagnostics("first")
+    audio.receive(Data([0, 0, 0, 0]))
+    audio.receive(Data([1, 0, 0, 128]))
+    let first = audioDiagnosticSnapshot(audio, callID: "first")
+    XCTAssertEqual(first?["received_buffers"] as? Int, 2)
+    XCTAssertEqual(first?["received_bytes"] as? Int, 8)
+    XCTAssertEqual(first?["received_nonzero_buffers"] as? Int, 1)
+    XCTAssertEqual(first?["drops_no_player"] as? Int, 2)
+    XCTAssertEqual(first?["playback_scheduled"] as? Int, 0)
+    XCTAssertEqual(first?["engine_starts"] as? Int, 0)
+    audio.beginDiagnostics("second")
+    XCTAssertNil(audioDiagnosticSnapshot(audio, callID: "first"))
+    audio.receive(Data([0, 1]))
+    let second = audioDiagnosticSnapshot(audio, callID: "second")
+    XCTAssertEqual(second?["received_buffers"] as? Int, 1)
+    XCTAssertEqual(second?["received_bytes"] as? Int, 2)
+    XCTAssertEqual(second?["received_nonzero_buffers"] as? Int, 1)
+    XCTAssertEqual(second?["drops_no_player"] as? Int, 1)
+  }
+
+  func testAudioDiagnosticsKeepRawMicrophoneCountsSeparateFromReceivedPCM() {
+    var diagnostics = VoiceAudioDiagnostics()
+    diagnostics.begin("off"); diagnostics.recordPCM(Data([1, 0]), input: true)
+    XCTAssertNil(diagnostics.snapshot(for: "off"))
+    diagnostics.setEnabled(true); diagnostics.begin("active")
+    diagnostics.recordPCM(Data([0, 0, 0, 0]), input: true)
+    diagnostics.recordPCM(Data([0, 128]), input: true)
+    diagnostics.recordPCM(Data([0, 0]), input: false)
+    let values = diagnostics.snapshot(for: "active")
+    XCTAssertEqual(values?["input_buffers"] as? Int, 2)
+    XCTAssertEqual(values?["input_bytes"] as? Int, 6)
+    XCTAssertEqual(values?["input_nonzero_buffers"] as? Int, 1)
+    XCTAssertEqual(values?["received_buffers"] as? Int, 1)
+    XCTAssertEqual(values?["received_nonzero_buffers"] as? Int, 0)
+  }
+
+  func testAudioDiagnosticsIgnoreDelayedPlaybackFromEarlierCallEngineAndOptInSession() {
+    var diagnostics = VoiceAudioDiagnostics()
+    diagnostics.setEnabled(true); diagnostics.begin("first")
+    let firstCall = diagnostics.playbackScheduled()
+    diagnostics.begin("second")
+    let priorEngine = diagnostics.playbackScheduled()
+    diagnostics.invalidateEngineCallbacks()
+    let current = diagnostics.playbackScheduled()
+    let completed = expectation(description: "Playback completions arrive after replacement")
+    DispatchQueue.main.async {
+      diagnostics.playbackCompleted(generation: firstCall)
+      diagnostics.playbackCompleted(generation: priorEngine)
+      diagnostics.playbackCompleted(generation: current)
+      let values = diagnostics.snapshot(for: "second")
+      XCTAssertEqual(values?["playback_scheduled"] as? Int, 2)
+      XCTAssertEqual(values?["playback_completed"] as? Int, 1)
+      completed.fulfill()
+    }
+    wait(for: [completed], timeout: 1)
+    diagnostics.setEnabled(false); diagnostics.setEnabled(true); diagnostics.begin("second")
+    let fresh = diagnostics.playbackScheduled()
+    let optedBackIn = expectation(description: "Prior opt-in completion is ignored")
+    DispatchQueue.main.async {
+      diagnostics.playbackCompleted(generation: current)
+      diagnostics.playbackCompleted(generation: fresh)
+      XCTAssertEqual(diagnostics.snapshot(for: "second")?["playback_completed"] as? Int, 1)
+      optedBackIn.fulfill()
+    }
+    wait(for: [optedBackIn], timeout: 1)
+  }
+
+  func testAudioDiagnosticSnapshotUsesSafeScalarAndPortTypeAllowlist() throws {
+    let audio = VoiceAudio()
+    let marker = "private-call-identifier-fixture"
+    audio.setDiagnosticsEnabled(true); audio.beginDiagnostics(marker)
+    let snapshot = try XCTUnwrap(audioDiagnosticSnapshot(audio, callID: marker))
+    let allowed: Set<String> = ["input_buffers", "input_bytes", "input_nonzero_buffers", "received_buffers", "received_bytes", "received_nonzero_buffers", "playback_scheduled", "playback_completed", "drops_no_player", "drops_queue_full", "engine_starts", "engine_failures", "engine_stops", "engine_exists", "engine_running", "queued_buffers", "muted", "category", "mode", "category_options", "record_permission", "sample_rate", "input_channels", "output_channels", "output_volume", "input_ports", "output_ports"]
+    XCTAssertEqual(Set(snapshot.keys), allowed)
+    for (key, value) in snapshot {
+      if key == "input_ports" || key == "output_ports" {
+        XCTAssertTrue(value is [String])
+      } else {
+        XCTAssertTrue(value is String || value is NSNumber, "Unexpected diagnostic value for \(key)")
+      }
+    }
+    let session = AVAudioSession.sharedInstance()
+    XCTAssertEqual(snapshot["input_ports"] as? [String], session.currentRoute.inputs.map { $0.portType.rawValue })
+    XCTAssertEqual(snapshot["output_ports"] as? [String], session.currentRoute.outputs.map { $0.portType.rawValue })
+    let json = String(data: try JSONSerialization.data(withJSONObject: snapshot), encoding: .utf8) ?? ""
+    XCTAssertFalse(json.contains(marker))
+
+    var counters = VoiceAudioDiagnostics()
+    counters.setEnabled(true); counters.begin(marker)
+    counters.recordFailure(NSError(domain: "AudioFixture", code: -7, userInfo: [NSLocalizedDescriptionKey: "private-error-detail-fixture", "deviceUID": "private-device-fixture"]))
+    let failure = try XCTUnwrap(counters.snapshot(for: marker))
+    XCTAssertEqual(failure["engine_failures"] as? Int, 1)
+    XCTAssertEqual(failure["last_error_domain"] as? String, "AudioFixture")
+    XCTAssertEqual(failure["last_error_code"] as? Int, -7)
+    let failureJSON = String(data: try JSONSerialization.data(withJSONObject: failure), encoding: .utf8) ?? ""
+    XCTAssertFalse(failureJSON.contains("private-"))
+  }
+
+  func testBridgeDiagnosticsStayOffUntilOptInAndPreserveFinishedReportAfterOptOut() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let url = directory.appendingPathComponent("calls.json")
+    let suite = "rindt-diagnostics-test-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+    let store = CallDiagnosticStore(url: url), audio = AudioSpy(), backend = MediaBackendSpy()
+    let bridge = VoiceBridge(diagnosticStore: store, diagnosticDefaults: defaults, backend: backend, audio: audio, applicationState: { .active }, externalCallBusy: { false })
+    func exerciseCall() {
+      let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+      call.id = UUID().uuidString; bridge.current = call
+      bridge.reportIncoming(call) {}
+      bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "connected"])
+      bridge.event(["type": "call", "account": call.account, "call_id": call.id, "state": "ended"])
+    }
+    exerciseCall(); flushDiagnostics(store)
+    XCTAssertFalse(bridge.diagnosticsEnabled)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    XCTAssertEqual(store.callCount, 0)
+    let startsBeforeToggle = audio.starts.count, commandsBeforeToggle = backend.sent.count
+    let enabled = setBridgeDiagnostics(bridge, enabled: true)
+    XCTAssertEqual(enabled?["enabled"] as? Bool, true)
+    XCTAssertEqual(audio.starts.count, startsBeforeToggle)
+    XCTAssertEqual(audio.preparations, 0)
+    XCTAssertEqual(backend.sent.count, commandsBeforeToggle)
+    exerciseCall()
+    let startsBeforeDisable = audio.starts.count
+    let disabled = setBridgeDiagnostics(bridge, enabled: false)
+    XCTAssertEqual(disabled?["enabled"] as? Bool, false)
+    XCTAssertEqual(disabled?["callCount"] as? Int, 1)
+    XCTAssertEqual(audio.starts.count, startsBeforeDisable, "Opting out must not touch audio")
+    XCTAssertEqual(backend.sent.count, commandsBeforeToggle)
+    let saved = try Data(contentsOf: url)
+    let report = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    let calls = try XCTUnwrap(report["calls"] as? [[String: Any]])
+    let events = try XCTUnwrap(calls.first?["events"] as? [[String: Any]])
+    XCTAssertTrue(events.contains { $0["stage"] as? String == "incoming_report" })
+    XCTAssertTrue(events.contains { $0["state"] as? String == "connected" })
+    XCTAssertTrue(events.contains { $0["state"] as? String == "ended" })
+    exerciseCall(); flushDiagnostics(store)
+    XCTAssertEqual(try Data(contentsOf: url), saved, "Calls made after opting out must not overwrite the report")
+    let exported = try store.export()
+    defer { try? FileManager.default.removeItem(at: exported) }
+    XCTAssertEqual(try Data(contentsOf: exported), saved)
+  }
+
+  func testBridgeDiagnosticsRejectDelayedEngineEventFromPreviousCall() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let url = directory.appendingPathComponent("calls.json")
+    let suite = "rindt-diagnostics-event-test-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+    let store = CallDiagnosticStore(url: url), audio = AudioSpy()
+    let bridge = VoiceBridge(diagnosticStore: store, diagnosticDefaults: defaults, backend: MediaBackendSpy(), audio: audio, applicationState: { .active }, externalCallBusy: { false })
+    _ = setBridgeDiagnostics(bridge, enabled: true)
+    let previous = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    previous.id = "previous"; bridge.current = previous
+    bridge.reportIncoming(previous) {}
+    bridge.event(["type": "call", "account": previous.account, "call_id": previous.id, "state": "ended"])
+    let current = VoiceCall(account: previous.account, number: previous.number, incoming: true)
+    current.id = "current"; bridge.current = current
+    bridge.reportIncoming(current) {}
+    audio.onDiagnosticEvent?(previous.uuid.uuidString, "engine_stopped")
+    audio.onDiagnosticEvent?(current.uuid.uuidString, "engine_configuration_changed")
+    drainMainQueue()
+    bridge.event(["type": "call", "account": current.account, "call_id": current.id, "state": "ended"])
+    _ = setBridgeDiagnostics(bridge, enabled: false)
+    let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let records = try XCTUnwrap(report["calls"] as? [[String: Any]])
+    let record = try XCTUnwrap(records.first { $0["id"] as? String == current.uuid.uuidString })
+    let events = try XCTUnwrap(record["events"] as? [[String: Any]])
+    XCTAssertFalse(events.contains { $0["stage"] as? String == "engine_stopped" })
+    XCTAssertTrue(events.contains { $0["stage"] as? String == "engine_configuration_changed" })
+  }
+
+  func testDiagnosticStoreBoundsCallsAndEventsAndDropsUnlistedPrivateFields() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let url = directory.appendingPathComponent("calls.json")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = CallDiagnosticStore(url: url)
+    store.record(callID: "not-a-call-uuid", metadata: [:], event: [:], audio: [:])
+    XCTAssertEqual(store.callCount, 0)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    var ids: [String] = []
+    for call in 0..<7 {
+      let id = UUID().uuidString; ids.append(id)
+      for event in 0..<30 {
+        store.record(callID: id,
+          metadata: ["app_version": "fixture", "token": "private-token-fixture", "phone": "private-number-fixture"],
+          event: ["time": call * 100 + event, "stage": "sample-\(event)", "state": "connected", "phone": "private-number-fixture"],
+          audio: ["input_buffers": event, "input_ports": ["MicrophoneBuiltIn"], "audio_data": "private-audio-fixture", "deviceUID": "private-device-fixture"])
+      }
+    }
+    flushDiagnostics(store)
+    let data = try Data(contentsOf: url)
+    let text = String(data: data, encoding: .utf8) ?? ""
+    XCTAssertFalse(text.contains("private-"))
+    let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let records = try XCTUnwrap(report["calls"] as? [[String: Any]])
+    XCTAssertEqual(records.count, 6)
+    XCTAssertEqual(records.compactMap { $0["id"] as? String }, Array(ids.suffix(6)))
+    for record in records {
+      let events = try XCTUnwrap(record["events"] as? [[String: Any]])
+      XCTAssertEqual(events.count, 24)
+      XCTAssertEqual(events.first?["stage"] as? String, "sample-0")
+      XCTAssertEqual(events.last?["stage"] as? String, "sample-29")
+    }
+    let reloaded = CallDiagnosticStore(url: url)
+    XCTAssertEqual(reloaded.callCount, 6)
+    XCTAssertEqual(reloaded.updatedAt, 629)
+  }
+
+  private func setBridgeDiagnostics(_ bridge: VoiceBridge, enabled: Bool) -> [String: Any]? {
+    let done = expectation(description: "Diagnostic preference persisted")
+    var state: [String: Any]?
+    bridge.handle(FlutterMethodCall(methodName: "setCallDiagnostics", arguments: ["enabled": enabled])) { value in
+      if let failure = value as? FlutterError { XCTFail("Unexpected diagnostic setting failure: \(failure.code)") }
+      state = value as? [String: Any]; done.fulfill()
+    }
+    wait(for: [done], timeout: 2)
+    return state
+  }
+
+  private func flushDiagnostics(_ store: CallDiagnosticStore) {
+    let done = expectation(description: "Diagnostic file writes completed")
+    store.flush { done.fulfill() }
+    wait(for: [done], timeout: 2)
+  }
+
+  private func audioDiagnosticSnapshot(_ audio: VoiceAudio, callID: String) -> [String: Any]? {
+    let done = expectation(description: "Audio diagnostic snapshot")
+    var snapshot: [String: Any]?
+    audio.diagnosticSnapshot(for: callID) { snapshot = $0; done.fulfill() }
+    wait(for: [done], timeout: 1)
+    return snapshot
+  }
+
   func testRecordingClockStartsOnlyOnSuccessAndResetsForEachSegment() {
     let audio = RecordingCallbackAudio()
     let bridge = VoiceBridge(backend: JochenClient(configuration: [:]), audio: audio)

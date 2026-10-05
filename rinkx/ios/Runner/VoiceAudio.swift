@@ -14,13 +14,85 @@ class VoiceAudio {
   private var muted = false
   private var recording: PCMRecording?
   private let recordingLibrary: RecordingLibrary
+  private var diagnostics = VoiceAudioDiagnostics()
+  private var diagnosticObserver: NSObjectProtocol?
+  private var diagnosticObserverGeneration: UInt64 = 0
   var onRecordingFinished: (([String: Any]) -> Void)?
+  /// Called on the audio queue, only while diagnostics are enabled for a call.
+  var onDiagnosticEvent: ((String, String) -> Void)?
 
   init(recordingsDirectory: URL? = nil) {
     recordingLibrary = RecordingLibrary(directory: recordingsDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true))
   }
   var onPCM: ((Data) -> Void)?
   var onError: ((Error) -> Void)?
+
+  deinit {
+    if let diagnosticObserver { NotificationCenter.default.removeObserver(diagnosticObserver) }
+  }
+
+  /// Opt-in instrumentation only. This never starts or configures audio.
+  func setDiagnosticsEnabled(_ enabled: Bool, completion: (() -> Void)? = nil) {
+    queue.async { [self] in
+      diagnostics.setEnabled(enabled)
+      updateDiagnosticObserver()
+      completion?()
+    }
+  }
+
+  func beginDiagnostics(_ callID: String) {
+    queue.async { [self] in
+      guard diagnostics.enabled else { return }
+      diagnostics.begin(callID)
+      updateDiagnosticObserver()
+    }
+  }
+
+  /// The callback runs on the audio queue. No session state is read while off.
+  func diagnosticSnapshot(for callID: String, completion: @escaping ([String: Any]?) -> Void) {
+    queue.async { [self] in
+      guard var values = diagnostics.snapshot(for: callID) else { completion(nil); return }
+      values["engine_exists"] = engine != nil
+      values["engine_running"] = engine?.isRunning ?? false
+      values["queued_buffers"] = queuedBuffers
+      values["muted"] = muted
+      let session = AVAudioSession.sharedInstance()
+      values["category"] = session.category.rawValue
+      values["mode"] = session.mode.rawValue
+      values["category_options"] = session.categoryOptions.rawValue
+      switch session.recordPermission {
+      case .granted: values["record_permission"] = "granted"
+      case .denied: values["record_permission"] = "denied"
+      case .undetermined: values["record_permission"] = "undetermined"
+      @unknown default: values["record_permission"] = "unknown"
+      }
+      values["sample_rate"] = session.sampleRate
+      values["input_channels"] = session.inputNumberOfChannels
+      values["output_channels"] = session.outputNumberOfChannels
+      values["output_volume"] = session.outputVolume
+      // Port types describe routing without exposing device names or UIDs.
+      values["input_ports"] = session.currentRoute.inputs.map { $0.portType.rawValue }
+      values["output_ports"] = session.currentRoute.outputs.map { $0.portType.rawValue }
+      completion(values)
+    }
+  }
+
+  private func updateDiagnosticObserver() {
+    diagnosticObserverGeneration &+= 1
+    if let diagnosticObserver {
+      NotificationCenter.default.removeObserver(diagnosticObserver)
+      self.diagnosticObserver = nil
+    }
+    guard diagnostics.enabled, let engine else { return }
+    let generation = diagnosticObserverGeneration
+    diagnosticObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self, weak engine] _ in
+      self?.queue.async { [weak self, weak engine] in
+        guard let self, let engine, self.engine === engine,
+              self.diagnosticObserverGeneration == generation, self.diagnostics.active else { return }
+        if let callID = self.diagnostics.activeCallID { self.onDiagnosticEvent?(callID, "engine_configuration_changed") }
+      }
+    }
+  }
 
   var isSpeaker: Bool {
     AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
@@ -63,7 +135,7 @@ class VoiceAudio {
         let tone = AVAudioPlayerNode()
         audio.attach(tone)
         audio.connect(tone, to: audio.mainMixerNode, format: playback)
-        input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { [weak self, weak audio] buffer, _ in
           let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 8000 / hardware.sampleRate)) + 16
           guard let converted = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
           var supplied = false
@@ -75,8 +147,11 @@ class VoiceAudio {
           guard failure == nil, converted.frameLength > 0,
                 let samples = converted.int16ChannelData?[0] else { return }
           let data = Data(bytes: samples, count: Int(converted.frameLength) * 2)
-          self?.queue.async { [weak self] in
+          self?.queue.async { [weak self, weak audio] in
             guard let self, self.engine != nil else { return }
+            if self.diagnostics.active, let audio, self.engine === audio {
+              self.diagnostics.recordPCM(data, input: true)
+            }
             let transmitted = self.muted ? Data(count: data.count) : data
             self.recording?.write(transmitted, channel: 0)
             self.onPCM?(transmitted)
@@ -86,7 +161,19 @@ class VoiceAudio {
         do { try audio.start() } catch { input.removeTap(onBus: 0); throw error }
         output.play()
         engine = audio; player = output; tonePlayer = tone
-      } catch { onError?(error) }
+        if diagnostics.active {
+          diagnostics.invalidateEngineCallbacks()
+          diagnostics.record(.engineStarts)
+          if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_started") }
+        }
+        if diagnostics.enabled { updateDiagnosticObserver() }
+      } catch {
+        if diagnostics.active {
+          diagnostics.recordFailure(error)
+          if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_failed") }
+        }
+        onError?(error)
+      }
     }
   }
 
@@ -108,6 +195,11 @@ class VoiceAudio {
 
   func receive(_ data: Data) {
     queue.async { [self] in
+      if diagnostics.active {
+        diagnostics.recordPCM(data, input: false)
+        if player == nil { diagnostics.record(.dropsNoPlayer) }
+        else if data.count % 2 == 0, !data.isEmpty, queuedBuffers >= 25 { diagnostics.record(.dropsQueueFull) }
+      }
       guard let player, data.count % 2 == 0, !data.isEmpty else { return }
       recording?.write(data, channel: 1)
       // Bound playback latency after a stalled network or interrupted audio route.
@@ -123,8 +215,12 @@ class VoiceAudio {
         }
       }
       queuedBuffers += 1
+      let diagnosticGeneration = diagnostics.active ? diagnostics.playbackScheduled() : nil
       player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-        self?.queue.async { [weak self] in self?.queuedBuffers = max(0, (self?.queuedBuffers ?? 1) - 1) }
+        self?.queue.async { [weak self] in
+          self?.queuedBuffers = max(0, (self?.queuedBuffers ?? 1) - 1)
+          if let self, self.diagnostics.active { self.diagnostics.playbackCompleted(generation: diagnosticGeneration) }
+        }
       }
     }
   }
@@ -175,10 +271,85 @@ class VoiceAudio {
   func stop(deactivate: Bool) {
     queue.async { [self] in
       _ = finishRecording()
+      let hadEngine = engine != nil
       engine?.inputNode.removeTap(onBus: 0)
       player?.stop(); tonePlayer?.stop(); engine?.stop(); engine = nil; player = nil; tonePlayer = nil; queuedBuffers = 0
       if deactivate { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+      if diagnostics.active {
+        diagnostics.invalidateEngineCallbacks()
+        if hadEngine {
+          diagnostics.record(.engineStops)
+          if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_stopped") }
+        }
+      }
+      if diagnostics.enabled { updateDiagnosticObserver() }
     }
+  }
+}
+
+/// Queue-confined counts only: no PCM, account, route identity, or error text is retained.
+/// Generation tokens keep delayed playback completions out of later calls/engines.
+struct VoiceAudioDiagnostics {
+  enum Counter: String, CaseIterable {
+    case inputBuffers = "input_buffers", inputBytes = "input_bytes", inputNonzeroBuffers = "input_nonzero_buffers"
+    case receivedBuffers = "received_buffers", receivedBytes = "received_bytes", receivedNonzeroBuffers = "received_nonzero_buffers"
+    case playbackScheduled = "playback_scheduled", playbackCompleted = "playback_completed"
+    case dropsNoPlayer = "drops_no_player", dropsQueueFull = "drops_queue_full"
+    case engineStarts = "engine_starts", engineFailures = "engine_failures", engineStops = "engine_stops"
+  }
+  private(set) var enabled = false
+  private var callID: String?
+  private var generation: UInt64 = 0
+  private var counts: [Counter: Int] = [:]
+  private var lastError: (domain: String, code: Int)?
+  var active: Bool { enabled && callID != nil }
+  var activeCallID: String? { active ? callID : nil }
+
+  mutating func setEnabled(_ value: Bool) {
+    guard enabled != value else { return }
+    enabled = value; generation &+= 1
+    callID = nil; counts.removeAll(); lastError = nil
+  }
+  mutating func begin(_ id: String) {
+    guard enabled else { return }
+    generation &+= 1; callID = id; counts.removeAll(); lastError = nil
+  }
+  mutating func record(_ counter: Counter) {
+    guard active else { return }
+    counts[counter, default: 0] += 1
+  }
+  mutating func recordPCM(_ data: Data, input: Bool) {
+    guard active else { return }
+    record(input ? .inputBuffers : .receivedBuffers)
+    counts[input ? .inputBytes : .receivedBytes, default: 0] += data.count
+    if data.contains(where: { $0 != 0 }) { record(input ? .inputNonzeroBuffers : .receivedNonzeroBuffers) }
+  }
+  mutating func playbackScheduled() -> UInt64? {
+    guard active else { return nil }
+    record(.playbackScheduled); return generation
+  }
+  mutating func playbackCompleted(generation token: UInt64?) {
+    guard active, token == generation else { return }
+    record(.playbackCompleted)
+  }
+  mutating func invalidateEngineCallbacks() {
+    guard active else { return }
+    generation &+= 1
+  }
+  mutating func recordFailure(_ error: Error) {
+    guard active else { return }
+    record(.engineFailures)
+    let error = error as NSError
+    lastError = (error.domain, error.code)
+  }
+  func snapshot(for id: String) -> [String: Any]? {
+    guard active, callID == id else { return nil }
+    var values = Dictionary(uniqueKeysWithValues: Counter.allCases.map { ($0.rawValue, counts[$0, default: 0] as Any) })
+    if let lastError {
+      values["last_error_domain"] = lastError.domain
+      values["last_error_code"] = lastError.code
+    }
+    return values
   }
 }
 

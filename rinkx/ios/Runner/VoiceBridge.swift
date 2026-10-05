@@ -1,5 +1,6 @@
 import AVFoundation
 import CallKit
+import CryptoKit
 import Flutter
 import PushKit
 import QuickLook
@@ -50,6 +51,14 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private var recordingShare: UIActivityViewController?
   private var answerAction: CXAnswerCallAction?
   private var didActivate = false
+  private let diagnosticStore: CallDiagnosticStore
+  private let diagnosticDefaults: UserDefaults
+  private(set) var diagnosticsEnabled: Bool
+  private var diagnosticCallID: UUID?
+  private var diagnosticEpoch = UUID()
+  private var diagnosticTasks: [DispatchWorkItem] = []
+  private var changingDiagnostics = false
+  private static let diagnosticPreference = "rinkx.callDiagnosticsEnabled"
   private var stableMessageAliases: [String: String] = [:]
   private var messageAliasOrder: [String] = []
   private var seenMessages = Set<String>()
@@ -64,7 +73,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private var disconnectedCall: UUID?
   private var disconnectTimeout: DispatchWorkItem?
 
-  init(backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), accountRuntime: LocalAccountRuntime = LocalAccountRuntime(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }, externalCallBusy: (() -> Bool)? = nil, notificationSettings: @escaping (@escaping (UNAuthorizationStatus) -> Void) -> Void = { completion in UNUserNotificationCenter.current().getNotificationSettings { completion($0.authorizationStatus) } }) {
+  init(diagnosticStore: CallDiagnosticStore = CallDiagnosticStore(), diagnosticDefaults: UserDefaults = .standard, backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), accountRuntime: LocalAccountRuntime = LocalAccountRuntime(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }, externalCallBusy: (() -> Bool)? = nil, notificationSettings: @escaping (@escaping (UNAuthorizationStatus) -> Void) -> Void = { completion in UNUserNotificationCenter.current().getNotificationSettings { completion($0.authorizationStatus) } }) {
+    self.diagnosticStore = diagnosticStore
+    self.diagnosticDefaults = diagnosticDefaults
+    self.diagnosticsEnabled = diagnosticDefaults.bool(forKey: Self.diagnosticPreference)
     self.backend = backend
     self.backendDisconnectGrace = backendDisconnectGrace
     self.audio = audio
@@ -79,6 +91,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     self.applicationState = applicationState
     self.notificationSettings = notificationSettings
     super.init()
+    if diagnosticsEnabled { audio.setDiagnosticsEnabled(true) }
+    audio.onDiagnosticEvent = { [weak self] callID, stage in DispatchQueue.main.async {
+      guard let self, self.current?.uuid.uuidString == callID else { return }
+      self.captureCallDiagnostics(stage)
+    } }
     backend.onEvent = { [weak self] value in
       var event = value; event["_source"] = "server"; self?.event(event)
     }
@@ -95,7 +112,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       self.emit("recordingSaved", item)
     } }
     audio.onPCM = { [weak self] pcm in DispatchQueue.main.async {
-      guard let self, self.current?.state == "connected" else { return }
+      guard let self, let call = self.current, call.state == "connected" else { return }
+      if self.diagnosticsEnabled { call.diagnosticTxAttempts += 1; call.diagnosticTxBytes += pcm.count }
       self.command("call_audio", extra: ["audio": pcm.base64EncodedString()])
     } }
     audio.onError = { [weak self] error in DispatchQueue.main.async {
@@ -104,6 +122,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     } }
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+      self.captureCallDiagnostics(type == AVAudioSession.InterruptionType.began.rawValue ? "interruption_began" : "interruption_ended")
       if type == AVAudioSession.InterruptionType.began.rawValue { self.closeRecordingPresentation(); self.audio.stop(deactivate: false) }
       else if let call = self.current, call.state == "connected" {
         let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
@@ -114,6 +133,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     })
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
       self?.refreshAudioRoute()
+      self?.captureCallDiagnostics("route_changed")
     })
     observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
@@ -136,6 +156,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   deinit {
     observers.forEach(NotificationCenter.default.removeObserver)
     pollTimer?.invalidate()
+    diagnosticTasks.forEach { $0.cancel() }
     if let call = current, call.mediaHandle != 0 { directMedia.stop(call.mediaHandle) }
   }
 
@@ -408,6 +429,27 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       command("call_dtmf", extra: ["digit": digit]); result(nil)
     case "playDialTone":
       audio.playDialTone(args["digit"] as? String ?? "", inCall: current != nil); result(nil)
+    case "getCallDiagnostics": result(diagnosticStatus())
+    case "setCallDiagnostics":
+      guard current == nil, preparedOutgoing == nil, !systemHasOtherCall() else { fail(result, "call_in_progress", "通话结束后再更改诊断设置"); return }
+      guard !changingDiagnostics else { fail(result, "configuration_in_progress", "正在保存设置"); return }
+      let enabled = args["enabled"] as? Bool ?? false
+      changingDiagnostics = true
+      diagnosticTasks.forEach { $0.cancel() }; diagnosticTasks.removeAll()
+      audio.setDiagnosticsEnabled(enabled) { [weak self] in DispatchQueue.main.async {
+        guard let self else { return }
+        self.diagnosticsEnabled = enabled; self.diagnosticCallID = nil; self.diagnosticEpoch = UUID()
+        self.diagnosticDefaults.set(enabled, forKey: Self.diagnosticPreference)
+        self.diagnosticStore.flush { [weak self] in
+          guard let self else { return }
+          self.changingDiagnostics = false; result(self.diagnosticStatus())
+        }
+      } }
+    case "shareCallDiagnostics":
+      // Drain the final audio snapshot before copying the report for sharing.
+      audio.diagnosticSnapshot(for: diagnosticCallID?.uuidString ?? "") { [weak self] _ in DispatchQueue.main.async {
+        self?.shareCallDiagnostics(result)
+      } }
     case "listRecordings":
       audio.listRecordings { [weak self] response in DispatchQueue.main.async {
         guard let self else { return }
@@ -525,6 +567,69 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
         }
       }
     } }
+  }
+  private func diagnosticStatus() -> [String: Any] {
+    ["enabled": diagnosticsEnabled, "callCount": diagnosticStore.callCount, "updatedAt": diagnosticStore.updatedAt]
+  }
+  private func scheduleCallDiagnostics(_ call: VoiceCall) {
+    guard diagnosticsEnabled, !call.diagnosticSamplingScheduled else { return }
+    call.diagnosticSamplingScheduled = true
+    for delay in [2.0, 8.0] {
+      let task = DispatchWorkItem { [weak self, weak call] in
+        guard let self, let call, self.diagnosticsEnabled, self.current === call, call.state == "connected" else { return }
+        self.captureCallDiagnostics("connected_sample")
+      }
+      diagnosticTasks.append(task)
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
+    }
+  }
+  private func captureCallDiagnostics(_ stage: String) {
+    guard diagnosticsEnabled, let call = current else { return }
+    if diagnosticCallID != call.uuid {
+      diagnosticCallID = call.uuid
+      audio.beginDiagnostics(call.uuid.uuidString)
+    }
+    let epoch = diagnosticEpoch, id = call.uuid.uuidString
+    let event: [String: Any] = [
+      "time": Int64(Date().timeIntervalSince1970 * 1000), "stage": stage,
+      "state": call.state, "direction": call.incoming ? "incoming" : "outgoing",
+      "media_path": usesBackend(call.account) ? call.mediaRoute.rawValue : "local",
+      "callkit_enabled": backend.callkitEnabled, "system_reported": call.systemReported,
+      "system_report_pending": call.pendingSystemReports > 0, "audio_session_activated": didActivate,
+      "callkit_activation_callbacks": call.diagnosticActivationCount, "callkit_deactivation_callbacks": call.diagnosticDeactivationCount,
+      "backend_connected": backend.connected, "local_account_online": online.contains(call.account),
+      "application_active": applicationState() == .active,
+      "tx_attempt_frames": call.diagnosticTxAttempts, "tx_attempt_bytes": call.diagnosticTxBytes,
+      "tx_accepted_frames": call.diagnosticTxAccepted, "tx_rejected_frames": call.diagnosticTxDropped,
+      "rx_forwarded_frames": call.diagnosticRxFrames, "rx_forwarded_bytes": call.diagnosticRxBytes,
+    ]
+    let metadata: [String: Any] = [
+      "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+      "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+      "ios_version": UIDevice.current.systemVersion, "device_model": UIDevice.current.model,
+      "device_tag": SHA256.hash(data: Data(backend.deviceID.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined(),
+    ]
+    audio.diagnosticSnapshot(for: id) { [weak self] snapshot in DispatchQueue.main.async {
+      guard let self, let snapshot, self.diagnosticsEnabled, self.diagnosticEpoch == epoch else { return }
+      self.diagnosticStore.record(callID: id, metadata: metadata, event: event, audio: snapshot)
+    } }
+  }
+  private func shareCallDiagnostics(_ result: @escaping FlutterResult) {
+    guard current == nil, preparedOutgoing == nil, !systemHasOtherCall() else { fail(result, "call_in_progress", "通话结束后再导出诊断"); return }
+    guard applicationState() == .active else { fail(result, "foreground_required", "请打开 Rindt 后重试"); return }
+    guard recordingPreview == nil, recordingShare == nil, !changingDiagnostics else { fail(result, "diagnostics_busy", "请先关闭当前分享页面"); return }
+    guard let presenter = recordingPresenter() else { fail(result, "diagnostics_unavailable", "无法打开分享页面"); return }
+    do {
+      let url = try diagnosticStore.export()
+      let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      share.popoverPresentationController?.sourceView = presenter.view
+      share.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+      share.completionWithItemsHandler = { [weak self, weak share] _, _, _, _ in
+        try? FileManager.default.removeItem(at: url)
+        guard let self, self.recordingShare === share else { return }; self.recordingShare = nil
+      }
+      recordingShare = share; presenter.present(share, animated: true); result(nil)
+    } catch { fail(result, diagnosticStore.callCount == 0 ? "no_call_diagnostics" : "diagnostics_unavailable", "请完成一次测试通话后再导出") }
   }
   private func recordingPresenter() -> UIViewController? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter { $0.activationState == .foregroundActive }
@@ -946,6 +1051,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       guard let call = current, call.account == account, call.id == event["call_id"] as? String,
             !usesBackend(account) || call.mediaRoute == .relay,
             let encoded = event["audio"] as? String, let data = Data(base64Encoded: encoded) else { return }
+      if diagnosticsEnabled { call.diagnosticRxFrames += 1; call.diagnosticRxBytes += data.count }
       audio.receive(data)
     case "call": callEvent(event, account: account)
     case "error":
@@ -996,7 +1102,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     case "dialing": call.state = "dialing"
     case "answering": call.state = "connecting"
     case "connected":
-      call.state = "connected"; answerAction?.fulfill(); answerAction = nil
+      call.state = "connected";
+      scheduleCallDiagnostics(call)
+      answerAction?.fulfill(); answerAction = nil
       if call.mediaRoute == .direct { sendDirectMedia("call_media_accept", call: call) }
       if call.systemReported && !call.incoming { provider?.reportOutgoingCall(with: call.uuid, connectedAt: Date()) }
       if !call.systemReported || didActivate { audio.start(activate: !call.systemReported) }
@@ -1009,6 +1117,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   }
   func startOutgoingCall(_ call: VoiceCall) {
     guard current === call else { return }
+    captureCallDiagnostics("outgoing_requested")
     if provider != nil {
       let action = CXStartCallAction(call: call.uuid, handle: CXHandle(type: .phoneNumber, value: call.number))
       calls.request(CXTransaction(action: action)) { [weak self] error in DispatchQueue.main.async {
@@ -1040,6 +1149,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       }
       let mediaRevision = event["media_revision"] as? Int
       backend.send(event) { [weak self] error in
+        if let self, self.diagnosticsEnabled, self.current === call, type == "call_audio" {
+          if error == nil { call.diagnosticTxAccepted += 1 } else { call.diagnosticTxDropped += 1 }
+        }
         guard let self, let error, !["call_audio", "call_media_ready"].contains(type),
               self.current?.uuid == call.uuid else { return }
         if type == "call_media_fallback" {
@@ -1049,6 +1161,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       }
     } else if let handle = handles[call.account], let data = try? JSONSerialization.data(withJSONObject: event), let text = String(data: data, encoding: .utf8) {
       let ok = accountRuntime.send(handle, json: text)
+      if diagnosticsEnabled, type == "call_audio" {
+        if ok != 0 { call.diagnosticTxAccepted += 1 } else { call.diagnosticTxDropped += 1 }
+      }
       if ok == 0 && type != "call_audio" { endCall(reason: "语音连接不可用") }
     }
   }
@@ -1107,6 +1222,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     case "call_audio":
       guard call.mediaRoute == .direct, let encoded = event["audio"] as? String,
             let pcm = Data(base64Encoded: encoded) else { return }
+      if diagnosticsEnabled { call.diagnosticRxFrames += 1; call.diagnosticRxBytes += pcm.count }
       audio.receive(pcm)
     default: break
     }
@@ -1123,7 +1239,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     extra.forEach { value[$0.key] = $0.value }
     // A full native input queue can drop a real-time frame. Transport failure
     // is reported separately after closure, so it must not start relay here.
-    _ = directMedia.send(call.mediaHandle, event: value)
+    let accepted = directMedia.send(call.mediaHandle, event: value)
+    if diagnosticsEnabled, type == "call_audio" {
+      if accepted { call.diagnosticTxAccepted += 1 } else { call.diagnosticTxDropped += 1 }
+    }
   }
   private func answer() {
     guard let call = current, call.state == "incoming" else { return }
@@ -1132,6 +1251,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
+    captureCallDiagnostics("call_state")
     emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingStartedAt": call.recordingStartedAt ?? 0, "recordingPath": call.recordingPath ?? "", "recordingIds": call.recordingIds, "callUUID": call.uuid.uuidString, "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
   }
   private func endCall(reason: String? = nil, report: Bool = true, systemReason: CXCallEndedReason = .remoteEnded) {
@@ -1144,6 +1264,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     if report && call.systemReported { provider?.reportCall(with: call.uuid, endedAt: Date(), reason: systemReason) }
     answerAction?.fail(); answerAction = nil
     if let callback = dialResult { dialResult = nil; fail(callback, "dial_failed", reason ?? "通话已结束") }
+    diagnosticTasks.forEach { $0.cancel() }; diagnosticTasks.removeAll()
     audio.stop(deactivate: !call.systemReported); audio.setMuted(false); current = nil
     if localSessions[call.account] != nil { releaseLocalAccount(call.account) }
   }
@@ -1188,6 +1309,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     }
   }
   func reportIncoming(_ call: VoiceCall, completion: @escaping () -> Void) {
+    if current === call { captureCallDiagnostics("incoming_report") }
     guard let provider else {
       emitCall()
       completion(); return
@@ -1276,8 +1398,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     guard let callAction = action as? CXCallAction, current?.uuid == callAction.callUUID else { return }
     command("hangup_call"); endCall(reason: "系统通话操作超时")
   }
-  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if current != nil { audio.start(activate: false); refreshAudioRoute() } }
-  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { didActivate = false; audio.stop(deactivate: false) }
+  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) { didActivate = true; if diagnosticsEnabled { current?.diagnosticActivationCount += 1 }; captureCallDiagnostics("callkit_activated"); if current != nil { audio.start(activate: false); refreshAudioRoute() } }
+  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) { didActivate = false; if diagnosticsEnabled { current?.diagnosticDeactivationCount += 1 }; captureCallDiagnostics("callkit_deactivated"); audio.stop(deactivate: false) }
 
   func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
     guard type == .voIP else { return }
@@ -1398,6 +1520,15 @@ final class VoiceCall {
   var dialSent = false
   var muted = false
   var speaker = false
+  var diagnosticActivationCount = 0
+  var diagnosticDeactivationCount = 0
+  var diagnosticTxAttempts = 0
+  var diagnosticTxBytes = 0
+  var diagnosticTxAccepted = 0
+  var diagnosticTxDropped = 0
+  var diagnosticRxFrames = 0
+  var diagnosticRxBytes = 0
+  var diagnosticSamplingScheduled = false
   var recording = false
   var recordingStartedAt: Int64?
   var recordingPath: String?
@@ -1459,4 +1590,60 @@ class LocalAccountRuntime {
 private final class RecordingPreviewItem: NSObject, QLPreviewItem {
   let previewItemURL: URL?
   init(url: URL?) { previewItemURL = url }
+}
+
+
+/// Bounded, opt-in diagnostic snapshots. Only these explicit fields reach disk.
+/// No packet payloads, credentials, phone numbers, endpoint URLs or device names.
+final class CallDiagnosticStore {
+  private let url: URL
+  private let queue = DispatchQueue(label: "rinkx.call-diagnostics", qos: .utility)
+  private var records: [[String: Any]] = []
+  private var loaded = false
+  private static let metadataFields: Set<String> = ["app_version", "app_build", "ios_version", "device_model", "device_tag"]
+  private static let eventFields: Set<String> = ["time", "stage", "state", "direction", "media_path", "callkit_enabled", "system_reported", "system_report_pending", "audio_session_activated", "callkit_activation_callbacks", "callkit_deactivation_callbacks", "backend_connected", "local_account_online", "application_active", "tx_attempt_frames", "tx_attempt_bytes", "tx_accepted_frames", "tx_rejected_frames", "rx_forwarded_frames", "rx_forwarded_bytes"]
+  private static let audioFields: Set<String> = ["input_buffers", "input_bytes", "input_nonzero_buffers", "received_buffers", "received_bytes", "received_nonzero_buffers", "playback_scheduled", "playback_completed", "drops_no_player", "drops_queue_full", "engine_starts", "engine_failures", "engine_stops", "engine_exists", "engine_running", "queued_buffers", "muted", "category", "mode", "category_options", "record_permission", "sample_rate", "input_channels", "output_channels", "output_volume", "input_ports", "output_ports", "last_error_domain", "last_error_code"]
+  init(url: URL? = nil) {
+    self.url = url ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("diagnostics/calls.json")
+  }
+  private func load() {
+    guard !loaded else { return }; loaded = true
+    guard let data = try? Data(contentsOf: url), let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let calls = report["calls"] as? [[String: Any]] else { return }
+    records = Array(calls.suffix(6))
+  }
+  var callCount: Int { load(); return records.count }
+  var updatedAt: Int64 { load(); return (records.last?["updatedAt"] as? NSNumber)?.int64Value ?? 0 }
+  func record(callID: String, metadata: [String: Any], event: [String: Any], audio: [String: Any]) {
+    load()
+    guard UUID(uuidString: callID) != nil else { return }
+    var entry = event.filter { Self.eventFields.contains($0.key) }
+    entry["audio"] = audio.filter { Self.audioFields.contains($0.key) }
+    var record = records.first { $0["id"] as? String == callID } ?? ["id": callID, "metadata": metadata.filter { Self.metadataFields.contains($0.key) }]
+    var events = record["events"] as? [[String: Any]] ?? []
+    events.append(entry)
+    // Retain call setup as well as the latest state and counters.
+    if events.count > 24 { events.remove(at: 1) }
+    record["events"] = events; record["updatedAt"] = event["time"] ?? 0
+    if let index = records.firstIndex(where: { $0["id"] as? String == callID }) { records[index] = record }
+    else { records.append(record); if records.count > 6 { records.removeFirst() } }
+    let snapshot = records, target = url
+    queue.async {
+      do {
+        let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "calls": snapshot], options: [.prettyPrinted, .sortedKeys])
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: target, options: .atomic)
+      } catch { NSLog("Rindt diagnostics write failed: %ld", (error as NSError).code) }
+    }
+  }
+  private func encoded() throws -> Data {
+    try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "calls": records], options: [.prettyPrinted, .sortedKeys])
+  }
+  func flush(_ completion: @escaping () -> Void) { queue.async { DispatchQueue.main.async(execute: completion) } }
+  func export() throws -> URL {
+    load()
+    guard !records.isEmpty else { throw NSError(domain: "RindtDiagnostics", code: 1) }
+    let target = FileManager.default.temporaryDirectory.appendingPathComponent("Rindt-call-diagnostics.json")
+    try encoded().write(to: target, options: .atomic)
+    return target
+  }
 }
