@@ -80,6 +80,7 @@ func LoadAccounts(path string) ([]Account, error) {
 		return nil, err
 	}
 	out := make([]Account, 0, len(parsed.Accounts))
+	seen := make(map[string]bool)
 	for _, item := range parsed.Accounts {
 		account := Account{
 			Mobile:          stringField(item, "mobile"),
@@ -95,6 +96,15 @@ func LoadAccounts(path string) ([]Account, error) {
 		if account.Mobile == "" {
 			continue
 		}
+		number := account.E164
+		if number == "" {
+			number = strings.TrimLeft(account.CountryCode, "+") + account.Mobile
+		}
+		number = "+" + strings.TrimLeft(number, "+")
+		if seen[number] {
+			return nil, fmt.Errorf("duplicate account number: %s", number)
+		}
+		seen[number] = true
 		out = append(out, account)
 	}
 	if len(out) == 0 {

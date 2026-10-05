@@ -8,6 +8,7 @@ import tempfile
 
 
 MAX_ACCOUNT_IMPORT_BYTES = 512 * 1024
+INCOMING_ROUTES = {"default", "ios", "telegram", "none"}
 
 
 def load_configured_account_document(path: pathlib.Path) -> tuple[dict, list[dict]]:
@@ -36,9 +37,16 @@ def load_account_document_from_value(parsed: object, *, allow_empty: bool = Fals
     accounts = document["accounts"]
     if (not accounts and not allow_empty) or any(not isinstance(account, dict) for account in accounts):
         raise ValueError("账户文件中没有有效账户")
+    seen: set[str] = set()
     for account in accounts:
         if not str(account.get("mobile", "")).strip():
             raise ValueError("每个账户都必须包含 mobile")
+        number = account_key(account)
+        if number in seen:
+            raise ValueError(f"账户号码重复：{number}")
+        seen.add(number)
+        if account.get("incoming_route", "default") not in INCOMING_ROUTES:
+            raise ValueError("来电接听方式无效")
     return document, accounts
 
 
@@ -66,6 +74,11 @@ def merge_account_document(document: dict, incoming: list[dict], *, preserve_dis
             for field in ("label", "avatar_url", "icon"):
                 if previous.get(field):
                     updated[field] = previous[field]
+            # A phone credential refresh must not change the server's routing.
+            if "incoming_route" in previous:
+                updated["incoming_route"] = previous["incoming_route"]
+            else:
+                updated.pop("incoming_route", None)
         # A renewed encrypted credential must supersede any older plain value,
         # which the Go loader would otherwise prefer.
         if account.get("sip_password_enc") and not account.get("sip_password"):
