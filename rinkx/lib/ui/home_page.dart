@@ -2235,6 +2235,17 @@ class _PhoneAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (supportsIosBackend) {
+      return ClipOval(
+        child: Image.asset(
+          'assets/images/default_call_avatar.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+        ),
+      );
+    }
     final text = label.replaceAll(RegExp(r'\D'), '');
     final initials = text.length >= 2
         ? text.substring(text.length - 2)

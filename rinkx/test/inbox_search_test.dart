@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -77,6 +78,18 @@ void main() {
       await tester.pumpWidget(_inbox(state));
       await tester.pumpAndSettle();
       expect(find.text('Message 39 without the search term'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Image &&
+              widget.image is AssetImage &&
+              (widget.image as AssetImage).assetName ==
+                  'assets/images/default_call_avatar.png',
+        ),
+        defaultTargetPlatform == TargetPlatform.iOS
+            ? findsOneWidget
+            : findsNothing,
+      );
       final search = find.byType(CupertinoSearchTextField);
       await tester.enterText(search, 'needle');
       await tester.pumpAndSettle();
