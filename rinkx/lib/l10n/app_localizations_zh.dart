@@ -313,6 +313,12 @@ class L10nZh extends L10n {
   String get routerOnline => '语音已连接';
 
   @override
+  String get connectionConnected => '已连接';
+
+  @override
+  String get connectionDisconnected => '未连接';
+
+  @override
   String get routerConnecting => '语音未连接，正在连接…';
 
   @override

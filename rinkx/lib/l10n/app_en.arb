@@ -107,6 +107,8 @@
   "relogin": "Sign in again",
   "loginExpired": "Login expired",
   "routerOnline": "Voice connected",
+  "connectionConnected": "Connected",
+  "connectionDisconnected": "Disconnected",
   "routerConnecting": "Voice disconnected, connecting…",
   "routerOffline": "Voice disconnected",
   "callAvailable": "Calls available",

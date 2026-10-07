@@ -697,6 +697,18 @@ abstract class L10n {
   /// **'Voice connected'**
   String get routerOnline;
 
+  /// No description provided for @connectionConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get connectionConnected;
+
+  /// No description provided for @connectionDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get connectionDisconnected;
+
   /// No description provided for @routerConnecting.
   ///
   /// In en, this message translates to:

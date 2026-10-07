@@ -319,6 +319,12 @@ class L10nEn extends L10n {
   String get routerOnline => 'Voice connected';
 
   @override
+  String get connectionConnected => 'Connected';
+
+  @override
+  String get connectionDisconnected => 'Disconnected';
+
+  @override
   String get routerConnecting => 'Voice disconnected, connecting…';
 
   @override

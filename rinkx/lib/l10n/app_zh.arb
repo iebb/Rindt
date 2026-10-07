@@ -107,6 +107,8 @@
   "relogin": "重新登录",
   "loginExpired": "登录已失效",
   "routerOnline": "语音已连接",
+  "connectionConnected": "已连接",
+  "connectionDisconnected": "未连接",
   "routerConnecting": "语音未连接，正在连接…",
   "routerOffline": "语音未连接",
   "callAvailable": "可通话",
