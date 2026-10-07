@@ -149,6 +149,83 @@ void main() {
   }
 
   testWidgets(
+    'upload is the primary action and server account sync remains a small action',
+    (tester) async {
+      final pending = _account.copyWith(
+        httpToken: 'renewed-token',
+        pendingJochenSync: true,
+      );
+      final state = await stateWith([pending]);
+      await openSettings(tester, state);
+      final upload = find.widgetWithText(CupertinoButton, 'Sync to Jochen');
+      final download = find.widgetWithText(
+        CupertinoButton,
+        'Sync server accounts',
+      );
+      Color? buttonBackground(Finder button) => tester
+          .widgetList<DecoratedBox>(
+            find.descendant(of: button, matching: find.byType(DecoratedBox)),
+          )
+          .map((box) => box.decoration)
+          .whereType<ShapeDecoration>()
+          .first
+          .color;
+      expect(buttonBackground(upload), isNotNull);
+      expect(buttonBackground(download), isNull);
+      expect(
+        tester.widget<Text>(find.text('Sync server accounts')).style!.fontSize,
+        13,
+      );
+      await tapAction(tester, 'Sync to Jochen');
+      expect(requests.map((request) => request.method), ['GET', 'POST']);
+      expect(state.current!.pendingJochenSync, false);
+      expect(find.text('Synced'), findsOneWidget);
+      expect(find.text('Sync to Jochen'), findsNothing);
+      expect(find.text('Sync server accounts'), findsOneWidget);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'green checks follow actual server connection and reception readiness',
+    (tester) async {
+      final state = await stateWith([_account]);
+      state.voice.updateAccountStatus(
+        _account.accountId,
+        'connecting',
+        owner: 'server',
+      );
+      await openSettings(tester, state);
+      final checks = find.byIcon(CupertinoIcons.check_mark_circled_solid);
+      expect(checks, findsOneWidget);
+      state.voice.updateAccountStatus(
+        _account.accountId,
+        'online',
+        owner: 'server',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Server reception ready'), findsOneWidget);
+      expect(checks, findsNWidgets(2));
+      expect(
+        tester.widgetList<Icon>(checks).map((icon) => icon.color),
+        everyElement(
+          CupertinoColors.systemGreen.resolveFrom(tester.element(checks.first)),
+        ),
+      );
+      state.iosBackend.updateStatus({
+        ...nativeState,
+        'connected': false,
+        'connectionState': 'reconnecting',
+      });
+      await tester.pump();
+      expect(checks, findsNothing);
+      await closeSettings(tester, state);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'service failures remain visible despite granted notification permission',
     (tester) async {
       nativeState['pushErrorCode'] = 'push_registration_failed';
