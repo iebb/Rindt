@@ -10,6 +10,8 @@ import '../voice/recordings.dart';
 
 class Vault {
   Future<void> _dataWork = Future<void>.value();
+  final _migratedHistory = <String, String?>{};
+  String? _historyOwnership;
   static const _accountsKey = 'rinkx.accounts';
   static const _activeKey = 'rinkx.active';
   static const _defaultOutgoingKey = 'rinkx.default_outgoing_e164';
@@ -234,11 +236,26 @@ class Vault {
     SharedPreferences p,
     _VaultIdentity identity,
   ) async {
+    final ownership = jsonEncode([
+      identity.accounts.map((account) => account.accountKey).toList()..sort(),
+      _encodeAliases(identity),
+    ]);
+    if (_historyOwnership != ownership) {
+      _migratedHistory.clear();
+      _historyOwnership = ownership;
+    }
+    final sources = <String, String?>{};
+    final keys = p.getKeys();
     for (final prefix in ['rinkx.messages.', 'rinkx.calls.']) {
       final legacy = <String, List<Map<String, dynamic>>>{};
-      for (final key in p.getKeys().where((key) => key.startsWith(prefix))) {
+      for (final key in keys.where((key) => key.startsWith(prefix))) {
         final alias = key.substring(prefix.length);
         if (alias.startsWith('+')) continue;
+        final raw = p.getString(key);
+        if (_migratedHistory.containsKey(key) && _migratedHistory[key] == raw) {
+          continue;
+        }
+        sources[key] = raw;
         final fallback = _resolve(alias, identity, archived: true);
         for (final row in _readRows(p, key)) {
           final owner = _explicitRowOwner(row, identity) ?? fallback;
@@ -261,9 +278,14 @@ class Vault {
               )
             : _mergeCalls(entry.value, existing);
         final encoded = jsonEncode(merged);
-        if (p.getString(key) != encoded) await p.setString(key, encoded);
+        if (p.getString(key) != encoded && !await p.setString(key, encoded)) {
+          throw StateError('Could not migrate history');
+        }
       }
     }
+    // Android can append to legacy keys after startup. Cache only successful
+    // migrations, and revisit sources when their contents or ownership change.
+    _migratedHistory.addAll(sources);
   }
 
   Future<List<SavedAccount>> loadAll() =>
@@ -398,15 +420,18 @@ class Vault {
       incoming.where((row) => '${row['messageId'] ?? ''}'.isNotEmpty).toList(),
     );
     final deleted = (p.getStringList(_deletedMessagesKey(owner)) ?? []).toSet();
-    final previousCount = deleted.length;
-    for (final row in merged) {
-      final identities = _messageIdentities(row);
-      if (identities.any(deleted.contains)) deleted.addAll(identities);
+    var messages = merged;
+    if (deleted.isNotEmpty) {
+      final previousCount = deleted.length;
+      for (final row in merged) {
+        final identities = _messageIdentities(row);
+        if (identities.any(deleted.contains)) deleted.addAll(identities);
+      }
+      if (deleted.length != previousCount) {
+        await p.setStringList(_deletedMessagesKey(owner), deleted.toList());
+      }
+      messages = _filterDeletedMessages(p, owner, merged);
     }
-    if (deleted.length != previousCount) {
-      await p.setStringList(_deletedMessagesKey(owner), deleted.toList());
-    }
-    final messages = _filterDeletedMessages(p, owner, merged);
     await p.setString(key, jsonEncode(messages));
     return _ambiguous(accountKey, identity) ? [] : messages;
   });
