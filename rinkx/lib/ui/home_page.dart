@@ -2089,7 +2089,7 @@ Future<void> _setParking(
   L10n l10n,
 ) async {
   final manualRoaming = on && state.requiresManualRoaming;
-  if (on && (manualRoaming || !account.trusted)) {
+  if (on && !account.trusted) {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
