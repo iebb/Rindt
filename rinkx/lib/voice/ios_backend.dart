@@ -53,6 +53,14 @@ class IosBackend extends ChangeNotifier {
       (_value['localAccounts'] as List? ?? const [])
           .whereType<String>()
           .toList();
+  DateTime? outgoingReadyUntil(String account) {
+    final values = _value['outgoingReadyUntil'];
+    final value = values is Map ? values[account] : null;
+    return value is num && value > 0
+        ? DateTime.fromMillisecondsSinceEpoch(value.toInt())
+        : null;
+  }
+
   bool get takeoverPending => _value['takeoverPending'] == true;
   List<String> get restorableAccounts =>
       (_value['restorableAccounts'] as List? ?? const [])

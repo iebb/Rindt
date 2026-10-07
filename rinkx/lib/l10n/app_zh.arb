@@ -243,5 +243,15 @@
   },
   "smsDeleteLocalOnly": "这些短信将从本机删除。",
   "smsDeleteFailed": "删除失败，请重试。",
-  "dialAreaCodeReminder": "记得加当地区号哦！"
+  "dialAreaCodeReminder": "记得加当地区号哦！",
+  "prepareOutgoingCall": "接管通话",
+  "preparingOutgoingCall": "正在接管通话…",
+  "outgoingReadyCountdown": "可直接拨号，{time} 后恢复服务器",
+  "@outgoingReadyCountdown": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }

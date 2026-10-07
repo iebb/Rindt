@@ -234,7 +234,8 @@ void main() {
           expect(find.textContaining('Retrying automatically'), findsNothing);
           expect(find.text('Retry connection'), findsOneWidget);
           expect(find.textContaining('Jochen disconnected'), findsOneWidget);
-          expect(find.text('Take over locally'), findsOneWidget);
+          expect(find.text('Prepare calls'), findsOneWidget);
+          expect(find.text('Take over locally'), findsNothing);
           expect(dialButton().onPressed, isNotNull);
           state.voice.updateAccountStatus('first', 'online', owner: 'local');
           state.iosBackend.updateStatus({
@@ -251,6 +252,7 @@ void main() {
           expect(find.text('Restore server reception'), findsNothing);
           expect(find.text('Retry connection'), findsOneWidget);
           expect(find.text('Take over locally'), findsNothing);
+          expect(find.text('Prepare calls'), findsOneWidget);
           state.voice.updateAccountStatus('first', 'paused', owner: 'server');
           state.iosBackend.updateStatus({
             'url': paired.jochenUrl,

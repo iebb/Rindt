@@ -33,6 +33,14 @@ class AccountSessions:
         self.pending: dict[str, tuple[str, str, dict, asyncio.Future, dict | None]] = {}
         self.confirmed: set[str] = set()
         self.timeout = 12.0
+        self.lease_seconds = 180.0
+        self.ready_windows: dict[str, str] = {}
+        # A restarted server gives an already active phone time to reconnect.
+        # Older clients do not opt in and retain their explicit-return behavior.
+        self.activity: dict[str, tuple[float, bool | None]] = {
+            account: (time.monotonic() + self.lease_seconds, None)
+            for account, owner in self.owners.items() if owner.get("lease_seconds") == 180
+        }
 
     def _persist(self) -> None:
         self.save(self.path, {"accounts": self.owners, "released": self.released})
@@ -64,7 +72,7 @@ class AccountSessions:
             return {"reception_owner": "other_device"}
         return {"reception_owner": "this_device", "restore_session_id": owner["session_id"]}
 
-    async def acquire(self, account: str, device_id: str, session_id: str) -> None:
+    async def acquire(self, account: str, device_id: str, session_id: str, *, leased: bool = False) -> None:
         async with self.locks.setdefault(account, asyncio.Lock()):
             owner = self.owners.get(account)
             if owner and owner.get("device_id") and not self._same(owner, device_id, session_id):
@@ -74,8 +82,14 @@ class AccountSessions:
             if self.busy(account):
                 raise SessionError(409, "account_busy", "该号码正在通话，请稍后重试")
             if self._same(owner, device_id, session_id) and account in self.confirmed:
+                if leased and owner.get("lease_seconds") != 180:
+                    owner["lease_seconds"] = 180
+                    self._persist()
+                    self.activity[account] = (time.monotonic() + self.lease_seconds, None)
                 return
             record = {"device_id": device_id, "session_id": session_id, "started_at": int(time.time())}
+            if leased:
+                record["lease_seconds"] = 180
             self.owners[account] = record
             try:
                 self._persist()  # Must reach disk before the server stops its session.
@@ -85,6 +99,8 @@ class AccountSessions:
                 else:
                     self.owners[account] = owner
                 raise
+            if leased and account not in self.activity:
+                self.activity[account] = (time.monotonic() + self.lease_seconds, None)
             await self._control(account, "account_suspend", record, previous=owner)
 
     async def release(self, account: str, device_id: str, session_id: str, *, force: bool = False) -> None:
@@ -100,6 +116,45 @@ class AccountSessions:
             if self.busy(account):
                 raise SessionError(409, "account_busy", "该号码正在通话，请结束后重试")
             await self._control(account, "account_resume", owner)
+
+    def report_activity(self, account: str, device_id: str, session_id: str, *, active: bool, ready_id: str = "") -> None:
+        owner = self.owners.get(account)
+        if not self._same(owner, device_id, session_id):
+            raise SessionError(409, "session_mismatch", "本次接管已结束")
+        if any(value[0] == account and value[1] == "account_resume" for value in self.pending.values()):
+            raise SessionError(409, "session_mismatch", "本次接管已结束")
+        if owner.get("lease_seconds") != 180:
+            return
+        deadline, was_active = self.activity.get(account, (time.monotonic() + self.lease_seconds, None))
+        # Only a real call renews ownership. Polling an idle dialer or a socket
+        # ping cannot keep the provider account suspended indefinitely.
+        new_ready_window = not active and ready_id and self.ready_windows.get(account) != ready_id
+        if active or was_active is not False or new_ready_window:
+            deadline = time.monotonic() + self.lease_seconds
+        if new_ready_window:
+            self.ready_windows[account] = ready_id
+        self.activity[account] = (deadline, active)
+
+    async def reclaim_expired(self) -> None:
+        for account, (deadline, _) in list(self.activity.items()):
+            if deadline > time.monotonic() or account not in self.accounts:
+                continue
+            async with self.locks.setdefault(account, asyncio.Lock()):
+                owner = self.owners.get(account)
+                latest = self.activity.get(account)
+                if owner is None or owner.get("lease_seconds") != 180:
+                    self.activity.pop(account, None)
+                    continue
+                if latest is None or latest[0] > time.monotonic() or self.busy(account):
+                    continue
+                if any(value[0] == account for value in self.pending.values()):
+                    continue
+                try:
+                    await self._control(account, "account_resume", owner)
+                except SessionError:
+                    # A stopped monitor cannot take ownership. Retry after it
+                    # returns; retain the durable pause until its explicit ACK.
+                    continue
 
     async def _control(self, account: str, command: str, record: dict, *, previous: dict | None = None) -> None:
         request_id = str(uuid.uuid4())
@@ -152,6 +207,8 @@ class AccountSessions:
                         self.released[account] = previous_release
                     raise
                 self.confirmed.discard(account)
+                self.activity.pop(account, None)
+                self.ready_windows.pop(account, None)
         if pending is None:
             return
         _, command, record, waiter, previous = pending
@@ -162,6 +219,7 @@ class AccountSessions:
                 # timed out. No pause happened, so this new intent is withdrawn.
                 if previous is None:
                     self.owners.pop(account, None)
+                    self.activity.pop(account, None)
                 else:
                     self.owners[account] = previous
                 try:

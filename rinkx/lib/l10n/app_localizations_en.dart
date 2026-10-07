@@ -706,4 +706,14 @@ class L10nEn extends L10n {
   @override
   String get dialAreaCodeReminder => 'Remember to include the local area code.';
 
+  @override
+  String get prepareOutgoingCall => 'Prepare calls';
+
+  @override
+  String get preparingOutgoingCall => 'Preparing calls…';
+
+  @override
+  String outgoingReadyCountdown(String time) {
+    return 'Ready to call. Return to server in $time';
+  }
 }

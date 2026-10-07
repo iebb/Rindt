@@ -99,6 +99,7 @@ class MobileBackend:
         self.disconnects: dict[str, asyncio.Task] = {}
         self.push_tasks: set[asyncio.Task] = set()
         self.voip_push_tasks: set[asyncio.Task] = set()
+        self.session_watchdog: asyncio.Task | None = None
         self.pending_pushes: dict[tuple[str, str], asyncio.Task] = {}
         self.writer: asyncio.StreamWriter | None = None
         self.writer_lock = asyncio.Lock()
@@ -115,6 +116,7 @@ class MobileBackend:
                 web.post("/api/mobile/accounts/import", self.import_accounts),
                 web.post("/api/mobile/session/acquire", self.acquire_session),
                 web.post("/api/mobile/session/release", self.release_session),
+                web.post("/api/mobile/session/activity", self.session_activity),
                 web.post("/api/mobile/register", self.register),
                 web.delete("/api/mobile/register", self.unregister),
                 web.get("/api/mobile/accounts", self.account_list),
@@ -139,6 +141,14 @@ class MobileBackend:
 
     async def start(self) -> None:
         self.provider.start()
+        if self.session_watchdog is None:
+            self.session_watchdog = asyncio.create_task(self._watch_account_sessions())
+
+    async def _watch_account_sessions(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            if not self.reloading and self.writer is not None:
+                await self.account_sessions.reclaim_expired()
 
     def attach_monitor(self, writer: asyncio.StreamWriter) -> None:
         self.account_sessions.monitor_changed()
@@ -164,8 +174,25 @@ class MobileBackend:
 
     async def acquire_session(self, request: web.Request) -> web.Response:
         device_id, account, session_id = await self._session_request(request)
-        await self.account_sessions.acquire(account, device_id, session_id)
-        return web.json_response({"ok": True, "state": "local", "account": account, "session_id": session_id}, headers={"Cache-Control": "no-store"})
+        value = await request.json()
+        leased = value.get("lease_seconds") == 180
+        await self.account_sessions.acquire(account, device_id, session_id, leased=leased)
+        owner = self.account_sessions.owners.get(account, {})
+        return web.json_response({"ok": True, "state": "local", "account": account, "session_id": session_id, "lease_seconds": owner.get("lease_seconds", 0)}, headers={"Cache-Control": "no-store"})
+
+    async def session_activity(self, request: web.Request) -> web.Response:
+        device_id, account, session_id = await self._session_request(request)
+        value = await request.json()
+        if type(value.get("active")) is not bool:
+            raise web.HTTPBadRequest(text="An active call state is required")
+        ready_id = value.get("ready_id", "")
+        if ready_id:
+            try:
+                uuid.UUID(ready_id)
+            except (ValueError, TypeError, AttributeError) as error:
+                raise web.HTTPBadRequest(text="A UUID ready_id is required") from error
+        self.account_sessions.report_activity(account, device_id, session_id, active=value["active"], ready_id=ready_id)
+        return web.json_response({"ok": True, "state": "local"}, headers={"Cache-Control": "no-store"})
 
     async def release_session(self, request: web.Request) -> web.Response:
         device_id, account, session_id = await self._session_request(request)
@@ -851,6 +878,9 @@ class MobileBackend:
             await ws.close(code=1001, message=b"server restarting")
         self.connections.clear()
         tasks = list(self.disconnects.values())
+        if self.session_watchdog is not None:
+            tasks.append(self.session_watchdog)
+            self.session_watchdog = None
         for task in tasks:
             task.cancel()
         if tasks:

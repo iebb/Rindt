@@ -1434,6 +1434,24 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Remember to include the local area code.'**
   String get dialAreaCodeReminder;
+
+  /// No description provided for @prepareOutgoingCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Prepare calls'**
+  String get prepareOutgoingCall;
+
+  /// No description provided for @preparingOutgoingCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing calls…'**
+  String get preparingOutgoingCall;
+
+  /// No description provided for @outgoingReadyCountdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready to call. Return to server in {time}'**
+  String outgoingReadyCountdown(String time);
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

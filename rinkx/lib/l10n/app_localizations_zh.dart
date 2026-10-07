@@ -686,4 +686,14 @@ class L10nZh extends L10n {
   @override
   String get dialAreaCodeReminder => '记得加当地区号哦！';
 
+  @override
+  String get prepareOutgoingCall => '接管通话';
+
+  @override
+  String get preparingOutgoingCall => '正在接管通话…';
+
+  @override
+  String outgoingReadyCountdown(String time) {
+    return '可直接拨号，$time 后恢复服务器';
+  }
 }

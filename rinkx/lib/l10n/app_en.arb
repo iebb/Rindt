@@ -243,5 +243,15 @@
   },
   "smsDeleteLocalOnly": "These messages will be removed from this device.",
   "smsDeleteFailed": "Could not delete messages. Please try again.",
-  "dialAreaCodeReminder": "Remember to include the local area code."
+  "dialAreaCodeReminder": "Remember to include the local area code.",
+  "prepareOutgoingCall": "Prepare calls",
+  "preparingOutgoingCall": "Preparing calls…",
+  "outgoingReadyCountdown": "Ready to call. Return to server in {time}",
+  "@outgoingReadyCountdown": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }

@@ -363,3 +363,152 @@ def test_unknown_reception_owner_exposes_no_session_and_resolves_for_all_devices
             backend.connections.clear()
             await backend.close()
     asyncio.run(exercise())
+
+
+def test_outgoing_lease_idle_poll_does_not_extend_and_old_clients_do_not_expire(tmp_path, monkeypatch):
+    async def exercise():
+        clock = [100.0]
+        monkeypatch.setattr("justcall.account_sessions.time.monotonic", lambda: clock[0])
+        backend, writer = setup_backend(tmp_path)
+        sessions = backend.account_sessions
+        session_id = str(uuid.uuid4())
+        task = asyncio.create_task(sessions.acquire(ACCOUNT, "one", session_id))
+        await acknowledge(backend, writer, "paused")
+        await task
+        clock[0] += 1000
+        await sessions.reclaim_expired()
+        assert len(writer.commands) == 1  # Legacy phones require an explicit return.
+        await sessions.acquire(ACCOUNT, "one", session_id, leased=True)
+        sessions.report_activity(ACCOUNT, "one", session_id, active=False)
+        deadline = sessions.activity[ACCOUNT][0]
+        clock[0] = deadline - 1
+        sessions.report_activity(ACCOUNT, "one", session_id, active=False)
+        assert sessions.activity[ACCOUNT][0] == deadline
+        await sessions.reclaim_expired()
+        assert len(writer.commands) == 1
+        clock[0] = deadline
+        task = asyncio.create_task(sessions.reclaim_expired())
+        command = await acknowledge(backend, writer, "resuming")
+        assert command["type"] == "account_resume"
+        await task
+        assert not sessions.owners and not sessions.activity
+        with pytest.raises(SessionError) as error:
+            sessions.report_activity(ACCOUNT, "one", session_id, active=True)
+        assert error.value.code == "session_mismatch"
+        with pytest.raises(SessionError) as error:
+            await sessions.acquire(ACCOUNT, "one", session_id, leased=True)
+        assert error.value.code == "session_finished"
+        await backend.close()
+    asyncio.run(exercise())
+
+
+def test_live_call_lease_is_preserved_then_idle_gets_full_grace(tmp_path, monkeypatch):
+    async def exercise():
+        clock = [100.0]
+        monkeypatch.setattr("justcall.account_sessions.time.monotonic", lambda: clock[0])
+        backend, writer = setup_backend(tmp_path)
+        sessions = backend.account_sessions
+        session_id = str(uuid.uuid4())
+        task = asyncio.create_task(sessions.acquire(ACCOUNT, "one", session_id, leased=True))
+        await acknowledge(backend, writer, "paused")
+        await task
+        for now in (250, 400, 550, 700):
+            clock[0] = now
+            sessions.report_activity(ACCOUNT, "one", session_id, active=True)
+            await sessions.reclaim_expired()
+            assert len(writer.commands) == 1
+            assert sessions.activity[ACCOUNT] == (now + 180, True)
+        clock[0] = 710
+        sessions.report_activity(ACCOUNT, "one", session_id, active=False)
+        assert sessions.activity[ACCOUNT] == (890, False)
+        clock[0] = 889
+        await sessions.reclaim_expired()
+        assert len(writer.commands) == 1
+        clock[0] = 890
+        task = asyncio.create_task(sessions.reclaim_expired())
+        command = await asyncio.wait_for(writer.queue.get(), 1)
+        with pytest.raises(SessionError):
+            sessions.report_activity(ACCOUNT, "one", session_id, active=True)
+        await backend.handle_event({"type": "account_control", "account": ACCOUNT, "state": "resuming", "request_id": command["request_id"]})
+        await task
+        assert not sessions.owners
+        await backend.close()
+    asyncio.run(exercise())
+
+
+def test_lease_activity_requires_exact_owner_and_busy_server_blocks_reclaim(tmp_path, monkeypatch):
+    async def exercise():
+        clock = [100.0]
+        monkeypatch.setattr("justcall.account_sessions.time.monotonic", lambda: clock[0])
+        backend, writer = setup_backend(tmp_path)
+        sessions = backend.account_sessions
+        session_id = str(uuid.uuid4())
+        task = asyncio.create_task(sessions.acquire(ACCOUNT, "one", session_id, leased=True))
+        await acknowledge(backend, writer, "paused")
+        await task
+        for device_id, identifier in (("two", session_id), ("one", str(uuid.uuid4()))):
+            with pytest.raises(SessionError):
+                sessions.report_activity(ACCOUNT, device_id, identifier, active=True)
+        assert sessions.activity[ACCOUNT] == (280, None)
+        backend.calls[(0, "call-on-server")] = {"state": "connected"}
+        clock[0] = 400
+        await sessions.reclaim_expired()
+        assert len(writer.commands) == 1
+        backend.calls.clear()
+        task = asyncio.create_task(sessions.reclaim_expired())
+        await acknowledge(backend, writer, "resuming")
+        await task
+        await backend.close()
+    asyncio.run(exercise())
+
+
+def test_mobile_lease_negotiates_capability_and_validates_activity(tmp_path):
+    async def exercise():
+        backend, writer = setup_backend(tmp_path)
+        app = web.Application()
+        backend.add_routes(app)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        body = {"device_id": "one", "account": ACCOUNT, "session_id": str(uuid.uuid4()), "lease_seconds": 180}
+        headers = {"Authorization": "Bearer " + TOKEN}
+        try:
+            request = asyncio.create_task(client.post("/api/mobile/session/acquire", headers=headers, json=body))
+            await acknowledge(backend, writer, "paused")
+            assert (await (await request).json())["lease_seconds"] == 180
+            assert (await client.post("/api/mobile/session/activity", json={**body, "active": True})).status == 401
+            assert (await client.post("/api/mobile/session/activity", headers=headers, json=body)).status == 400
+            assert (await client.post("/api/mobile/session/activity", headers=headers, json={**body, "active": "false"})).status == 400
+            assert (await client.post("/api/mobile/session/activity", headers=headers, json={**body, "device_id": "two", "active": True})).status == 409
+            response = await client.post("/api/mobile/session/activity", headers=headers, json={**body, "active": True})
+            assert response.status == 200 and (await response.json())["state"] == "local"
+            assert backend.account_sessions.activity[ACCOUNT][1] is True
+            saved = json.loads(backend.account_sessions.path.read_text())
+            assert saved["accounts"][ACCOUNT]["lease_seconds"] == 180
+        finally:
+            await client.close()
+            await backend.close()
+    asyncio.run(exercise())
+
+
+def test_new_ready_window_renews_grace_but_repeated_poll_does_not(tmp_path, monkeypatch):
+    async def exercise():
+        clock = [100.0]
+        monkeypatch.setattr("justcall.account_sessions.time.monotonic", lambda: clock[0])
+        backend, writer = setup_backend(tmp_path)
+        sessions = backend.account_sessions
+        session_id = str(uuid.uuid4())
+        task = asyncio.create_task(sessions.acquire(ACCOUNT, "one", session_id, leased=True))
+        await acknowledge(backend, writer, "paused")
+        await task
+        clock[0] = 190  # Provider connection itself took time.
+        ready_id = str(uuid.uuid4())
+        sessions.report_activity(ACCOUNT, "one", session_id, active=False, ready_id=ready_id)
+        assert sessions.activity[ACCOUNT] == (370, False)
+        clock[0] = 250
+        sessions.report_activity(ACCOUNT, "one", session_id, active=False, ready_id=ready_id)
+        assert sessions.activity[ACCOUNT] == (370, False)
+        sessions.report_activity(ACCOUNT, "one", session_id, active=False, ready_id=str(uuid.uuid4()))
+        assert sessions.activity[ACCOUNT] == (430, False)
+        assert len(writer.commands) == 1
+        await backend.close()
+    asyncio.run(exercise())

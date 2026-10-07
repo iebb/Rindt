@@ -1504,6 +1504,33 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  String? _preparingOutgoingAccount;
+  bool preparingOutgoing(SavedAccount account) =>
+      _preparingOutgoingAccount == account.e164 ||
+      iosBackend.preparingAccount == account.e164;
+
+  bool get canPrepareOutgoing =>
+      outgoingAccount != null &&
+      _canTakeOverAccount(outgoingAccount!) &&
+      canDial &&
+      iosBackend.outgoingReadyUntil(outgoingAccount!.e164) == null;
+
+  Future<void> prepareOutgoing() async {
+    if (!canPrepareOutgoing) return;
+    final account = outgoingAccount!;
+    _preparingOutgoingAccount = account.e164;
+    try {
+      await _guard(() async {
+        voice.lastError = null;
+        await _prepareLocalAccount('outgoing', account);
+        _flash(voice.lastError);
+      });
+    } finally {
+      _preparingOutgoingAccount = null;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   Future<void> releaseLocalAccount([SavedAccount? target]) async {
     final account = target ?? current;
     if (account == null ||
@@ -1528,6 +1555,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   ) async {
     if (!_canTakeOverAccount(account) || voice.inCall) {
       return false;
+    }
+    // A prepared phone already owns a valid Router connection. Reuse it
+    // instead of requesting another token and repeating the provider login.
+    if (accountIsLocal(account) &&
+        routerStatusFor(account).online &&
+        account.phoneLoginToken.isNotEmpty) {
+      return voice.login(
+        e164: account.e164,
+        csbToken: account.phoneLoginToken,
+        sipPwd: decryptSipPassword(account.sipPasswordEnc),
+        accountKey: _nativeAccountKey(account),
+        takeoverPurpose: purpose,
+      );
     }
     final generation = _voiceGeneration;
     bool stillCurrent() =>

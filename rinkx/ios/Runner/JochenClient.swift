@@ -17,6 +17,7 @@ class JochenClient {
   private let session: URLSession
   private let settingsWriter: ([String: Any]) throws -> Void
   private var pendingConfiguration: ConfigurationAttempt?
+  private var leasedSessions: [String: String] = [:]
   var onEvent: (([String: Any]) -> Void)?
   var onStatus: (() -> Void)?
   var apnsToken: String = UserDefaults.standard.string(forKey: "rinkx.apns") ?? ""
@@ -362,15 +363,33 @@ class JochenClient {
   func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
     sessionRequest("release", account: account, sessionID: sessionID, expected: "server", completion: completion)
   }
+  func reportAccountActivity(_ account: String, sessionID: String, active: Bool, readyID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+    // Older servers ignore the opt-in field on acquire. Do not send them a
+    // new endpoint they do not implement, or assume they can expire ownership.
+    guard leasedSessions[account] == sessionID else { completion(.success(())); return }
+    var body: [String: Any] = ["device_id": deviceID, "account": account, "session_id": sessionID, "active": active]
+    if let readyID { body["ready_id"] = readyID }
+    request(config: configuration, path: "/api/mobile/session/activity", method: "POST", body: body, timeout: 10) { result in
+      switch result {
+      case .failure(let error): completion(.failure(error))
+      case .success(let value):
+        guard value["ok"] as? Bool == true else { completion(.failure(Self.error("invalid_response"))); return }
+        completion(.success(()))
+      }
+    }
+  }
   private func sessionRequest(_ action: String, account: String, sessionID: String, expected: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    request(config: configuration, path: "/api/mobile/session/\(action)", method: "POST",
-            body: ["device_id": deviceID, "account": account, "session_id": sessionID], timeout: 20) { result in
+    var body: [String: Any] = ["device_id": deviceID, "account": account, "session_id": sessionID]
+    if action == "acquire", accountSessions[account]?["purpose"] as? String == "outgoing" { body["lease_seconds"] = 180 }
+    request(config: configuration, path: "/api/mobile/session/\(action)", method: "POST", body: body, timeout: 20) { [weak self] result in
       switch result {
       case .failure(let error): completion(.failure(error))
       case .success(let value):
         guard value["ok"] as? Bool == true, value["state"] as? String == expected else {
           completion(.failure(Self.error("invalid_response"))); return
         }
+        if action == "acquire", value["lease_seconds"] as? Int == 180 { self?.leasedSessions[account] = sessionID }
+        if action == "release" { self?.leasedSessions.removeValue(forKey: account) }
         completion(.success(()))
       }
     }

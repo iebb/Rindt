@@ -39,7 +39,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private var accountErrorCodes: [String: String] = [:]
   private var incomingRoutes: [String: String] = [:]
   private var selected = ""
-  private var preparedOutgoing: (account: String, id: UUID)?
+  private var preparedOutgoing: (account: String, id: UUID, wasReady: Bool)?
+  private var outgoingReadyUntil: [String: Date] = [:]
+  private var outgoingExpiry: [String: DispatchWorkItem] = [:]
+  private var activityTimer: Timer?
+  private var reportedCallActivity: [String: Bool] = [:]
+  private var outgoingReadyTokens: [String: String] = [:]
+  private var reportedReadyTokens: [String: String] = [:]
+  private var activityRequests = Set<String>()
+  private let outgoingReadyDuration: TimeInterval
   private let externalCallBusy: (() -> Bool)?
   private var loginResults: [String: FlutterResult] = [:]
   private var loginRequests: [String: UUID] = [:]
@@ -77,7 +85,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private var disconnectedCall: UUID?
   private var disconnectTimeout: DispatchWorkItem?
 
-  init(proximityMonitoring: @escaping (Bool) -> Void = { UIDevice.current.isProximityMonitoringEnabled = $0 }, diagnosticStore: CallDiagnosticStore = CallDiagnosticStore(), diagnosticDefaults: UserDefaults = .standard, backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), accountRuntime: LocalAccountRuntime = LocalAccountRuntime(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }, externalCallBusy: (() -> Bool)? = nil, notificationSettings: @escaping (@escaping (UNAuthorizationStatus) -> Void) -> Void = { completion in UNUserNotificationCenter.current().getNotificationSettings { completion($0.authorizationStatus) } }) {
+  init(outgoingReadyDuration: TimeInterval = 120, proximityMonitoring: @escaping (Bool) -> Void = { UIDevice.current.isProximityMonitoringEnabled = $0 }, diagnosticStore: CallDiagnosticStore = CallDiagnosticStore(), diagnosticDefaults: UserDefaults = .standard, backend: JochenClient = JochenClient(), backendDisconnectGrace: TimeInterval = 15, audio: VoiceAudio = VoiceAudio(), directMedia: DirectCallMedia = DirectCallMedia(), accountRuntime: LocalAccountRuntime = LocalAccountRuntime(), provider: CXProvider? = nil, calls: CXCallController = CXCallController(), applicationState: @escaping () -> UIApplication.State = { UIApplication.shared.applicationState }, externalCallBusy: (() -> Bool)? = nil, notificationSettings: @escaping (@escaping (UNAuthorizationStatus) -> Void) -> Void = { completion in UNUserNotificationCenter.current().getNotificationSettings { completion($0.authorizationStatus) } }) {
+    self.outgoingReadyDuration = outgoingReadyDuration
     self.proximityMonitoring = proximityMonitoring
     self.diagnosticStore = diagnosticStore
     self.diagnosticDefaults = diagnosticDefaults
@@ -167,6 +176,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   deinit {
     observers.forEach(NotificationCenter.default.removeObserver)
     pollTimer?.invalidate()
+    activityTimer?.invalidate()
+    outgoingExpiry.values.forEach { $0.cancel() }
     diagnosticTasks.forEach { $0.cancel() }
     if let call = current, call.mediaHandle != 0 { directMedia.stop(call.mediaHandle) }
   }
@@ -270,6 +281,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
                 "otherDeviceAccounts": otherDevices.sorted(),
                 "incomingRoutes": incomingRoutes,
                 "preparingAccount": preparedOutgoing?.account ?? "",
+                "outgoingReadyUntil": outgoingReadyUntil.mapValues { Int64($0.timeIntervalSince1970 * 1000) },
                 "localAccounts": localSessions.filter { $0.value["phase"] as? String == "local" }.map(\.key).sorted(),
                 "takeoverPending": !ownershipRequests.isEmpty || !stoppingAccounts.isEmpty,
                 "returningAccounts": localSessions.filter { $0.value["phase"] as? String == "releasing" }.map(\.key).sorted(),
@@ -284,6 +296,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
         releaseLocalAccount(account)
       }
       reconcileOwnership()
+      reportLocalCallActivity(force: true)
     }
     if backend.configured && !backend.connected {
       for account in Array(online) where usesBackend(account) {
@@ -452,7 +465,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
         guard allowed else { self.cancelPreparedOutgoing(preparationAccount); self.fail(result, "microphone_denied", "请在系统设置中允许麦克风"); return }
         guard self.current == nil, !self.systemHasOtherCall() else { self.cancelPreparedOutgoing(preparationAccount); self.fail(result, "call_in_progress", "已有通话"); return }
         let call = VoiceCall(account: account, number: number, incoming: false)
-        self.current = call; self.preparedOutgoing = nil; self.dialResult = result; self.emitBackendStatus()
+        self.current = call; self.preparedOutgoing = nil; self.clearOutgoingDeadline(preparationAccount)
+        self.reportLocalCallActivity(force: true)
+        self.dialResult = result; self.emitBackendStatus()
         self.startOutgoingCall(call)
       }
     case "answer":
@@ -719,14 +734,22 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   }
   private func reserveOutgoing(_ account: String) -> Bool {
     guard applicationState() == .active, current == nil, !systemHasOtherCall(), preparedOutgoing == nil || preparedOutgoing?.account == account else { return false }
-    if preparedOutgoing == nil { closeRecordingPresentation(); preparedOutgoing = (account, UUID()); emitBackendStatus() }
+    if preparedOutgoing == nil {
+      let wasReady = outgoingReadyUntil[account] != nil
+      clearOutgoingDeadline(account)
+      closeRecordingPresentation(); preparedOutgoing = (account, UUID(), wasReady); emitBackendStatus()
+    }
     return true
   }
   private func cancelPreparedOutgoing(_ account: String) {
     guard preparedOutgoing?.account == account else { return }
+    let keepReady = preparedOutgoing?.wasReady == true && online.contains(account)
+      && localSessions[account]?["phase"] as? String == "local" && applicationState() == .active
     preparedOutgoing = nil
     if let queued = queuedTakeovers.removeValue(forKey: account) { fail(queued.1, "login_cancelled", "呼出已取消") }
-    if localSessions[account] != nil, current?.account != account { releaseLocalAccount(account) }
+    if localSessions[account] != nil, current?.account != account {
+      if keepReady { beginOutgoingReadyPeriod(account) } else { releaseLocalAccount(account) }
+    }
     for (temporary, value) in credentials where value["registerGateway"] as? Bool == false && value["outgoingAccount"] as? String == account && current?.account != temporary { closeAccount(temporary); online.remove(temporary) }
     emitBackendStatus()
   }
@@ -742,10 +765,73 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
         result(response); return
       }
       if outgoing, self.preparedOutgoing?.id != reservation { self.fail(result, "login_cancelled", "呼出已取消"); return }
+      if outgoing { self.beginOutgoingReadyPeriod(account) }
       result(response)
     }
   }
+  private func clearOutgoingDeadline(_ account: String) {
+    outgoingExpiry.removeValue(forKey: account)?.cancel()
+    outgoingReadyUntil.removeValue(forKey: account)
+    outgoingReadyTokens.removeValue(forKey: account)
+  }
+  private func beginOutgoingReadyPeriod(_ account: String) {
+    if preparedOutgoing?.account == account { preparedOutgoing = nil }
+    clearOutgoingDeadline(account)
+    // A standalone account stays local, exactly as before. Only a borrowed
+    // Jochen account has a deadline and needs returning to the server.
+    guard localSessions[account]?["phase"] as? String == "local" else { emitBackendStatus(); return }
+    guard current?.account != account else { return }
+    guard applicationState() == .active else { releaseLocalAccount(account); return }
+    let deadline = Date().addingTimeInterval(outgoingReadyDuration)
+    outgoingReadyUntil[account] = deadline
+    outgoingReadyTokens[account] = UUID().uuidString
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.outgoingReadyUntil[account] == deadline,
+            self.current?.account != account else { return }
+      self.releaseLocalAccount(account)
+    }
+    outgoingExpiry[account] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + outgoingReadyDuration, execute: work)
+    reportLocalCallActivity(force: true)
+    emitBackendStatus()
+  }
+  private func reportLocalCallActivity(force: Bool = false) {
+    let owned = localSessions.filter { $0.value["phase"] as? String == "local" && $0.value["purpose"] as? String == "outgoing" }
+    if owned.isEmpty { activityTimer?.invalidate(); activityTimer = nil; return }
+    if activityTimer == nil {
+      activityTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.reportLocalCallActivity(force: true) }
+    }
+    guard backend.connected else { return }
+    for (account, entry) in owned {
+      guard let sessionID = entry["session_id"] as? String, !activityRequests.contains(account) else { continue }
+      let active = current?.account == account && current?.state != "ended"
+      // Idle is reported once per state transition. Ordinary status polling
+      // and background WebSocket pings never extend the ownership deadline.
+      let readyID = active ? nil : outgoingReadyTokens[account]
+      guard reportedCallActivity[account] != active || reportedReadyTokens[account] != readyID || (force && active) else { continue }
+      activityRequests.insert(account)
+      backend.reportAccountActivity(account, sessionID: sessionID, active: active, readyID: readyID) { [weak self] response in
+        guard let self else { return }
+        self.activityRequests.remove(account)
+        guard self.localSessions[account]?["session_id"] as? String == sessionID else { return }
+        if case .success = response {
+          self.reportedCallActivity[account] = active
+          self.reportedReadyTokens[account] = readyID
+          // A call may end while its activity request is in flight.
+          if (self.current?.account == account && self.current?.state != "ended") != active
+              || (!active && self.outgoingReadyTokens[account] != readyID) { self.reportLocalCallActivity() }
+        } else if case .failure(let error) = response,
+                  JochenClient.code(error) == "session_mismatch", self.current?.account != account {
+          self.releaseLocalAccount(account)
+        }
+      }
+    }
+  }
   private func acceptsIncoming(_ account: String) -> Bool {
+    // Jochen cannot route this number to Telegram/another device while its
+    // provider session is borrowed. Receive it locally during this explicit
+    // outgoing window so a new call is not silently rejected.
+    if localSessions[account]?["phase"] as? String == "local", localSessions[account]?["purpose"] as? String == "outgoing" { return true }
     if backend.incomingAccounts != nil { return backend.acceptsIncoming(account) }
     return credentials[account]?["incomingEnabled"] as? Bool ?? true
   }
@@ -787,8 +873,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     if !backend.configured { login(args, result: result); return }
     if localSessions[account]?["phase"] as? String == "local", handles[account] != nil {
       selected = account
-      localSessions[account]?["purpose"] = args["purpose"] as? String ?? "outgoing"
+      let purpose = args["purpose"] as? String ?? "outgoing"
+      if purpose == "outgoing", localSessions[account]?["purpose"] as? String != purpose { localSessions[account]?["needsAcquire"] = true }
+      localSessions[account]?["purpose"] = purpose
       try? saveOwnership()
+      reconcileOwnership()
       if online.contains(account) { result(["loggedIn": true, "status": "online"]) }
       else { login(args, result: result) }
       return
@@ -859,6 +948,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     }
   }
   private func releaseLocalAccount(_ account: String, completion: (() -> Void)? = nil) {
+    clearOutgoingDeadline(account)
+    reportedCallActivity.removeValue(forKey: account)
+    reportedReadyTokens.removeValue(forKey: account)
     if preparedOutgoing?.account == account { preparedOutgoing = nil; emitBackendStatus() }
     guard localSessions[account] != nil else { completion?(); return }
     if ownershipRequests.contains(account) {
@@ -868,6 +960,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     guard !stoppingAccounts.contains(account) else { completion?(); return }
     stoppingAccounts.insert(account)
     localSessions[account]?["phase"] = "releasing"
+    reportLocalCallActivity()
     try? saveOwnership()
     loginRequests.removeValue(forKey: account)
     loginResults.removeValue(forKey: account)?(FlutterError(code: "login_cancelled", message: "连接已取消", details: nil))
@@ -930,6 +1023,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
             self.backend.refreshRegistration()
           } else {
             self.localSessions[account]?["needsAcquire"] = false
+            self.reportedCallActivity.removeValue(forKey: account)
+            self.reportLocalCallActivity(force: true)
             try? self.saveOwnership()
             if self.takeoverCancelled.remove(account) != nil { self.releaseLocalAccount(account) }
           }
@@ -1312,6 +1407,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   }
   private func emitCall(_ description: String = "") {
     guard let call = current else { return }
+    if call.state != "ended" {
+      clearOutgoingDeadline(call.account)
+      reportLocalCallActivity()
+    }
     captureCallDiagnostics("call_state")
     emit("callState", ["callId": call.localID, "state": call.state, "number": call.number, "accountKey": accountKeys[call.account] ?? call.account, "recording": call.recording, "recordingStartedAt": call.recordingStartedAt ?? 0, "recordingPath": call.recordingPath ?? "", "recordingIds": call.recordingIds, "callUUID": call.uuid.uuidString, "muted": call.muted, "speaker": call.speaker, "systemIncomingPresentation": call.systemIncomingPresentation, "mediaMode": usesBackend(call.account) ? call.mediaRoute.rawValue : "local", "description": description])
   }
@@ -1329,7 +1428,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     finishSpeakerRequest(.failure(NSError(domain: "RindtAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "通话已结束"])))
     proximityMonitoring(false)
     audio.stop(deactivate: !call.systemReported); audio.setMuted(false); audioInterrupted = false; current = nil
-    if localSessions[call.account] != nil { releaseLocalAccount(call.account) }
+    if localSessions[call.account] != nil {
+      if localSessions[call.account]?["purpose"] as? String == "outgoing", applicationState() == .active {
+        beginOutgoingReadyPeriod(call.account)
+      } else { releaseLocalAccount(call.account) }
+    }
   }
   private func rememberEndedCall(_ call: VoiceCall) {
     endedCalls.removeAll { Date().timeIntervalSince($0.time) > 120 || $0.uuid == call.uuid }

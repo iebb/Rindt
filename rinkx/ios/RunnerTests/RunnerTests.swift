@@ -1007,7 +1007,7 @@ final class RunnerTests: XCTestCase {
 
   func testLocalHangupClosesTransportBeforeReturningServerOwnership() {
     let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
-    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    let bridge = VoiceBridge(outgoingReadyDuration: 0.02, backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
     bridge.handle(FlutterMethodCall(methodName: "takeOverAccount", arguments: ownershipArgs)) { _ in }
     backend.completeAcquire(); bridge.poll()
     let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: false)
@@ -1904,6 +1904,107 @@ final class RunnerTests: XCTestCase {
   }
 }
 
+extension RunnerTests {
+  func testOutgoingReadyPeriodStartsOnlyAfterReadyAndReturnsIdleAccount() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(outgoingReadyDuration: 0.05, backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: ownershipArgs)) { _ in }
+    XCTAssertEqual(backendState(of: bridge)["preparingAccount"] as? String, ownershipAccount)
+    XCTAssertTrue((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+    backend.completeAcquire(); bridge.poll()
+    let state = backendState(of: bridge)
+    XCTAssertEqual(state["preparingAccount"] as? String, "")
+    XCTAssertNotNil((state["outgoingReadyUntil"] as? [String: Int64])?[ownershipAccount])
+    XCTAssertEqual(backend.activities.map { $0.1 }, [false])
+    let returned = expectation(description: "Undialed account returned after ready period")
+    backend.onRelease = { returned.fulfill() }
+    wait(for: [returned], timeout: 1)
+    XCTAssertEqual(runtime.stopped, [1]); XCTAssertTrue(backend.saved.isEmpty)
+    XCTAssertTrue((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+  }
+
+  func testActiveCallPausesOutgoingDeadlineAndHangupRestartsWholePeriod() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(outgoingReadyDuration: 0.08, backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: false)
+    call.id = "lease-call"; call.dialSent = true; bridge.current = call
+    bridge.event(["type": "call", "account": ownershipAccount, "call_id": call.id, "state": "connected"])
+    XCTAssertTrue((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+    XCTAssertEqual(backend.activities.map { $0.1 }, [false, true])
+    let active = expectation(description: "Call outlives original idle timeout")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { active.fulfill() }
+    wait(for: [active], timeout: 1)
+    XCTAssertTrue(backend.releases.isEmpty); XCTAssertTrue(bridge.current === call)
+    bridge.event(["type": "call", "account": ownershipAccount, "call_id": call.id, "state": "ended"])
+    XCTAssertNil(bridge.current); XCTAssertTrue(backend.releases.isEmpty)
+    let until = (backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64])?[ownershipAccount] ?? 0
+    XCTAssertGreaterThan(until, Int64(Date().timeIntervalSince1970 * 1000))
+    XCTAssertEqual(backend.activities.map { $0.1 }, [false, true, false])
+    let returned = expectation(description: "New post-call period returns ownership")
+    backend.onRelease = { returned.fulfill() }
+    wait(for: [returned], timeout: 1)
+    XCTAssertEqual(runtime.stopped, [1]); XCTAssertTrue(backend.saved.isEmpty)
+  }
+
+  func testReadyAccountAcceptsLocalIncomingCallAndPreservesItsLease() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    backend.acceptIncomingPreferences(["incoming_accounts": []])
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    bridge.event(["type": "call", "_source": "local", "account": ownershipAccount, "call_id": "idle-incoming", "state": "ringing"])
+    XCTAssertEqual(bridge.current?.id, "idle-incoming")
+    XCTAssertTrue((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+    XCTAssertEqual(backend.activities.last?.1, true)
+    XCTAssertFalse(runtime.commands.contains { $0["type"] as? String == "hangup_call" })
+  }
+
+  func testStandaloneOutgoingPreparationHasNoReturnDeadline() {
+    let backend = JochenClient(configuration: ["callkitEnabled": false]), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(outgoingReadyDuration: 0.01, backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: ownershipArgs)) { _ in }
+    bridge.poll()
+    let state = backendState(of: bridge)
+    XCTAssertEqual(state["preparingAccount"] as? String, "")
+    XCTAssertTrue((state["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+    let elapsed = expectation(description: "Standalone connection remains local")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { elapsed.fulfill() }
+    wait(for: [elapsed], timeout: 1)
+    XCTAssertEqual(runtime.starts.count, 1); XCTAssertTrue(runtime.stopped.isEmpty)
+  }
+
+  func testCancellingReadyDialKeepsAccountAvailableButInitialCancellationReturnsIt() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: ownershipArgs)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    bridge.handle(FlutterMethodCall(methodName: "reserveOutgoingCall", arguments: ["e164": ownershipAccount])) { _ in }
+    XCTAssertTrue((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+    bridge.handle(FlutterMethodCall(methodName: "cancelPreparedCall", arguments: ["e164": ownershipAccount])) { _ in }
+    XCTAssertNotNil((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64])?[ownershipAccount])
+    XCTAssertTrue(backend.releases.isEmpty); XCTAssertTrue(runtime.stopped.isEmpty)
+  }
+
+  func testAccountActivityRequiresServerLeaseCapability() {
+    for supported in [false, true] {
+      let body = supported ? "{\"ok\":true,\"state\":\"local\",\"lease_seconds\":180}" : "{\"ok\":true,\"state\":\"local\"}"
+      let stub = stubSession(statuses: [200, 200], body: body)
+      let client = JochenClient(configuration: ["url": "https://test.invalid", "deviceId": "fixture"], session: stub.session)
+      let identifier = UUID().uuidString
+      let acquired = expectation(description: "Account ownership acknowledged")
+      client.acquireAccount(ownershipAccount, sessionID: identifier) { _ in acquired.fulfill() }
+      wait(for: [acquired], timeout: 1)
+      let updated = expectation(description: "Call activity processed")
+      client.reportAccountActivity(ownershipAccount, sessionID: identifier, active: true) { _ in updated.fulfill() }
+      wait(for: [updated], timeout: 1)
+      XCTAssertEqual(stub.fixture.requestCount, supported ? 2 : 1)
+      stub.session.invalidateAndCancel()
+    }
+  }
+}
+
 private final class BackendHTTPFixture {
   private var statuses: [Int]
   private let body: String
@@ -1938,6 +2039,7 @@ private final class OwnershipBackendSpy: JochenClient {
   var reachable = true
   var saved: [String: [String: Any]] = [:]
   var acquisitions: [(String, String)] = []
+  var activities: [(String, Bool)] = []
   var releases: [(String, String)] = []
   var sent: [[String: Any]] = []
   var acquireCompletions: [(Result<Void, Error>) -> Void] = []
@@ -1964,6 +2066,9 @@ private final class OwnershipBackendSpy: JochenClient {
   override func saveAccountSessions(_ sessions: [String: [String: Any]]) throws { saved = sessions }
   override func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
     acquisitions.append((account, sessionID)); acquireCompletions.append(completion); onAcquire?()
+  }
+  override func reportAccountActivity(_ account: String, sessionID: String, active: Bool, readyID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+    activities.append((account, active)); completion(.success(()))
   }
   override func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
     releases.append((account, sessionID)); onRelease?()

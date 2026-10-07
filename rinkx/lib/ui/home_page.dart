@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show SelectableText;
+import 'package:flutter/material.dart'
+    show SelectableText, AdaptiveTextSelectionToolbar;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
@@ -19,6 +20,7 @@ import 'theme_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
 import 'server_reception.dart';
+import 'outgoing_preparation.dart';
 import '../voice/dial_number.dart';
 import 'sms_actions.dart';
 
@@ -1478,6 +1480,31 @@ class _DialConnectionStatus extends StatelessWidget {
     final account = state.outgoingAccount;
     final needsRestore =
         account != null && state.accountNeedsServerRestore(account);
+    if (state.usesIosBackend && account != null && !expired && !needsSync) {
+      if (state.preparingOutgoing(account)) {
+        return Row(
+          children: [
+            const CupertinoActivityIndicator(radius: 7),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.preparingOutgoingCall,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        );
+      }
+      final deadline = state.iosBackend.outgoingReadyUntil(account.e164);
+      if (deadline != null) {
+        return OutgoingReadyStatus(
+          state: state,
+          account: account,
+          deadline: deadline,
+        );
+      }
+    }
+
     final checkServer =
         state.usesIosBackend &&
         !state.iosBackend.connected &&
@@ -1529,7 +1556,7 @@ class _DialConnectionStatus extends StatelessWidget {
                 color: CupertinoColors.secondaryLabel.resolveFrom(context),
               ),
             ),
-          if (needsRestore || !connected)
+          if (needsRestore || !connected || state.canPrepareOutgoing)
             Wrap(
               spacing: 16,
               children: [
@@ -1550,9 +1577,19 @@ class _DialConnectionStatus extends StatelessWidget {
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
+                if (state.canPrepareOutgoing)
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: state.prepareOutgoing,
+                    child: Text(
+                      l10n.prepareOutgoingCall,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
                 if (needsRestore && connected)
                   ServerReceptionButton(state: state, account: account)
                 else if (!needsRestore &&
+                    !state.canPrepareOutgoing &&
                     state.canTakeOverAccountLocally(account))
                   CupertinoButton(
                     padding: EdgeInsets.zero,
