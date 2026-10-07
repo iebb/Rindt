@@ -123,6 +123,6 @@ def _event_content(event: dict) -> tuple[str, str, bool]:
     account = str(event.get("account") or f"#{int(event.get('account_index', -1)) + 1}")
     if event.get("type") == "sms":
         sender = str(event.get("sender") or "未知号码")
-        return f"短信 · {account}", f"{sender}\n{event.get('text') or ''}", False
+        return f"短信 {account}", f"{sender}\n{event.get('text') or ''}", False
     peer = str(event.get("peer") or "未知号码")
-    return f"来电 · {account}", peer, True
+    return f"来电 {account}", peer, True

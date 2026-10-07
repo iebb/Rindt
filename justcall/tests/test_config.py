@@ -54,3 +54,31 @@ def test_keepalive_settings_survive_config_save(tmp_path):
     reloaded = load_config(path)
     assert reloaded.keepalive_interval_seconds == 45
     assert reloaded.keepalive_timeout_seconds == 20
+
+
+def test_mobile_and_apns_settings_round_trip(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('''[web]
+password="synthetic-password"
+[mobile]
+enabled=true
+api_token="synthetic-pairing-token-123456"
+devices="devices.json"
+[apns]
+enabled=true
+team_id="TEAM"
+key_id="KEY"
+bundle_id="com.example.rindt"
+key_path="keys/key.p8"
+[notifications]
+call_telegram_user=false
+call_ios=true
+''')
+    config = load_config(path)
+    save_config(config)
+    reloaded = load_config(path)
+    assert reloaded.mobile == config.mobile
+    assert reloaded.apns == config.apns
+    assert reloaded.apns.key_path == tmp_path / "keys/key.p8"
+    assert reloaded.notifications.call_ios
+    assert not reloaded.notifications.call_telegram_user

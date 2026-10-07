@@ -93,6 +93,15 @@ notify_calls = true
         assert response.headers["Location"] == "/login"
         assert response.headers["Content-Security-Policy"].startswith("default-src 'none'")
 
+        response = await client.get("/login")
+        assert 'rel="icon" href="/favicon.svg"' in await response.text()
+        assert "img-src 'self'" in response.headers["Content-Security-Policy"]
+
+        response = await client.get("/favicon.svg", allow_redirects=False)
+        assert response.status == 200
+        assert response.content_type == "image/svg+xml"
+        assert ">JC</text>" in await response.text()
+
         response = await client.post(
             "/login", data={"password": "wrong-password"}, allow_redirects=False
         )
@@ -130,7 +139,8 @@ notify_calls = true
         assert response.status == 200
         assert "账户管理" in accounts_body
         assert "138 0000 0001" in accounts_body
-        assert "+8613800000001" not in accounts_body
+        assert '<p class="account-number">+8613800000001</p>' not in accounts_body
+        assert 'data-live-account="+8613800000001"' in accounts_body
         assert 'src="https://example.com/avatar.png"' in accounts_body
         assert "已开启托管" in accounts_body
         assert "停泊" not in accounts_body

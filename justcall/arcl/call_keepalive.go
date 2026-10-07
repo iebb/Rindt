@@ -17,7 +17,8 @@ func callKeepAliveValue() string {
 // EncodeCallKeepAlive matches the original SDK's SessTmr -> inform_begin path:
 // request preamble, signed 64-bit call ID, then {"keepAlive": "30000"}.
 // This is independent of Router, AccountAlive, and media transport heartbeats.
-// See docs/call-keepalive.md for the native implementation evidence.
+// The 2026-10-05 Android call capture confirms the 39-byte periodic payload and
+// successful replies every 30 seconds for a call lasting over three minutes.
 func EncodeCallKeepAlive(callID uint64) ([]byte, error) {
 	if callID == 0 {
 		return nil, errors.New("call keepalive requires an established call ID")

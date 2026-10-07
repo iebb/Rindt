@@ -19,7 +19,9 @@ window.Jegotrip = window.Jegotrip || { captchaVerifyCallback: function(p) { repo
 </script>
 <script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
 <style>
-  html, body { margin: 0; padding: 0; background: #fff; font-family: sans-serif; }
+  html, body { margin: 0; padding: 0; background: transparent; color: #000; font-family: sans-serif; }
+  html[data-theme="dark"] body { color: #fff; }
+  html[data-theme="dark"] #status { color: #aaa; }
   #wrap { padding: 24px 16px 16px; text-align: center; }
   #captcha-element { margin-top: 24px; min-height: 140px; }
   #status { margin-top: 16px; color: #666; font-size: 14px; }

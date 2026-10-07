@@ -5,14 +5,30 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../protocol/justalk.dart';
+import 'recordings.dart';
 
 class RouterAccountStatus {
-  const RouterAccountStatus(this.state, {this.detail = ''});
+  const RouterAccountStatus(
+    this.state, {
+    this.detail = '',
+    this.authExpired = false,
+    this.errorCode = '',
+    this.owner = '',
+  });
 
   final String state;
   final String detail;
+  final bool authExpired;
+  final String errorCode;
+  final String owner;
 
   bool get online => state == 'online';
+  bool get connecting =>
+      state == 'connecting' ||
+      state == 'registering' ||
+      state == 'reconnecting';
+  bool get failed =>
+      state == 'failed' || (state == 'offline' && detail.isNotEmpty);
 }
 
 /// Voice session over Justalk Router (not IETF SIP on :10900).
@@ -29,15 +45,23 @@ class RouterSession {
   int smsOnlineAccounts = 0;
   int? callId;
   String callState = 'idle';
+  bool systemIncomingPresentation = false;
+  String callMediaMode = '';
   String callNumber = '';
   String? recordingPath;
   bool recording = false;
+  DateTime? _recordingStartedAt;
+  int recordingRevision = 0;
+  String _callUUID = '';
+  final List<String> _recordingIds = [];
+  int _recordingRequest = 0;
   bool muted = false;
   bool speaker = false;
   final _callClock = Stopwatch();
   final Map<String, RouterAccountStatus> accountStatuses = {};
   String _activeAccountKey = '';
   String _historyAccountKey = '';
+  String _callAccountKey = '';
   int _loginGeneration = 0;
   Map<String, dynamic>? _activeCallRecord;
   final _callRecords = StreamController<Map<String, dynamic>>.broadcast();
@@ -50,28 +74,103 @@ class RouterSession {
   bool get inCall => callId != null && callState != 'ended';
   bool get connectedCall => inCall && callState == 'connected';
   bool get incomingCall => inCall && callState == 'incoming';
+  bool get showInAppCall =>
+      inCall &&
+      !(systemIncomingPresentation &&
+          (callState == 'incoming' || callState == 'connecting'));
+  String get callAccountKey => _callAccountKey;
+  String get activeAccountKey => _activeAccountKey;
   Duration get callDuration => _callClock.elapsed;
+  Duration get recordingDuration {
+    final startedAt = _recordingStartedAt;
+    if (!recording || startedAt == null) return Duration.zero;
+    final elapsed = DateTime.now().difference(startedAt);
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
+  void _syncRecordingStartedAt([Object? value]) {
+    if (!recording) {
+      _recordingStartedAt = null;
+      return;
+    }
+    final milliseconds = value is num ? value.toInt() : int.tryParse('$value');
+    if (milliseconds != null && milliseconds > 0) {
+      _recordingStartedAt = DateTime.fromMillisecondsSinceEpoch(milliseconds);
+    } else {
+      _recordingStartedAt ??= DateTime.now();
+    }
+  }
+
   bool answering = false;
+  int _callRevision = 0;
+  int _accountRevision = 0;
+  void Function(Map<String, dynamic>)? onBackendStatus;
 
   Future<dynamic> _onNativeMethod(MethodCall call) async {
-    if (call.method == 'smsMessage' && call.arguments is Map) {
+    if (call.method == 'backendStatus' && call.arguments is Map) {
+      onBackendStatus?.call(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'smsMessage' && call.arguments is Map) {
       _messages.add(Map<String, dynamic>.from(call.arguments as Map));
     } else if (call.method == 'missedCall' && call.arguments is Map) {
       _callRecords.add(Map<String, dynamic>.from(call.arguments as Map));
+    } else if (call.method == 'recordingSaved' && call.arguments is Map) {
+      final event = Map<String, dynamic>.from(call.arguments as Map);
+      final id = recordingFileId('${event['id'] ?? ''}');
+      final uuid = '${event['callUUID'] ?? ''}';
+      if (id.isNotEmpty && uuid.isNotEmpty) {
+        if (_activeCallRecord?['callUUID'] == uuid &&
+            !_recordingIds.contains(id)) {
+          _recordingIds.add(id);
+        }
+        _callRecords.add({
+          'recordingUpdate': true,
+          'callUUID': uuid,
+          'accountKey': event['accountKey'] ?? event['account'] ?? '',
+          'recordingIds': [id],
+        });
+      }
+      recordingRevision++;
+      _changes.add(null);
     } else if (call.method == 'accountStatus' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
       final accountKey = '${event['accountKey'] ?? ''}';
       final state = '${event['state'] ?? 'offline'}';
       final detail = '${event['detail'] ?? ''}';
       if (accountKey == _activeAccountKey) {
+        if (state == 'online' || state == 'offline' || state == 'failed') {
+          _accountRevision++;
+        }
         loggedIn = state == 'online';
         status = state;
-        if (!loggedIn && detail.isNotEmpty) lastError = detail;
+        if (loggedIn) {
+          lastError = null;
+        } else if (detail.isNotEmpty) {
+          lastError = detail;
+        }
       }
-      updateAccountStatus(accountKey, state, detail: detail);
+      updateAccountStatus(
+        accountKey,
+        state,
+        detail: detail,
+        authExpired: event['authExpired'] as bool?,
+        errorCode: event['errorCode'] as String?,
+        owner: event['owner'] as String?,
+      );
     } else if (call.method == 'callState' && call.arguments is Map) {
       final event = Map<String, dynamic>.from(call.arguments as Map);
+      _callRevision++;
+      if (_activeCallRecord == null) {
+        _resetRecordingScope();
+        final owner = '${event['accountKey'] ?? ''}';
+        _callAccountKey = owner.isNotEmpty && owner != _activeAccountKey
+            ? owner
+            : _historyAccountKey;
+      }
+      final uuid = '${event['callUUID'] ?? ''}';
+      if (uuid.isNotEmpty && _callUUID.isEmpty) _callUUID = uuid;
       callState = '${event['state'] ?? callState}';
+      systemIncomingPresentation = event['systemIncomingPresentation'] == true;
+      callMediaMode = '${event['mediaMode'] ?? ''}';
       if (callState == 'incoming') lastError = null;
       callNumber = '${event['number'] ?? callNumber}'.trim().isEmpty
           ? callNumber
@@ -82,10 +181,15 @@ class RouterSession {
       recordingPath = '${event['recordingPath'] ?? ''}'.trim().isEmpty
           ? recordingPath
           : '${event['recordingPath']}';
-      recording = event['recording'] == true;
+      recording = event['recording'] == true && callState != 'ended';
+      _syncRecordingStartedAt(event['recordingStartedAt']);
+      final eventIds = recordingIdsForCall(event);
+      for (final id in eventIds) {
+        if (!_recordingIds.contains(id)) _recordingIds.add(id);
+      }
       muted = event['muted'] == true;
       speaker = event['speaker'] == true;
-      final error = '${event['error'] ?? ''}'.trim();
+      final error = '${event['error'] ?? event['description'] ?? ''}'.trim();
       if (error.isNotEmpty || callState == 'ended') {
         lastError = error.isEmpty ? null : error;
       }
@@ -108,14 +212,29 @@ class RouterSession {
       if (connectedCall) _callClock.start();
       _activeCallRecord = {
         'id': const Uuid().v4(),
-        'accountKey': _historyAccountKey,
+        'accountKey': _callAccountKey.isEmpty
+            ? _historyAccountKey
+            : _callAccountKey,
         'number': callNumber,
         'direction': incomingCall ? 'incoming' : 'outgoing',
         'time': DateTime.now().millisecondsSinceEpoch,
         'status': 'ongoing',
+        if (_callUUID.isNotEmpty) 'callUUID': _callUUID,
       };
     }
     final record = _activeCallRecord!;
+    final receivedUUID =
+        _callUUID.isNotEmpty && record['callUUID'] != _callUUID;
+    if (receivedUUID) record['callUUID'] = _callUUID;
+    final newRecordings = _recordingIds
+        .where((id) => !recordingIdsForCall(record).contains(id))
+        .toList();
+    if (newRecordings.isNotEmpty) {
+      record['recordingIds'] = [
+        ...recordingIdsForCall(record),
+        ...newRecordings,
+      ];
+    }
     final receivedServerId =
         serverCallId.isNotEmpty && record['serverCallId'] != serverCallId;
     if (receivedServerId) record['serverCallId'] = serverCallId;
@@ -132,9 +251,23 @@ class RouterSession {
           : 'completed';
       _callRecords.add(Map<String, dynamic>.from(record));
       _activeCallRecord = null;
-    } else if (starting || justConnected || receivedServerId) {
+      _callAccountKey = '';
+    } else if (starting ||
+        justConnected ||
+        receivedServerId ||
+        receivedUUID ||
+        newRecordings.isNotEmpty) {
       _callRecords.add(Map<String, dynamic>.from(record));
     }
+  }
+
+  void _resetRecordingScope() {
+    _recordingRequest++;
+    _recordingIds.clear();
+    recordingPath = null;
+    recording = false;
+    _recordingStartedAt = null;
+    _callUUID = '';
   }
 
   Future<String> _rootDer() async {
@@ -144,6 +277,12 @@ class RouterSession {
         .replaceAll('-----END CERTIFICATE-----', '')
         .replaceAll(RegExp(r'\s'), '');
   }
+
+  Future<Map<String, dynamic>> releaseLocalAccount(String account) async =>
+      await _native.invokeMapMethod<String, dynamic>('releaseLocalAccount', {
+        'e164': account,
+      }) ??
+      {};
 
   Map<String, String> registerMap({
     required String e164,
@@ -164,35 +303,70 @@ class RouterSession {
     required String accountKey,
     String? historyAccountKey,
     bool registerGateway = true,
+    bool forceReconnect = false,
+    String? takeoverPurpose,
+    String? outgoingAccount,
   }) async {
     final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
     _historyAccountKey = historyAccountKey ?? accountKey;
+    loggedIn = false;
     status = 'connecting';
     lastError = null;
     updateAccountStatus(accountKey, 'connecting');
+    var accountRevision = _accountRevision;
     try {
       final rootDer = await _rootDer();
       if (generation != _loginGeneration) return false;
-      final result = await _native.invokeMapMethod<String, dynamic>('login', {
-        'e164': e164,
-        'password': csbToken,
-        'sipPwd': sipPwd,
-        'rootDer': rootDer,
-        'accountKey': accountKey,
-        'registerGateway': registerGateway,
-      });
+      accountRevision = _accountRevision;
+      final result = await _native.invokeMapMethod<String, dynamic>(
+        takeoverPurpose == null ? 'login' : 'takeOverAccount',
+        {
+          'e164': e164,
+          'password': csbToken,
+          'sipPwd': sipPwd,
+          'rootDer': rootDer,
+          'accountKey': accountKey,
+          'registerGateway': registerGateway,
+          'forceReconnect': forceReconnect,
+          'purpose': ?takeoverPurpose,
+          'outgoingAccount': ?outgoingAccount,
+        },
+      );
       if (generation != _loginGeneration) return false;
+      if (_activeAccountKey != accountKey) return false;
+      // A native account event can arrive before this older method reply.
+      // Keep its terminal state, including a disconnect after login succeeded.
+      if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = result?['loggedIn'] == true;
       status = '${result?['status'] ?? (loggedIn ? 'registered' : 'failed')}';
+      final detail = loggedIn
+          ? ''
+          : '${result?['detail'] ?? result?['error'] ?? ''}';
+      if (detail.isNotEmpty) lastError = detail;
       updateAccountStatus(
         accountKey,
-        loggedIn ? 'online' : 'failed',
-        detail: loggedIn ? '' : status,
+        loggedIn
+            ? 'online'
+            : const {
+                'connecting',
+                'registering',
+                'reconnecting',
+                'offline',
+                'paused',
+              }.contains(status)
+            ? status
+            : 'failed',
+        detail: detail,
+        authExpired: result?['authExpired'] as bool?,
+        errorCode: result?['errorCode'] as String?,
+        owner: result?['owner'] as String?,
       );
       return loggedIn;
     } on PlatformException catch (error) {
       if (generation != _loginGeneration) return false;
+      if (_activeAccountKey != accountKey) return false;
+      if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = false;
       status = 'failed';
       lastError = error.message ?? error.code;
@@ -200,6 +374,8 @@ class RouterSession {
       return false;
     } catch (error) {
       if (generation != _loginGeneration) return false;
+      if (_activeAccountKey != accountKey) return false;
+      if (_accountRevision != accountRevision) return loggedIn;
       loggedIn = false;
       status = 'failed';
       lastError = '$error';
@@ -218,7 +394,7 @@ class RouterSession {
     await _native.invokeMethod<void>('backgroundStatus', {'state': state});
   }
 
-  Future<void> syncSmsAccounts(List<Map<String, String>> accounts) async {
+  Future<void> syncSmsAccounts(List<Map<String, dynamic>> accounts) async {
     try {
       final rootDer = await _rootDer();
       final registrations = accounts
@@ -231,7 +407,7 @@ class RouterSession {
       final capacity = result?['capacity'] as int? ?? registrations.length;
       for (var index = capacity; index < registrations.length; index++) {
         updateAccountStatus(
-          registrations[index]['accountKey'] ?? '',
+          '${registrations[index]['accountKey'] ?? ''}',
           'failed',
           detail: 'Background account limit reached',
         );
@@ -243,19 +419,33 @@ class RouterSession {
     }
   }
 
-  Future<bool> dial(String number, {String displayName = ''}) async {
+  Future<bool> dial(
+    String number, {
+    String displayName = '',
+    String? e164,
+  }) async {
     lastError = null;
     try {
+      final revision = _callRevision;
+      if (_activeCallRecord == null && !inCall) _resetRecordingScope();
       final result = await _native.invokeMapMethod<String, dynamic>('dial', {
         'number': number,
         'displayName': displayName,
+        'e164': ?e164,
       });
-      callId = result?['callId'] as int?;
-      callState = '${result?['state'] ?? 'dialing'}';
-      callNumber = number;
-      _updateCallRecord();
-      _changes.add(null);
-      return callId != null;
+      // CallKit can deliver connected/ended while the dial request is pending.
+      // A late method result must not rewind that event or revive an ended call.
+      if (_callRevision == revision) {
+        final rawId = result?['callId'];
+        callId = rawId is int ? rawId : int.tryParse('$rawId');
+        callState = '${result?['state'] ?? 'dialing'}';
+        callNumber = number;
+        systemIncomingPresentation = false;
+        callMediaMode = '';
+        _updateCallRecord();
+        _changes.add(null);
+      }
+      return inCall;
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;
       _changes.add(null);
@@ -263,9 +453,44 @@ class RouterSession {
     }
   }
 
+  Future<void> finishTemporaryAccount(String e164) async {
+    await _native.invokeMethod<void>('finishTemporaryAccount', {'e164': e164});
+  }
+
+  Future<void> reserveOutgoingCall(String e164) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final state = await _native.invokeMapMethod<String, dynamic>(
+      'reserveOutgoingCall',
+      {'e164': e164},
+    );
+    if (state != null) onBackendStatus?.call(state);
+  }
+
+  Future<void> cancelPreparedCall(String e164) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final state = await _native.invokeMapMethod<String, dynamic>(
+      'cancelPreparedCall',
+      {'e164': e164},
+    );
+    if (state != null) onBackendStatus?.call(state);
+  }
+
   Future<Map<String, String>> deviceInfo() async {
     final result = await _native.invokeMapMethod<String, dynamic>('deviceInfo');
     return result?.map((key, value) => MapEntry(key, '$value')) ?? const {};
+  }
+
+  Future<void> acknowledgeCallPresentation(int presentedCallId) async {
+    if (callId != presentedCallId || !incomingCall || !showInAppCall) return;
+    try {
+      await _native.invokeMethod<void>('acknowledgeCallPresentation', {
+        'callId': presentedCallId,
+      });
+    } on PlatformException {
+      // The server can still deliver its notification fallback.
+    } on MissingPluginException {
+      // Android owns its incoming-call presentation natively.
+    }
   }
 
   Future<void> hangup() async {
@@ -293,27 +518,66 @@ class RouterSession {
   }
 
   Future<bool> startRecording() async {
+    final owner = _activeCallRecord;
+    final request = ++_recordingRequest;
+    final revision = _callRevision;
     try {
-      recordingPath = await _native.invokeMethod<String>('startRecording');
-      recording = recordingPath != null;
+      final path = await _native.invokeMethod<String>('startRecording');
+      if (!identical(owner, _activeCallRecord) ||
+          request != _recordingRequest ||
+          !connectedCall) {
+        return false;
+      }
+      // Native state includes the actual segment start time. A later native
+      // stop/interruption also takes precedence over this method response.
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          _callRevision != revision) {
+        return recording;
+      }
+      if (recordingPath != path) _recordingStartedAt = null;
+      recordingPath = path;
+      recording = path != null && path.isNotEmpty;
+      _syncRecordingStartedAt();
+      if (recording) {
+        final id = recordingFileId(path!);
+        if (!_recordingIds.contains(id)) _recordingIds.add(id);
+        _updateCallRecord();
+      }
       _changes.add(null);
       return recording;
     } on PlatformException catch (error) {
-      lastError = error.message ?? error.code;
-      _changes.add(null);
+      if (identical(owner, _activeCallRecord) && request == _recordingRequest) {
+        lastError = error.message ?? error.code;
+        _changes.add(null);
+      }
       return false;
     }
   }
 
   Future<void> stopRecording() async {
+    final owner = _activeCallRecord;
+    final request = ++_recordingRequest;
     try {
-      recordingPath =
-          await _native.invokeMethod<String>('stopRecording') ?? recordingPath;
+      final path = await _native.invokeMethod<String>('stopRecording');
+      if (!identical(owner, _activeCallRecord) ||
+          request != _recordingRequest) {
+        return;
+      }
+      recordingPath = path ?? recordingPath;
       recording = false;
+      _syncRecordingStartedAt();
+      if (recordingPath?.isNotEmpty == true) {
+        final id = recordingFileId(recordingPath!);
+        if (!_recordingIds.contains(id)) _recordingIds.add(id);
+        _updateCallRecord();
+      }
+      recordingRevision++;
       _changes.add(null);
     } on PlatformException catch (error) {
-      lastError = error.message ?? error.code;
-      _changes.add(null);
+      if (identical(owner, _activeCallRecord) && request == _recordingRequest) {
+        lastError = error.message ?? error.code;
+        _changes.add(null);
+      }
     }
   }
 
@@ -331,9 +595,11 @@ class RouterSession {
 
   Future<void> setSpeaker(bool value) async {
     try {
-      speaker =
+      final revision = _callRevision;
+      final actual =
           await _native.invokeMethod<bool>('setSpeaker', {'speaker': value}) ??
           value;
+      if (_callRevision == revision) speaker = actual;
       _changes.add(null);
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;
@@ -342,11 +608,25 @@ class RouterSession {
   }
 
   Future<void> sendDtmf(String digit) async {
+    unawaited(playDialTone(digit));
     try {
       await _native.invokeMethod<void>('sendDtmf', {'digit': digit});
     } on PlatformException catch (error) {
       lastError = error.message ?? error.code;
       _changes.add(null);
+    }
+  }
+
+  Future<void> playDialTone(String digit) async {
+    if (digit.length != 1 || !'0123456789*#ABCD+'.contains(digit)) return;
+    try {
+      await _native.invokeMethod<void>('playDialTone', {
+        'digit': digit == '+' ? '0' : digit,
+      });
+    } on PlatformException {
+      // Local feedback must not prevent entering a number or sending DTMF.
+    } on MissingPluginException {
+      // Older native builds may not yet provide keypad feedback.
     }
   }
 
@@ -362,10 +642,12 @@ class RouterSession {
     status = 'idle';
     callId = null;
     callState = 'idle';
+    systemIncomingPresentation = false;
+    callMediaMode = '';
     _callClock.stop();
     _updateCallRecord();
     _callClock.reset();
-    recording = false;
+    _resetRecordingScope();
     muted = false;
     speaker = false;
     _activeAccountKey = '';
@@ -377,9 +659,20 @@ class RouterSession {
     String accountKey,
     String state, {
     String detail = '',
+    bool? authExpired,
+    String? errorCode,
+    String? owner,
   }) {
     if (accountKey.isEmpty) return;
-    accountStatuses[accountKey] = RouterAccountStatus(state, detail: detail);
+    final previous = accountStatuses[accountKey];
+    accountStatuses[accountKey] = RouterAccountStatus(
+      state,
+      detail: detail,
+      authExpired: authExpired ?? previous?.authExpired ?? false,
+      errorCode:
+          errorCode ?? (state == 'failed' ? previous?.errorCode ?? '' : ''),
+      owner: owner ?? previous?.owner ?? '',
+    );
     smsOnlineAccounts = accountStatuses.values
         .where((item) => item.online)
         .length;

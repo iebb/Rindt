@@ -18,7 +18,7 @@ class L10nEn extends L10n {
   String get addAccount => 'Add account';
 
   @override
-  String get signInSubtitle => 'Use your mainland China mobile number.';
+  String get welcome => 'Welcome to Rindt';
 
   @override
   String get reloginSubtitle =>
@@ -93,6 +93,12 @@ class L10nEn extends L10n {
   String get accounts => 'Accounts';
 
   @override
+  String get searchMessages => 'Search messages';
+
+  @override
+  String get noSearchResults => 'No results';
+
+  @override
   String get noMessages => 'No messages yet';
 
   @override
@@ -162,7 +168,7 @@ class L10nEn extends L10n {
 
   @override
   String get enableRoamingManuallyBody =>
-      'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished. iOS does not allow Rindt to change this setting for you.';
+      'On iPhone, open Settings > Cellular, select this SIM, and turn on Data Roaming. Return to Rindt when finished.';
 
   @override
   String get dataRoamingEnabled => 'I\'ve turned it on';
@@ -178,7 +184,7 @@ class L10nEn extends L10n {
   String get ok => 'OK';
 
   @override
-  String get justalkRouter => 'Justalk router';
+  String get justalkRouter => 'Voice and messages';
 
   @override
   String get connectRouter => 'Connect';
@@ -238,6 +244,9 @@ class L10nEn extends L10n {
   String get keypad => 'Keypad';
 
   @override
+  String get backToCall => 'Back to call';
+
+  @override
   String get hangUp => 'End call';
 
   @override
@@ -277,6 +286,21 @@ class L10nEn extends L10n {
   String get language => 'Language';
 
   @override
+  String get preferences => 'Preferences';
+
+  @override
+  String get appearance => 'Appearance';
+
+  @override
+  String get darkMode => 'Dark mode';
+
+  @override
+  String get lightMode => 'Light mode';
+
+  @override
+  String get followSystem => 'Follow system';
+
+  @override
   String get english => 'English';
 
   @override
@@ -292,16 +316,22 @@ class L10nEn extends L10n {
   String get loginExpired => 'Login expired';
 
   @override
-  String get routerOnline => 'Router online';
+  String get routerOnline => 'Voice connected';
 
   @override
-  String get routerConnecting => 'Router connecting…';
+  String get routerConnecting => 'Voice disconnected, connecting…';
 
   @override
-  String get routerOffline => 'Router offline';
+  String get routerOffline => 'Voice disconnected';
 
   @override
-  String get routerFailed => 'Router failed';
+  String get callAvailable => 'Calls available';
+
+  @override
+  String get callUnavailable => 'Calls unavailable';
+
+  @override
+  String get routerFailed => 'Voice connection failed';
 
   @override
   String get useAccount => 'Use';
@@ -326,4 +356,318 @@ class L10nEn extends L10n {
 
   @override
   String get yesterday => 'Yesterday';
+
+  @override
+  String get jochenServer => 'Jochen server';
+
+  @override
+  String get jochenDescription =>
+      'Optional: receive incoming calls and SMS while Rindt is in the background. Without Jochen, Rindt connects directly while running.';
+
+  @override
+  String get jochenUrl => 'Server address';
+
+  @override
+  String get jochenToken => 'Access token';
+
+  @override
+  String get jochenTokenHint => 'Copy from the Jochen web page';
+
+  @override
+  String get jochenSave => 'Save';
+
+  @override
+  String get jochenRemove => 'Sign out of Jochen';
+
+  @override
+  String get jochenDirect => 'Direct connection';
+
+  @override
+  String get jochenConnected => 'Jochen connected';
+
+  @override
+  String get jochenConfigured => 'Disconnected';
+
+  @override
+  String get jochenPushPermission => 'Enable notifications';
+
+  @override
+  String get jochenApnsReady => 'Notification token registered';
+
+  @override
+  String get jochenApnsPending => 'Notification token not available yet';
+
+  @override
+  String get jochenVoipReady => 'Incoming call token registered';
+
+  @override
+  String get jochenVoipPending => 'Incoming call token not available yet';
+
+  @override
+  String get jochenCallkit => 'System calls (CallKit)';
+
+  @override
+  String get jochenCallkitHelp =>
+      'CallKit may be unavailable in some regions. Calls can still use the in-app interface.';
+
+  @override
+  String get jochenAccounts => 'Server accounts';
+
+  @override
+  String get jochenAccountsHelp =>
+      'Your signed-in numbers are registered with Jochen. Import the same accounts on the server first.';
+
+  @override
+  String get jochenNoAccounts => 'No accounts on this server';
+
+  @override
+  String get jochenInvalidUrl => 'Enter a valid HTTPS server address';
+
+  @override
+  String get jochenMissingToken => 'Enter the access token';
+
+  @override
+  String get jochenInCall => 'Try again after the call';
+
+  @override
+  String get jochenRefresh => 'Refresh connection status';
+
+  @override
+  String get jochenSimulatorNote =>
+      'Push tokens require an Apple-signed app and a supported device. TestFlight uses the production push environment.';
+
+  @override
+  String get jochenNotificationsDenied =>
+      'Enable notifications for Rindt in iOS Settings.';
+
+  @override
+  String get jochenLogin => 'Sign in with Jochen';
+
+  @override
+  String get jochenPhoneLogin => 'Phone sign-in';
+
+  @override
+  String get jochenUpload => 'Sync to Jochen';
+
+  @override
+  String get jochenUploadAndConnect => 'Upload accounts and connect';
+
+  @override
+  String get jochenUseServerAccounts => 'Use server accounts';
+
+  @override
+  String get jochenPendingAccounts => 'Accounts to sync';
+
+  @override
+  String get jochenSynced => 'Synced';
+
+  @override
+  String get jochenNothingToUpload => 'No accounts to sync';
+
+  @override
+  String get jochenVerifyAccount => 'Verify the accounts that need syncing';
+
+  @override
+  String get jochenInvalidToken => 'Incorrect access token';
+
+  @override
+  String get jochenUpdateServer => 'Update your Jochen server';
+
+  @override
+  String get jochenInvalidResponse => 'Invalid server response';
+
+  @override
+  String get jochenTlsError => 'Invalid server certificate';
+
+  @override
+  String get jochenConnectionFailed => 'Jochen connection failed';
+
+  @override
+  String get jochenDisconnected => 'Jochen disconnected';
+
+  @override
+  String get jochenConnecting => 'Connecting to Jochen';
+
+  @override
+  String get jochenConnection => 'Server connection';
+
+  @override
+  String get jochenNotifications => 'Notifications';
+
+  @override
+  String get jochenBackgroundCalls => 'Background calls';
+
+  @override
+  String get jochenEnabled => 'On';
+
+  @override
+  String get jochenDisabled => 'Off';
+
+  @override
+  String get jochenUnavailable => 'Unavailable';
+
+  @override
+  String get jochenOpenSettings => 'Open Settings';
+
+  @override
+  String get jochenSyncServerAccounts => 'Sync server accounts';
+
+  @override
+  String get jochenNotificationPermission => 'Notification permission';
+
+  @override
+  String get jochenPushService => 'Push service';
+
+  @override
+  String get jochenSaved => 'Saved';
+
+  @override
+  String get accountOperationInProgress =>
+      'Wait for the current operation to finish';
+
+  @override
+  String get routerReconnecting => 'Voice disconnected, reconnecting…';
+
+  @override
+  String get jochenSyncPending => 'Waiting to sync';
+
+  @override
+  String get callMediaLocal => 'On-device audio';
+
+  @override
+  String get callMediaConnectingLocal => 'Connecting on-device audio';
+
+  @override
+  String get callMediaRelay => 'Server-relayed audio';
+
+  @override
+  String get callMediaConnectingRelay => 'Connecting server audio';
+
+  @override
+  String get connectionRetryingAutomatically => 'Retrying automatically';
+
+  @override
+  String get localTakeover => 'Take over locally';
+
+  @override
+  String get restoreServerReception => 'Restore server reception';
+
+  @override
+  String get localReception => 'Local reception enabled';
+
+  @override
+  String get serverReceptionPaused => 'Server reception paused';
+
+  @override
+  String get retryConnection => 'Retry connection';
+
+  @override
+  String get localDialOnDemand => 'Outgoing calls connect when you dial';
+
+  @override
+  String get waitingForServerReception => 'Waiting to restore server reception';
+
+  @override
+  String get serverReceptionReady => 'Server reception ready';
+
+  @override
+  String get restoringServerReception => 'Restoring server reception';
+
+  @override
+  String get serverReceptionRestoreFailed =>
+      'Reception was not restored. Try again';
+
+  @override
+  String get restoreServerReceptionHint =>
+      'Jochen will handle incoming calls again';
+
+  @override
+  String get restoreServerReceptionWhenConnected =>
+      'Reception will be restored when Jochen reconnects';
+
+  @override
+  String get receptionOnOtherDevice => 'Reception is on another phone';
+
+  @override
+  String get retryServerReception => 'Retry restoration';
+
+  @override
+  String get callSettings => 'Call settings';
+
+  @override
+  String get defaultOutgoingNumber => 'Default outgoing number';
+
+  @override
+  String get outgoingNumber => 'Outgoing number';
+
+  @override
+  String get receiveOnThisPhone => 'Receive on this iPhone';
+
+  @override
+  String get incomingDisabled => 'Incoming calls disabled on this iPhone';
+
+  @override
+  String get incomingViaTelegram => 'Incoming calls go to Telegram';
+
+  @override
+  String get incomingNotForwarded => 'Incoming calls are not forwarded';
+
+  @override
+  String get incomingPreferenceFailed =>
+      'Could not save. Check your connection and try again.';
+
+  @override
+  String get outgoingPreparing => 'Preparing your call';
+
+  @override
+  String get recordings => 'Recordings';
+
+  @override
+  String get callRecording => 'Call recording';
+
+  @override
+  String get noRecordings => 'No recordings';
+
+  @override
+  String get playRecording => 'Play';
+
+  @override
+  String get exportRecording => 'Export';
+
+  @override
+  String get viewRecordings => 'View recordings';
+
+  @override
+  String get recordingIncomplete => 'Recording incomplete';
+
+  @override
+  String get recordingWaitForCall => 'Play or export after the call ends';
+
+  @override
+  String get recordingFileMissing => 'Recording file not found';
+
+  @override
+  String get recordingOpenFailed => 'Could not open the recording. Try again.';
+
+  @override
+  String get callDiagnostics => 'Call diagnostics';
+
+  @override
+  String get callDiagnosticsHint =>
+      'Enable, reproduce the issue, then disable and export.';
+
+  @override
+  String get exportCallDiagnostics => 'Export diagnostics';
+
+  @override
+  String get callDiagnosticsLoadFailed =>
+      'Could not load diagnostics. Try again.';
+
+  @override
+  String get callDiagnosticsChangeFailed =>
+      'Could not save the diagnostic setting. Try again.';
+
+  @override
+  String get callDiagnosticsExportFailed =>
+      'Could not export diagnostics. Try again.';
 }

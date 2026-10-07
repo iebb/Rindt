@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -67,6 +68,11 @@ class JustalkBridge(
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var muted = false
     private var speaker = false
+    private var keypadTone: ToneGenerator? = null
+    private val releaseKeypadTone = Runnable {
+        keypadTone?.release()
+        keypadTone = null
+    }
     private val loginTimeout = Runnable {
         finishError("timeout", "Router registration timed out")
     }
@@ -97,6 +103,7 @@ class JustalkBridge(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "appVersion" -> result.success(appVersion())
             "startBackgroundSession" -> {
                 try {
                     InboxSyncService.ensureStarted(appContext)
@@ -121,9 +128,28 @@ class JustalkBridge(
             "setMuted" -> main.post { setMuted(call, result) }
             "setSpeaker" -> main.post { setSpeaker(call, result) }
             "sendDtmf" -> main.post { sendDtmf(call, result) }
+            "playDialTone" -> main.post { playDialTone(call, result) }
             "deviceInfo" -> result.success(deviceInfo())
             else -> result.notImplemented()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun appVersion(): Map<String, String> {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.packageManager.getPackageInfo(
+                appContext.packageName,
+                PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        }
+        val build = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+        return mapOf("version" to info.versionName.orEmpty(), "build" to build.toString())
     }
 
     private fun startLogin(call: MethodCall, result: MethodChannel.Result) {
@@ -794,6 +820,31 @@ class JustalkBridge(
         speaker = value
         emitCallState()
         result.success(value)
+    }
+
+    private fun playDialTone(call: MethodCall, result: MethodChannel.Result) {
+        val digit = call.argument<String>("digit")
+        val tone = when (digit) {
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" ->
+                ToneGenerator.TONE_DTMF_0 + digit.toInt()
+            "*" -> ToneGenerator.TONE_DTMF_S
+            "#" -> ToneGenerator.TONE_DTMF_P
+            "A" -> ToneGenerator.TONE_DTMF_A
+            "B" -> ToneGenerator.TONE_DTMF_B
+            "C" -> ToneGenerator.TONE_DTMF_C
+            "D" -> ToneGenerator.TONE_DTMF_D
+            else -> { result.success(null); return }
+        }
+        try {
+            main.removeCallbacks(releaseKeypadTone)
+            val generator = keypadTone ?: ToneGenerator(AudioManager.STREAM_DTMF, 70).also { keypadTone = it }
+            generator.startTone(tone, 120)
+            main.postDelayed(releaseKeypadTone, 200)
+            result.success(null)
+        } catch (_: RuntimeException) {
+            releaseKeypadTone.run()
+            result.success(null)
+        }
     }
 
     private fun sendDtmf(call: MethodCall, result: MethodChannel.Result) {

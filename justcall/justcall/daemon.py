@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -9,9 +10,11 @@ import pathlib
 import sqlite3
 from typing import Any
 
-from .config import Config, load_config, validate_runtime
+from .accounts import load_configured_account_document
+from .config import Config, load_config, telegram_enabled, validate_runtime
+from .mobile import MobileBackend
 from .notifications import NotificationManager
-from .telegram import TelegramSink
+from .telegram import TelegramSink, TelegramLoginRequired
 from .web import WebAdmin
 
 
@@ -24,7 +27,10 @@ async def serve(config_path: pathlib.Path) -> None:
     while True:
         config = load_config(config_path)
         reload_requested = asyncio.Event()
-        admin = WebAdmin(config, reload_requested.set) if config.web.enabled else None
+        mobile = MobileBackend(config, on_accounts_saved=reload_requested.set) if getattr(getattr(config, "mobile", None), "enabled", False) else None
+        admin = WebAdmin(config, reload_requested.set, mobile) if config.web.enabled else None
+        if admin is not None:
+            admin.calls_active = lambda: bool(mobile and (mobile.calls or mobile.outgoing or mobile.other_calls_active()))
         bridge: asyncio.Task[None] | None = None
         reloader: asyncio.Task[bool] | None = None
         try:
@@ -36,24 +42,31 @@ async def serve(config_path: pathlib.Path) -> None:
                 if admin is None:
                     raise
                 log.error("call bridge is stopped: %s", error)
+                admin.set_account_connection_state("offline", "configuration_required")
                 await reload_requested.wait()
                 log.info("configuration saved; retrying call bridge")
                 continue
-            bridge = asyncio.create_task(run(config), name="call-bridge")
             if admin is None:
+                bridge = asyncio.create_task(run(config, mobile, admin), name="call-bridge")
                 await bridge
                 return
             reloader = asyncio.create_task(reload_requested.wait(), name="config-reload")
-            done, _ = await asyncio.wait(
-                (bridge, reloader), return_when=asyncio.FIRST_COMPLETED
-            )
-            if bridge in done:
+            while not reload_requested.is_set():
+                bridge = asyncio.create_task(run(config, mobile, admin), name="call-bridge")
+                done, _ = await asyncio.wait(
+                    (bridge, reloader), return_when=asyncio.FIRST_COMPLETED
+                )
+                if reloader in done:
+                    break
                 try:
                     await bridge
                 except Exception as error:
                     log.error("call bridge failed: %s; restarting in %.0fs", error, BRIDGE_RESTART_DELAY)
+                    await _reset_mobile_bridge(mobile, admin)
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(reload_requested.wait(), BRIDGE_RESTART_DELAY)
+                    # Keep the web server and its pending Telegram login alive
+                    # while an unauthorized Telegram session is being repaired.
                     continue
                 return
             log.info("configuration saved; reloading call bridge")
@@ -66,8 +79,37 @@ async def serve(config_path: pathlib.Path) -> None:
                 bridge.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await bridge
+            if mobile is not None:
+                await mobile.close()
             if admin is not None:
                 await admin.close()
+
+
+async def _reset_mobile_bridge(mobile: MobileBackend | None, admin: WebAdmin | None = None) -> None:
+    """End state tied to the failed monitor while keeping mobile connections."""
+    if admin is not None:
+        admin.set_account_connection_state("offline", "bridge_stopped")
+    if mobile is None:
+        return
+    mobile.writer = None
+    mobile.account_sessions.monitor_changed()
+    for task in list(mobile.voip_push_tasks):
+        task.cancel()
+    for event in list(mobile.calls.values()):
+        await mobile.handle_event({**event, "state": "ended"})
+    accounts = {value["account_index"]: account for account, value in mobile.accounts.items()}
+    for index, request_id in list(mobile.outgoing):
+        await mobile.handle_event({
+            "type": "call", "state": "ended", "direction": "outgoing",
+            "account_index": index, "account": accounts.get(index, ""),
+            "request_id": request_id,
+        })
+    for index, account in accounts.items():
+        await mobile.handle_event({
+            "type": "status", "account_index": index, "account": account,
+            "state": "offline", "error_code": "bridge_stopped",
+            "error": "Jochen 通话连接已断开",
+        })
 
 
 class DeliveryStore:
@@ -87,7 +129,56 @@ class DeliveryStore:
                 received_at TEXT DEFAULT CURRENT_TIMESTAMP
             )"""
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(messages)")}
+        if "message_key" not in columns:
+            self.connection.execute("ALTER TABLE messages ADD COLUMN message_key TEXT")
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS messages_account_message_key ON messages(account, message_key) WHERE message_key IS NOT NULL"
+        )
         self.connection.commit()
+
+    def _message_storage_id(self, event: dict[str, Any]) -> str:
+        event_id = str(event.get("event_id") or "")
+        account = str(event.get("account") or "")
+        previous = self.connection.execute(
+            "SELECT account FROM messages WHERE event_id = ?", (event_id,),
+        ).fetchone()
+        if not account or previous is None or not previous[0] or previous[0] == account:
+            return event_id
+        # Only a proven cross-account collision gets a new storage ID. Keep
+        # the old row and the provider-facing event_id untouched. Legacy events
+        # without a stable key can still be namespaced by their explicit owner.
+        key = str(event.get("message_key") or "") or event_id
+        digest = hashlib.sha256((account + "\0" + key).encode()).hexdigest()
+        return "message:v1:" + digest
+
+    def contains_message(self, event: dict[str, Any]) -> bool:
+        account = str(event.get("account") or "")
+        message_key = str(event.get("message_key") or "")
+        stored_id = self._message_storage_id(event)
+        if stored_id and self.contains(stored_id):
+            # For an old delivered-only ID there is no owner evidence, so keep
+            # its old deduplication behavior. A known different owner is instead
+            # checked through the namespaced ID above, never discarded globally.
+            if account and message_key:
+                self.connection.execute(
+                    "UPDATE messages SET message_key = ? WHERE event_id = ? AND account = ? AND message_key IS NULL",
+                    (message_key, stored_id, account),
+                )
+                self.connection.commit()
+            return True
+        if account and message_key:
+            existing = self.connection.execute(
+                """SELECT messages.event_id FROM messages
+                   JOIN delivered ON delivered.event_id = messages.event_id
+                   WHERE messages.account = ? AND messages.message_key = ? LIMIT 1""",
+                (account, message_key),
+            ).fetchone()
+            if existing is not None:
+                # The canonical row records ownership. Do not create unowned
+                # raw-ID aliases in delivered, which could hide another number.
+                return True
+        return False
 
     def contains(self, event_id: str) -> bool:
         return self.connection.execute(
@@ -100,23 +191,34 @@ class DeliveryStore:
         )
         self.connection.commit()
 
-    def add_message(self, event: dict[str, Any]) -> None:
+    def add_message(self, event: dict[str, Any]) -> str:
         event_id = str(event.get("event_id") or "")
         if not event_id:
-            return
+            return ""
+        account = str(event.get("account") or "")
+        message_key = str(event.get("message_key") or "") or None
+        stored_id = self._message_storage_id(event)
+        if account and message_key:
+            existing = self.connection.execute(
+                "SELECT event_id FROM messages WHERE account = ? AND message_key = ? ORDER BY rowid LIMIT 1",
+                (account, message_key),
+            ).fetchone()
+            if existing is not None:
+                return str(existing[0])
         self.connection.execute(
             """INSERT OR IGNORE INTO messages
-               (event_id, account_index, account, sender, text)
-               VALUES (?, ?, ?, ?, ?)""",
-            (
-                event_id,
-                int(event.get("account_index", -1)),
-                str(event.get("account") or ""),
-                str(event.get("sender") or ""),
-                str(event.get("text") or ""),
-            ),
+               (event_id, account_index, account, sender, text, message_key)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (stored_id, int(event.get("account_index", -1)), account,
+             str(event.get("sender") or ""), str(event.get("text") or ""), message_key),
         )
+        if account and message_key:
+            self.connection.execute(
+                "UPDATE messages SET message_key = ? WHERE event_id = ? AND account = ? AND message_key IS NULL",
+                (message_key, stored_id, account),
+            )
         self.connection.commit()
+        return stored_id
 
     def recent_messages(self, selector: str, limit: int) -> list[dict[str, Any]]:
         try:
@@ -146,30 +248,74 @@ class DeliveryStore:
         self.connection.close()
 
 
-async def run(config: Config) -> None:
+class _NoTelegramSink:
+    """Keep the same dispatch path when Jochen is used only by iOS."""
+
+    def attach_monitor(self, _writer) -> None:
+        pass
+
+    async def start(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+    async def sms(self, _event) -> None:
+        pass
+
+    incoming_call = call_audio = status = balance = sms
+
+
+async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdmin | None = None) -> None:
     validate_runtime(config)
+    _, accounts = load_configured_account_document(config.accounts)
+    if not accounts:
+        # Keep the web/mobile API alive. Importing an account requests a reload
+        # and cancels this idle bridge; the new bridge then starts the monitor.
+        log.info("No Rindt accounts configured; waiting for an account upload")
+        await asyncio.Event().wait()
+        return
     deliveries = DeliveryStore(config.session.parent / "events.sqlite3")
-    sink = TelegramSink(config, deliveries)
+    sink = TelegramSink(config, deliveries) if telegram_enabled(config) else _NoTelegramSink()
+    if isinstance(sink, TelegramSink):
+        if mobile is not None:
+            mobile.other_calls_active = lambda: sink.call_in_progress
+            if config.notifications.record_unanswered:
+                mobile.on_unanswered = sink.incoming_call
+        sink.can_start_calls = lambda: sink.ready and not (mobile and mobile.reloading) and not (admin and admin.reloading)
+    if admin is not None:
+        admin.calls_active = lambda: bool(
+            (mobile and (mobile.calls or mobile.outgoing))
+            or (isinstance(sink, TelegramSink) and sink.call_in_progress)
+        )
     notifications = NotificationManager(config.bark, config.notifications)
     process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[None] | None = None
+    telegram_task: asyncio.Task[None] | None = None
     try:
-        await sink.start()
         await notifications.start()
-        await _replay_pending(
-            config.session.parent / "monitor-events.jsonl",
-            sink,
-            deliveries,
-            notifications,
-        )
+        if mobile is not None:
+            await mobile.start()
+        if isinstance(sink, TelegramSink):
+            if admin is not None:
+                admin.telegram_state = "connecting"
+            telegram_task = asyncio.create_task(_start_telegram(sink, config, deliveries, notifications, admin), name="telegram-connect")
+        else:
+            if admin is not None:
+                admin.telegram_state = "disabled"
+            await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
         diagnostic_args = []
         if probe_after := os.environ.get("JOCHEN_PROBE_AFTER") or os.environ.get(
             "JUSTCALL_PROBE_AFTER"
         ):
             diagnostic_args = ["-probe-after", probe_after]
+        if mobile is not None:
+            diagnostic_args += ["-ownership-state", str(mobile.account_sessions.path), "-yield-on-disconnect"]
         process_environment = os.environ.copy()
         if config.verbose:
             process_environment["JOCHEN_VERBOSE"] = "1"
+        if admin is not None:
+            admin.set_account_connection_state("connecting")
         process = await asyncio.create_subprocess_exec(
             str(config.monitor),
             "-accounts",
@@ -188,17 +334,29 @@ async def run(config: Config) -> None:
         )
         assert process.stdin is not None
         sink.attach_monitor(process.stdin)
+        if mobile is not None:
+            mobile.attach_monitor(process.stdin)
+            # A complete JSON line from either producer must stay contiguous.
+            if isinstance(sink, TelegramSink):
+                sink._monitor_lock = mobile.writer_lock
         stderr_task = asyncio.create_task(_log_stderr(process), name="monitor-stderr")
         assert process.stdout is not None
         async for line in process.stdout:
             try:
                 event = json.loads(line)
-                await _dispatch(event, sink, deliveries, notifications)
+                await _dispatch(event, sink, deliveries, notifications, mobile, admin)
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
         raise RuntimeError(f"Jochen monitor exited with status {return_code}")
     finally:
+        if telegram_task is not None:
+            telegram_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await telegram_task
+        if mobile is not None:
+            mobile.writer = None
+            mobile.account_sessions.monitor_changed()
         if process is not None and process.returncode is None:
             process.terminate()
             try:
@@ -215,6 +373,29 @@ async def run(config: Config) -> None:
         deliveries.close()
 
 
+async def _start_telegram(sink, config, deliveries, notifications, admin) -> None:
+    """Telegram readiness is independent of the provider monitor and iOS."""
+    try:
+        await asyncio.wait_for(sink.start(), 20)
+    except TelegramLoginRequired:
+        if admin is not None:
+            admin.telegram_state = "login_required"
+        log.warning("Telegram is waiting for web login; iOS and provider monitoring continue")
+        with contextlib.suppress(Exception):
+            await sink.close()
+        return
+    except Exception as error:
+        if admin is not None:
+            admin.telegram_state = "failed"
+        log.warning("Telegram connection failed (%s); iOS and provider monitoring continue", type(error).__name__)
+        with contextlib.suppress(Exception):
+            await sink.close()
+        return
+    if admin is not None:
+        admin.telegram_state = "online"
+    await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
+
+
 async def _log_stderr(process: asyncio.subprocess.Process) -> None:
     assert process.stderr is not None
     async for line in process.stderr:
@@ -226,27 +407,51 @@ async def _dispatch(
     sink: TelegramSink,
     deliveries: DeliveryStore,
     notifications: NotificationManager | None = None,
+    mobile: MobileBackend | None = None,
+    admin: WebAdmin | None = None,
 ) -> None:
     event_type = event.get("type")
+    if admin is not None:
+        admin.handle_account_event(event)
+    if mobile is not None and mobile.reloading and event_type in {"call", "call_audio"}:
+        return
     if event_type == "sms":
         event_id = str(event.get("event_id") or "")
-        if event_id and deliveries.contains(event_id):
+        if deliveries.contains_message(event):
             return
         if notifications is not None:
             notifications.enqueue(event)
+        stored_id = deliveries.add_message(event) if event_id else ""
+        if mobile is not None:
+            await mobile.handle_event(event)
         await sink.sms(event)
-        if event_id:
-            deliveries.add_message(event)
-            deliveries.add(event_id)
+        if stored_id:
+            deliveries.add(stored_id)
     elif event_type == "call":
         if notifications is not None:
             notifications.enqueue(event)
-        await sink.incoming_call(event)
+        handled = await mobile.handle_event(event) if mobile is not None else False
+        if not handled:
+            await sink.incoming_call(event)
+    elif event_type == "call_media":
+        if mobile is not None:
+            await mobile.handle_event(event)
     elif event_type == "call_audio":
-        await sink.call_audio(event)
+        handled = await mobile.handle_event(event) if mobile is not None else False
+        if not handled:
+            await sink.call_audio(event)
     elif event_type in {"ready", "status"}:
+        if mobile is not None:
+            await mobile.handle_event(event)
         await sink.status(event)
+    elif event_type in {"auth", "account_control"}:
+        if mobile is not None:
+            await mobile.handle_event(event)
+        if event_type == "account_control":
+            await sink.status(event)
     elif event_type == "balance":
+        if mobile is not None:
+            await mobile.handle_event(event)
         await sink.balance(event)
 
 
@@ -262,7 +467,9 @@ async def _replay_pending(
         for line in source:
             try:
                 event = json.loads(line)
-                if event.get("type") in {"sms", "call"}:
+                # Calls belong to the monitor session that emitted them; replaying
+                # a stale invitation would ring a phone with nothing to answer.
+                if event.get("type") == "sms":
                     await _dispatch(event, sink, deliveries, notifications)
             except Exception:
                 log.exception("failed to replay buffered monitor event")

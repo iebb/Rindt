@@ -14,6 +14,8 @@ class SavedAccount {
     this.csForward = '',
     this.authenticationCode = '',
     this.loginExpired = false,
+    this.jochenUrl = '',
+    this.pendingJochenSync = false,
   });
 
   final String mobile;
@@ -30,19 +32,26 @@ class SavedAccount {
   final String csForward;
   final String authenticationCode;
   final bool loginExpired;
+  final String jochenUrl;
+  final bool pendingJochenSync;
 
   bool get parkingOn => csForward == '2';
   bool get trusted => authenticationCode == '1';
 
   String get e164 {
+    final number = mobile.trim().replaceAll(RegExp(r'\s'), '');
+    final country = countryCode.replaceAll(RegExp(r'[+\s]'), '');
     final value = userId.replaceAll(RegExp(r'[\s-]'), '');
-    if (value.startsWith('+') && value.endsWith(mobile)) return value;
-    return '+${countryCode.replaceAll('+', '')}$mobile';
+    if (value.startsWith('+') && value.endsWith(number)) return value;
+    return '+$country$number';
   }
+
+  /// The provider account ID and a national number are legacy aliases only.
+  String get accountKey => e164;
 
   String get display => label.isNotEmpty ? label : mobile;
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeLocalState = false}) => {
     'mobile': mobile,
     'country_code': countryCode,
     'http_token': httpToken,
@@ -57,6 +66,8 @@ class SavedAccount {
     'cs_forward': csForward,
     'authentication_code': authenticationCode,
     'login_expired': loginExpired,
+    if (includeLocalState) 'jochen_url': jochenUrl,
+    if (includeLocalState) 'pending_jochen_sync': pendingJochenSync,
   };
 
   factory SavedAccount.fromJson(Map<String, dynamic> j) {
@@ -92,6 +103,8 @@ class SavedAccount {
       authenticationCode:
           '${trustee['authentication_code'] ?? j['authentication_code'] ?? ''}',
       loginExpired: j['login_expired'] == true,
+      jochenUrl: '${j['jochen_url'] ?? ''}',
+      pendingJochenSync: j['pending_jochen_sync'] == true,
     );
   }
 
@@ -108,6 +121,8 @@ class SavedAccount {
     String? csForward,
     String? authenticationCode,
     bool? loginExpired,
+    String? jochenUrl,
+    bool? pendingJochenSync,
   }) => SavedAccount(
     mobile: mobile,
     countryCode: countryCode,
@@ -123,5 +138,7 @@ class SavedAccount {
     csForward: csForward ?? this.csForward,
     authenticationCode: authenticationCode ?? this.authenticationCode,
     loginExpired: loginExpired ?? this.loginExpired,
+    jochenUrl: jochenUrl ?? this.jochenUrl,
+    pendingJochenSync: pendingJochenSync ?? this.pendingJochenSync,
   );
 }

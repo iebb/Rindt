@@ -4,6 +4,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
 
 import '../app_state.dart';
+import '../voice/ios_backend.dart';
+import 'jochen_settings_page.dart';
 import 'language_picker.dart';
 import 'slider_captcha.dart';
 
@@ -111,6 +113,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _signIn(L10n l10n) async {
+    if (widget.state.accountActionsBlocked) return;
     if (!_phoneOk) {
       widget.state.flash(l10n.enterMobile);
       return;
@@ -138,13 +141,15 @@ class _LoginPageState extends State<LoginPage> {
     final canSubmit = _phoneOk && secret.text.trim().isNotEmpty && !s.busy;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xFFFFFFFF),
+        backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
         leading: s.addingAccount
             ? CupertinoButton(
                 padding: EdgeInsets.zero,
-                onPressed: s.cancelAddAccount,
+                onPressed: s.accountOperationPending
+                    ? null
+                    : s.cancelAddAccount,
                 child: const Icon(CupertinoIcons.back),
               )
             : null,
@@ -167,16 +172,51 @@ class _LoginPageState extends State<LoginPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
             children: [
-              Text(
-                s.loginMobile == null
-                    ? l10n.signInSubtitle
-                    : l10n.reloginSubtitle,
-                style: const TextStyle(
-                  color: CupertinoColors.secondaryLabel,
-                  fontSize: 15,
+              if (!s.addingAccount && s.loginMobile == null) ...[
+                Text(
+                  l10n.welcome,
+                  style: TextStyle(
+                    color: CupertinoColors.secondaryLabel.resolveFrom(context),
+                    fontSize: 15,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 28),
+                const SizedBox(height: 20),
+              ],
+              if (supportsIosBackend && s.loginMobile == null) ...[
+                CupertinoButton.filled(
+                  onPressed: s.busy
+                      ? null
+                      : () => Navigator.of(context).push(
+                          CupertinoPageRoute<void>(
+                            builder: (_) => JochenSettingsPage(
+                              state: s,
+                              signIn: !s.usesIosBackend,
+                            ),
+                          ),
+                        ),
+                  child: Text(
+                    s.usesIosBackend ? l10n.jochenServer : l10n.jochenLogin,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  l10n.jochenPhoneLogin,
+                  style: TextStyle(
+                    color: CupertinoColors.secondaryLabel.resolveFrom(context),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (s.loginMobile != null) ...[
+                Text(
+                  l10n.reloginSubtitle,
+                  style: TextStyle(
+                    color: CupertinoColors.secondaryLabel.resolveFrom(context),
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 28),
+              ],
               CupertinoFormSection.insetGrouped(
                 margin: EdgeInsets.zero,
                 children: [
@@ -186,6 +226,7 @@ class _LoginPageState extends State<LoginPage> {
                       controller: mobile,
                       placeholder: '138 0000 0000',
                       keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.next,
                       prefix: const Padding(
                         padding: EdgeInsets.only(right: 8),
                         child: Text('+86'),
@@ -203,6 +244,7 @@ class _LoginPageState extends State<LoginPage> {
                       controller: secret,
                       placeholder: mode == _Mode.sms ? '000000' : l10n.password,
                       obscureText: mode == _Mode.password,
+                      textInputAction: TextInputAction.go,
                       keyboardType: mode == _Mode.sms
                           ? TextInputType.number
                           : TextInputType.visiblePassword,
@@ -245,8 +287,10 @@ class _LoginPageState extends State<LoginPage> {
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
                     s.notice!,
-                    style: const TextStyle(
-                      color: CupertinoColors.secondaryLabel,
+                    style: TextStyle(
+                      color: CupertinoColors.secondaryLabel.resolveFrom(
+                        context,
+                      ),
                     ),
                   ),
                 ),

@@ -8,7 +8,8 @@ import (
 )
 
 func TestCallKeepAliveNativeWireLayout(t *testing.T) {
-	// Native inform_begin serializes int64(42), then one string-map entry.
+	// The 2026-10-05 Android capture contains this 39-byte periodic payload;
+	// replace only its redacted call ID with int64(42).
 	// Keep this independent of Encoder/Decoder to catch framing or unit errors.
 	want, err := hex.DecodeString("0000010000000000000000002a00000001000000096b656570416c697665000000053330303030")
 	if err != nil {

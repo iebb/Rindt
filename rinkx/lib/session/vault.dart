@@ -4,13 +4,20 @@ import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+import '../app_theme.dart';
 import '../models/account.dart';
+import '../voice/recordings.dart';
 
 class Vault {
+  Future<void> _dataWork = Future<void>.value();
   static const _accountsKey = 'rinkx.accounts';
   static const _activeKey = 'rinkx.active';
+  static const _defaultOutgoingKey = 'rinkx.default_outgoing_e164';
+  static const _aliasesKey = 'rinkx.account_aliases.e164';
+  static const _accountsBackupKey = 'rinkx.accounts.before_e164';
   static const _deviceKey = 'rinkx.device_id';
   static const _localeKey = 'rinkx.locale';
+  static const _themeModeKey = 'rinkx.theme_mode';
 
   String _messagesKey(String accountKey) => 'rinkx.messages.$accountKey';
   String _callsKey(String accountKey) => 'rinkx.calls.$accountKey';
@@ -25,6 +32,17 @@ class Vault {
   Future<void> saveLocale(String code) async {
     if (code != 'en' && code != 'zh') return;
     await (await _prefs).setString(_localeKey, code);
+  }
+
+  Future<AppThemeMode> loadThemeMode() async =>
+      switch ((await _prefs).getString(_themeModeKey)) {
+        'light' => AppThemeMode.light,
+        'dark' => AppThemeMode.dark,
+        _ => AppThemeMode.system,
+      };
+
+  Future<void> saveThemeMode(AppThemeMode mode) async {
+    await (await _prefs).setString(_themeModeKey, mode.name);
   }
 
   Future<String> deviceId() async {
@@ -50,93 +68,309 @@ class Vault {
         '${hex.substring(20)}';
   }
 
-  Future<List<SavedAccount>> loadAll() async {
-    final p = await _prefs;
-    return _decodeAccounts(p.getString(_accountsKey));
+  Future<T> _withIdentity<T>(
+    Future<T> Function(SharedPreferences, _VaultIdentity) action,
+  ) {
+    final next = _dataWork.then((_) async {
+      final p = await _prefs;
+      return action(p, await _migrateIdentity(p));
+    });
+    _dataWork = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return next;
   }
 
   List<SavedAccount> _decodeAccounts(String? raw) {
     if (raw == null || raw.isEmpty) return [];
-    final list = jsonDecode(raw) as List;
-    return list
+    return (jsonDecode(raw) as List)
         .map((e) => SavedAccount.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
   }
 
-  /// Refresh a credential without selecting or recreating an account. A user
-  /// may switch accounts or log out while the network request is in flight.
-  Future<bool> updatePhoneLoginToken(String mobile, String token) async {
-    final p = await _prefs;
-    final all = _decodeAccounts(p.getString(_accountsKey));
-    final index = all.indexWhere((account) => account.mobile == mobile);
-    if (index < 0) return false;
-    all[index] = all[index].copyWith(phoneLoginToken: token);
-    // No asynchronous gap between reading the current list and updating the
-    // preferences cache, and no write to the selected-account preference.
-    await p.setString(
-      _accountsKey,
-      jsonEncode(all.map((account) => account.toJson()).toList()),
-    );
-    return true;
-  }
+  String _encodeAccounts(List<SavedAccount> accounts) => jsonEncode(
+    accounts.map((a) => a.toJson(includeLocalState: true)).toList(),
+  );
 
-  Future<void> saveAll(List<SavedAccount> accounts) async {
-    final p = await _prefs;
-    await p.setString(
-      _accountsKey,
-      jsonEncode(accounts.map((a) => a.toJson()).toList()),
+  SavedAccount _mergeDuplicate(SavedAccount older, SavedAccount newer) {
+    // Keep credentials from one login snapshot. An incomplete import must not
+    // erase a usable snapshot, and fields from two sessions must not be mixed.
+    final credentials = newer.httpToken.isNotEmpty ? newer : older;
+    return credentials.copyWith(
+      label: newer.label.isNotEmpty ? newer.label : older.label,
+      avatarUrl: newer.avatarUrl.isNotEmpty ? newer.avatarUrl : older.avatarUrl,
+      jochenUrl: newer.jochenUrl.isNotEmpty ? newer.jochenUrl : older.jochenUrl,
+      pendingJochenSync:
+          newer.pendingJochenSync ||
+          (newer.jochenUrl.isEmpty && older.pendingJochenSync),
     );
   }
 
-  Future<void> upsert(SavedAccount account) async {
-    final all = await loadAll();
-    final i = all.indexWhere((a) => a.mobile == account.mobile);
-    if (i >= 0) {
-      all[i] = account;
-    } else {
-      all.add(account);
+  List<SavedAccount> _uniqueAccounts(List<SavedAccount> values) {
+    final result = <String, SavedAccount>{};
+    for (final account in values) {
+      final previous = result[account.accountKey];
+      result[account.accountKey] = previous == null
+          ? account
+          : _mergeDuplicate(previous, account);
     }
-    await saveAll(all);
-    await setActive(account.mobile);
+    return result.values.toList();
   }
 
-  Future<void> remove(String mobile) async {
-    final all = await loadAll();
-    all.removeWhere((a) => a.mobile == mobile);
-    await saveAll(all);
-    final p = await _prefs;
-    if (p.getString(_activeKey) == mobile) {
-      await p.remove(_activeKey);
+  void _rememberAliases(
+    _VaultIdentity identity,
+    Iterable<SavedAccount> values,
+  ) {
+    for (final account in values) {
+      for (final alias in {
+        account.mobile,
+        account.mobile.trim(),
+        account.accountId,
+      }) {
+        if (alias.isNotEmpty && alias != account.accountKey) {
+          identity.aliases
+              .putIfAbsent(alias, () => <String>{})
+              .add(account.accountKey);
+        }
+      }
     }
   }
 
-  Future<void> setActive(String mobile) async {
-    final p = await _prefs;
-    await p.setString(_activeKey, mobile);
-  }
+  String _encodeAliases(_VaultIdentity identity) => jsonEncode({
+    for (final key in (identity.aliases.keys.toList()..sort()))
+      key: identity.aliases[key]!.toList()..sort(),
+  });
 
-  Future<SavedAccount?> active() async {
-    final p = await _prefs;
-    final mobile = p.getString(_activeKey);
-    final all = await loadAll();
-    if (mobile == null) return all.isEmpty ? null : all.first;
-    for (final a in all) {
-      if (a.mobile == mobile) return a;
+  Future<void> _saveAliases(
+    SharedPreferences p,
+    _VaultIdentity identity,
+  ) async {
+    final encoded = _encodeAliases(identity);
+    if (p.getString(_aliasesKey) != encoded) {
+      await p.setString(_aliasesKey, encoded);
     }
-    return all.isEmpty ? null : all.first;
   }
 
-  Future<List<Map<String, dynamic>>> loadMessages(String accountKey) async {
-    final p = await _prefs;
-    final raw = p.getString(_messagesKey(accountKey));
+  String? _resolve(
+    String key,
+    _VaultIdentity identity, {
+    bool archived = false,
+  }) {
+    if (identity.accounts.any((a) => a.accountKey == key)) return key;
+    final owners = identity.aliases[key];
+    if (owners?.length != 1) return null;
+    final owner = owners!.single;
+    return archived || identity.accounts.any((a) => a.accountKey == owner)
+        ? owner
+        : null;
+  }
+
+  bool _ambiguous(String key, _VaultIdentity identity) =>
+      !identity.accounts.any((a) => a.accountKey == key) &&
+      (identity.aliases[key]?.length ?? 0) > 1;
+
+  String _historyAccountKey(String key, _VaultIdentity identity) =>
+      _resolve(key, identity, archived: true) ?? key;
+
+  Future<_VaultIdentity> _migrateIdentity(SharedPreferences p) async {
+    final original = p.getString(_accountsKey);
+    final originalAccounts = _decodeAccounts(original);
+    final rawAliases = p.getString(_aliasesKey);
+    final aliases = rawAliases == null
+        ? <String, Set<String>>{}
+        : <String, Set<String>>{
+            for (final entry in (jsonDecode(rawAliases) as Map).entries)
+              '${entry.key}': (entry.value as List).whereType<String>().toSet(),
+          };
+    final identity = _VaultIdentity(_uniqueAccounts(originalAccounts), aliases);
+    _rememberAliases(identity, originalAccounts);
+    if (original != null && !p.containsKey(_accountsBackupKey)) {
+      await p.setString(_accountsBackupKey, original);
+    }
+    await _saveAliases(p, identity);
+    if (identity.accounts.length != originalAccounts.length) {
+      await p.setString(_accountsKey, _encodeAccounts(identity.accounts));
+    }
+    for (final selection in [_activeKey, _defaultOutgoingKey]) {
+      final value = p.getString(selection);
+      if (value == null) continue;
+      final resolved = _resolve(value, identity);
+      if (resolved != null && resolved != value) {
+        await p.setString(selection, resolved);
+      }
+    }
+    if (!p.containsKey(_defaultOutgoingKey)) {
+      final previous = p.getString(_activeKey);
+      final resolved = previous == null ? null : _resolve(previous, identity);
+      if (resolved != null) await p.setString(_defaultOutgoingKey, resolved);
+    }
+    await _migrateHistory(p, identity);
+    return identity;
+  }
+
+  List<Map<String, dynamic>> _readRows(SharedPreferences p, String key) {
+    final raw = p.getString(key);
     if (raw == null || raw.isEmpty) return [];
     final decoded = jsonDecode(raw);
     if (decoded is! List) return [];
     return decoded
         .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
+        .map((e) => Map<String, dynamic>.from(e))
         .toList();
   }
+
+  String? _explicitRowOwner(Map<String, dynamic> row, _VaultIdentity identity) {
+    for (final field in ['accountKey', 'account', 'accountE164', 'e164']) {
+      final value = row[field];
+      if (value is! String || value.isEmpty) continue;
+      final resolved = _resolve(value, identity, archived: true);
+      if (resolved != null) return resolved;
+      if (value.startsWith('+')) return value;
+    }
+    return null;
+  }
+
+  Future<void> _migrateHistory(
+    SharedPreferences p,
+    _VaultIdentity identity,
+  ) async {
+    for (final prefix in ['rinkx.messages.', 'rinkx.calls.']) {
+      final legacy = <String, List<Map<String, dynamic>>>{};
+      for (final key in p.getKeys().where((key) => key.startsWith(prefix))) {
+        final alias = key.substring(prefix.length);
+        if (alias.startsWith('+')) continue;
+        final fallback = _resolve(alias, identity, archived: true);
+        for (final row in _readRows(p, key)) {
+          final owner = _explicitRowOwner(row, identity) ?? fallback;
+          if (owner != null &&
+              identity.accounts.any((a) => a.accountKey == owner)) {
+            legacy.putIfAbsent(owner, () => []).add(row);
+          }
+        }
+      }
+      for (final entry in legacy.entries) {
+        final key = '$prefix${entry.key}';
+        final existing = _readRows(p, key);
+        // Canonical records are newer than their legacy copies. Keep their
+        // edits/read state, while preserving answered calls and recordings.
+        final merged = prefix == 'rinkx.messages.'
+            ? _mergeMessages(entry.value, existing)
+            : _mergeCalls(entry.value, existing);
+        final encoded = jsonEncode(merged);
+        if (p.getString(key) != encoded) await p.setString(key, encoded);
+      }
+    }
+  }
+
+  Future<List<SavedAccount>> loadAll() =>
+      _withIdentity((_, identity) async => List.of(identity.accounts));
+
+  /// Old Android events may still carry a provider ID or a national number.
+  /// An ambiguous alias never resolves to the currently selected account.
+  Future<String?> resolveAccountKey(String key) =>
+      _withIdentity((_, identity) async => _resolve(key, identity));
+
+  Future<bool> updatePhoneLoginToken(String e164, String token) =>
+      _withIdentity((p, identity) async {
+        final key = _resolve(e164, identity);
+        if (key == null) return false;
+        final index = identity.accounts.indexWhere((a) => a.accountKey == key);
+        identity.accounts[index] = identity.accounts[index].copyWith(
+          phoneLoginToken: token,
+        );
+        await p.setString(_accountsKey, _encodeAccounts(identity.accounts));
+        return true;
+      });
+
+  Future<void> saveAll(List<SavedAccount> accounts) =>
+      _withIdentity((p, identity) async {
+        _rememberAliases(identity, accounts);
+        identity.accounts = _uniqueAccounts(accounts);
+        await _saveAliases(p, identity);
+        await p.setString(_accountsKey, _encodeAccounts(identity.accounts));
+        await _migrateHistory(p, identity);
+      });
+
+  Future<void> upsert(SavedAccount account) =>
+      _withIdentity((p, identity) async {
+        _rememberAliases(identity, [account]);
+        final index = identity.accounts.indexWhere(
+          (a) => a.accountKey == account.accountKey,
+        );
+        if (index < 0) {
+          identity.accounts.add(account);
+        } else {
+          identity.accounts[index] = _mergeDuplicate(
+            identity.accounts[index],
+            account,
+          );
+        }
+        await _saveAliases(p, identity);
+        await p.setString(_accountsKey, _encodeAccounts(identity.accounts));
+        await p.setString(_activeKey, account.accountKey);
+        await _migrateHistory(p, identity);
+      });
+
+  Future<void> remove(String e164) => _withIdentity((p, identity) async {
+    final key = _resolve(e164, identity);
+    if (key == null) return;
+    identity.accounts.removeWhere((a) => a.accountKey == key);
+    await p.setString(_accountsKey, _encodeAccounts(identity.accounts));
+    if (p.getString(_activeKey) == key) await p.remove(_activeKey);
+    if (p.getString(_defaultOutgoingKey) == key) {
+      await p.remove(_defaultOutgoingKey);
+    }
+    // History and its alias ownership deliberately survive account removal.
+  });
+
+  Future<void> setActive(String? e164) => _withIdentity((p, identity) async {
+    if (e164 == null) {
+      await p.remove(_activeKey);
+    } else {
+      final key = _resolve(e164, identity);
+      if (key != null) await p.setString(_activeKey, key);
+    }
+  });
+
+  SavedAccount? _activeAccount(SharedPreferences p, _VaultIdentity identity) {
+    final selected = p.getString(_activeKey);
+    final key = selected == null ? null : _resolve(selected, identity);
+    for (final account in identity.accounts) {
+      if (account.accountKey == key) return account;
+    }
+    return identity.accounts.isEmpty ? null : identity.accounts.first;
+  }
+
+  Future<SavedAccount?> active() =>
+      _withIdentity((p, identity) async => _activeAccount(p, identity));
+
+  Future<String?> loadDefaultOutgoingE164() =>
+      _withIdentity((p, identity) async {
+        final stored = p.getString(_defaultOutgoingKey);
+        final resolved = stored == null ? null : _resolve(stored, identity);
+        if (resolved != null) return resolved;
+        final fallback = _activeAccount(p, identity)?.accountKey;
+        if (fallback != null) await p.setString(_defaultOutgoingKey, fallback);
+        return fallback;
+      });
+
+  Future<void> saveDefaultOutgoingE164(String? e164) =>
+      _withIdentity((p, identity) async {
+        if (e164 == null) {
+          await p.remove(_defaultOutgoingKey);
+        } else {
+          final key = _resolve(e164, identity);
+          if (key != null) await p.setString(_defaultOutgoingKey, key);
+        }
+      });
+
+  Future<List<Map<String, dynamic>>> loadMessages(String accountKey) =>
+      _withIdentity(
+        (p, identity) async => _ambiguous(accountKey, identity)
+            ? []
+            : _readRows(
+                p,
+                _messagesKey(_historyAccountKey(accountKey, identity)),
+              ),
+      );
 
   Future<List<Map<String, dynamic>>> saveMessage(
     String accountKey,
@@ -146,79 +380,153 @@ class Vault {
   Future<List<Map<String, dynamic>>> saveMessages(
     String accountKey,
     List<Map<String, dynamic>> incoming,
-  ) async {
-    final messages = await loadMessages(accountKey);
-    for (final message in incoming) {
-      final id = '${message['messageId'] ?? ''}';
-      if (id.isEmpty) continue;
-      final existing = messages.indexWhere(
-        (item) => '${item['messageId']}' == id,
+  ) => _withIdentity((p, identity) async {
+    final key = _messagesKey(_historyAccountKey(accountKey, identity));
+    final messages = _mergeMessages(
+      _readRows(p, key),
+      incoming.where((row) => '${row['messageId'] ?? ''}'.isNotEmpty).toList(),
+    );
+    await p.setString(key, jsonEncode(messages));
+    return _ambiguous(accountKey, identity) ? [] : messages;
+  });
+
+  List<Map<String, dynamic>> _mergeMessages(
+    List<Map<String, dynamic>> first,
+    List<Map<String, dynamic>> second,
+  ) {
+    final result = <Map<String, dynamic>>[];
+    final rows = [...first, ...second];
+    var addedIncoming = 0;
+    for (var source = 0; source < rows.length; source++) {
+      final row = rows[source];
+      final id = '${row['messageId'] ?? ''}';
+      final stableKey = '${row['messageKey'] ?? ''}';
+      final index = result.indexWhere(
+        (old) => id.isNotEmpty
+            ? '${old['messageId'] ?? ''}' == id ||
+                  (old['messageAliases'] as List? ?? const []).contains(id) ||
+                  (stableKey.isNotEmpty && old['messageKey'] == stableKey)
+            : jsonEncode(old) == jsonEncode(row),
       );
-      if (existing >= 0) {
-        messages[existing] = {...messages[existing], ...message};
+      if (index < 0) {
+        if (source < first.length) {
+          result.add(Map.of(row));
+        } else {
+          result.insert(addedIncoming++, Map.of(row));
+        }
       } else {
-        messages.add(message);
+        final previous = result[index];
+        final aliases = <String>{
+          '${previous['messageId'] ?? ''}',
+          id,
+          ...(previous['messageAliases'] as List? ?? const [])
+              .whereType<String>(),
+          ...(row['messageAliases'] as List? ?? const []).whereType<String>(),
+        }..remove('');
+        result[index] = {
+          ...previous,
+          ...row,
+          if ('${previous['messageId'] ?? ''}'.isNotEmpty)
+            'messageId': previous['messageId'],
+          if (aliases.length > 1) 'messageAliases': aliases.toList(),
+          if (stableKey.isEmpty && previous['messageKey'] != null)
+            'messageKey': previous['messageKey'],
+          if (previous['read'] == true || row['read'] == true) 'read': true,
+        };
       }
     }
-    messages.sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
-    if (messages.length > 500) messages.removeRange(500, messages.length);
-    final p = await _prefs;
-    await p.setString(_messagesKey(accountKey), jsonEncode(messages));
-    return messages;
+    return _sortHistory(result, _messageTime);
   }
 
-  Future<List<Map<String, dynamic>>> loadCalls(String accountKey) async {
-    final p = await _prefs;
-    final raw = p.getString(_callsKey(accountKey));
-    if (raw == null || raw.isEmpty) return [];
-    final decoded = jsonDecode(raw);
-    if (decoded is! List) return [];
-    return decoded
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList();
-  }
+  Future<List<Map<String, dynamic>>> loadCalls(String accountKey) =>
+      _withIdentity(
+        (p, identity) async => _ambiguous(accountKey, identity)
+            ? []
+            : _readRows(p, _callsKey(_historyAccountKey(accountKey, identity))),
+      );
 
   Future<List<Map<String, dynamic>>> saveOutgoingCall(
     String accountKey,
     String number,
-  ) async {
-    final calls = await loadCalls(accountKey);
-    calls.insert(0, {
-      'number': number,
-      'time': DateTime.now().millisecondsSinceEpoch,
-    });
-    if (calls.length > 50) calls.removeRange(50, calls.length);
-    final p = await _prefs;
-    await p.setString(_callsKey(accountKey), jsonEncode(calls));
-    return calls;
-  }
+  ) => saveCall(accountKey, {
+    'number': number,
+    'time': DateTime.now().millisecondsSinceEpoch,
+  });
 
   Future<List<Map<String, dynamic>>> saveCall(
     String accountKey,
     Map<String, dynamic> record,
-  ) async {
-    final calls = await loadCalls(accountKey);
-    final serverCallId = '${record['serverCallId'] ?? ''}';
-    final index = calls.indexWhere(
-      (call) =>
-          call['id'] == record['id'] ||
-          (serverCallId.isNotEmpty && call['serverCallId'] == serverCallId),
-    );
-    if (index < 0) {
-      calls.insert(0, record);
-    } else {
-      final existing = calls[index];
-      // A replayed missed-call event must not replace an answered call.
-      if (record['status'] == 'missed' && existing['connectedTime'] != null) {
-        return calls;
+  ) => _withIdentity((p, identity) async {
+    final key = _callsKey(_historyAccountKey(accountKey, identity));
+    final calls = _mergeCalls(_readRows(p, key), [record]);
+    await p.setString(key, jsonEncode(calls));
+    return _ambiguous(accountKey, identity) ? [] : calls;
+  });
+
+  List<Map<String, dynamic>> _mergeCalls(
+    List<Map<String, dynamic>> first,
+    List<Map<String, dynamic>> second,
+  ) {
+    final result = <Map<String, dynamic>>[];
+    final rows = [...first, ...second];
+    var addedIncoming = 0;
+    for (var source = 0; source < rows.length; source++) {
+      final row = rows[source];
+      final id = '${row['id'] ?? ''}';
+      final serverId = '${row['serverCallId'] ?? ''}';
+      final callUUID = '${row['callUUID'] ?? ''}';
+      final index = result.indexWhere(
+        (old) =>
+            (id.isNotEmpty && '${old['id'] ?? ''}' == id) ||
+            (callUUID.isNotEmpty && old['callUUID'] == callUUID) ||
+            (serverId.isNotEmpty &&
+                '${old['serverCallId'] ?? ''}' == serverId) ||
+            (id.isEmpty &&
+                serverId.isEmpty &&
+                jsonEncode(old) == jsonEncode(row)),
+      );
+      if (index < 0) {
+        if (source < first.length) {
+          result.add(Map.of(row));
+        } else {
+          result.insert(addedIncoming++, Map.of(row));
+        }
+      } else {
+        final previous = result[index];
+        if (row['status'] == 'missed' && previous['connectedTime'] != null) {
+          continue;
+        }
+        result[index] = {
+          ...previous,
+          ...row,
+          if (previous['id'] != null) 'id': previous['id'],
+          if (recordingIdsForCall(previous).isNotEmpty ||
+              recordingIdsForCall(row).isNotEmpty)
+            'recordingIds': {
+              ...recordingIdsForCall(previous),
+              ...recordingIdsForCall(row),
+            }.toList(),
+        };
       }
-      calls[index] = {...existing, ...record, 'id': existing['id']};
     }
-    calls.sort((a, b) => (b['time'] as int).compareTo(a['time'] as int));
-    final p = await _prefs;
-    await p.setString(_callsKey(accountKey), jsonEncode(calls));
-    return calls;
+    return _sortHistory(result, _callTime);
+  }
+
+  List<Map<String, dynamic>> _sortHistory(
+    List<Map<String, dynamic>> rows,
+    int Function(Map<String, dynamic>) timestamp,
+  ) {
+    final indexed = rows.indexed.toList();
+    indexed.sort((a, b) {
+      final byTime = timestamp(b.$2).compareTo(timestamp(a.$2));
+      return byTime == 0 ? a.$1.compareTo(b.$1) : byTime;
+    });
+    return indexed.map((entry) => entry.$2).toList();
+  }
+
+  int _callTime(Map<String, dynamic> call) {
+    final value = call['time'] ?? 0;
+    return value is int ? value : int.tryParse('$value') ?? 0;
   }
 
   int _messageTime(Map<String, dynamic> message) {
@@ -250,4 +558,10 @@ class Vault {
     }
     return n;
   }
+}
+
+class _VaultIdentity {
+  _VaultIdentity(this.accounts, this.aliases);
+  List<SavedAccount> accounts;
+  final Map<String, Set<String>> aliases;
 }

@@ -8,6 +8,8 @@ import secrets
 import tempfile
 import tomllib
 
+from .accounts import load_configured_account_document
+
 
 @dataclasses.dataclass(frozen=True)
 class WebConfig:
@@ -36,6 +38,23 @@ class NotificationRules:
     call_bark: bool
     record_unanswered: bool
     record_after_seconds: int
+    call_ios: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class MobileConfig:
+    enabled: bool = False
+    api_token: str = ""
+    devices: pathlib.Path = pathlib.Path(".local/mobile-devices.json")
+
+
+@dataclasses.dataclass(frozen=True)
+class APNsConfig:
+    enabled: bool = False
+    team_id: str = ""
+    key_id: str = ""
+    bundle_id: str = "pm.sox.rin"
+    key_path: pathlib.Path = pathlib.Path("certs/apns/AuthKey.p8")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,6 +75,8 @@ class Config:
     notifications: NotificationRules
     keepalive_interval_seconds: int = 30
     keepalive_timeout_seconds: int = 15
+    mobile: MobileConfig = dataclasses.field(default_factory=MobileConfig)
+    apns: APNsConfig = dataclasses.field(default_factory=APNsConfig)
 
 
 def _resolved(base: pathlib.Path, value: str) -> pathlib.Path:
@@ -73,6 +94,8 @@ def load_config(path: str | pathlib.Path) -> Config:
     web = raw.get("web", {})
     bark = raw.get("bark", {})
     notifications = raw.get("notifications", {})
+    mobile = raw.get("mobile", {})
+    apns = raw.get("apns", {})
     base = config_path.parent
     api_key = str(telegram.get("api_key", "")).strip()
     api_id = int(telegram.get("api_id", 0))
@@ -99,6 +122,18 @@ def load_config(path: str | pathlib.Path) -> Config:
         verbose=bool(service.get("verbose", False)),
         keepalive_interval_seconds=int(service.get("keepalive_interval_seconds", 30)),
         keepalive_timeout_seconds=int(service.get("keepalive_timeout_seconds", 15)),
+        mobile=MobileConfig(
+            enabled=bool(mobile.get("enabled", False)),
+            api_token=str(mobile.get("api_token", "")).strip(),
+            devices=_resolved(base, str(mobile.get("devices", ".local/mobile-devices.json"))),
+        ),
+        apns=APNsConfig(
+            enabled=bool(apns.get("enabled", False)),
+            team_id=str(apns.get("team_id", "")).strip(),
+            key_id=str(apns.get("key_id", "")).strip(),
+            bundle_id=str(apns.get("bundle_id", "pm.sox.rin")).strip(),
+            key_path=_resolved(base, str(apns.get("key_path", "certs/apns/AuthKey.p8"))),
+        ),
         web=WebConfig(
             enabled=bool(web.get("enabled", True)),
             host=str(web.get("host", "127.0.0.1")).strip(),
@@ -135,6 +170,7 @@ def load_config(path: str | pathlib.Path) -> Config:
             ),
             record_unanswered=bool(notifications.get("record_unanswered", True)),
             record_after_seconds=record_after_seconds,
+            call_ios=bool(notifications.get("call_ios", False)),
         ),
     )
     if not config.web.password:
@@ -147,21 +183,34 @@ def load_config(path: str | pathlib.Path) -> Config:
 
 
 def validate_runtime(config: Config) -> None:
-    validate_telegram(config)
-    if config.keepalive_interval_seconds < 1 or config.keepalive_timeout_seconds < 1:
-        raise ValueError("jochen keepalive interval and timeout must be positive")
-    if config.target_user_id <= 0:
-        raise ValueError("telegram target_user_id must be a positive user ID")
-    if not config.allowed_user_ids or any(user_id <= 0 for user_id in config.allowed_user_ids):
-        raise ValueError("telegram allowed_user_ids must contain positive user IDs")
-    if config.notifications.record_after_seconds <= 0:
-        raise ValueError("jochen record_after_seconds must be positive")
-    if not config.accounts.is_file():
-        raise ValueError(f"accounts export not found: {config.accounts}")
+    validate_settings(config)
+    _, accounts = load_configured_account_document(config.accounts)
+    from .account_routes import validate_account_routes
+    validate_account_routes(config, accounts)
+    if not accounts:
+        return
     if not config.monitor.is_file():
         raise ValueError(f"monitor binary not found: {config.monitor}")
     if not config.ca.is_file():
         raise ValueError(f"Router CA not found: {config.ca}")
+    validate_apns(config.apns)
+
+
+def validate_settings(config: Config) -> None:
+    """Validate editable settings without requiring a running installation."""
+    if config.notifications.call_ios and config.notifications.call_telegram_user:
+        raise ValueError("Telegram calls and iOS Rindt calls are mutually exclusive")
+    use_telegram = telegram_enabled(config)
+    if use_telegram:
+        validate_telegram(config)
+    if config.keepalive_interval_seconds < 1 or config.keepalive_timeout_seconds < 1:
+        raise ValueError("jochen keepalive interval and timeout must be positive")
+    if use_telegram and config.target_user_id <= 0:
+        raise ValueError("telegram target_user_id must be a positive user ID")
+    if use_telegram and (not config.allowed_user_ids or any(user_id <= 0 for user_id in config.allowed_user_ids)):
+        raise ValueError("telegram allowed_user_ids must contain positive user IDs")
+    if config.notifications.record_after_seconds <= 0:
+        raise ValueError("jochen record_after_seconds must be positive")
     if config.web.enabled:
         if not config.web.host:
             raise ValueError("web host is required")
@@ -173,6 +222,44 @@ def validate_runtime(config: Config) -> None:
         config.bark,
         enabled=config.notifications.message_bark or config.notifications.call_bark,
     )
+    validate_mobile(config)
+    from .account_routes import validate_account_routes
+    try:
+        _, accounts = load_configured_account_document(config.accounts)
+    except ValueError:
+        accounts = []
+    validate_account_routes(config, accounts)
+
+
+def telegram_enabled(config: Config) -> bool:
+    # Retained credentials do not enable a destination the user has turned off.
+    from .account_routes import configured_routes
+    return (
+        config.notifications.call_telegram_user
+        or config.notifications.message_telegram_bot
+        or config.notifications.message_telegram_user
+        or "telegram" in configured_routes(config).values()
+    )
+
+
+def validate_mobile(config: Config) -> None:
+    if config.notifications.call_ios and not config.mobile.enabled:
+        raise ValueError("iOS Rindt calls require the mobile backend")
+    if not config.mobile.enabled:
+        return
+    if not config.web.enabled:
+        raise ValueError("mobile backend requires web.enabled")
+    if len(config.mobile.api_token) < 24:
+        raise ValueError("mobile api_token must contain at least 24 characters")
+
+
+def validate_apns(config: APNsConfig) -> None:
+    if not config.enabled:
+        return
+    if not config.team_id or not config.key_id or not config.bundle_id:
+        raise ValueError("apns team_id, key_id, and bundle_id are required")
+    if not config.key_path.is_file():
+        raise ValueError("apns signing key file not found")
 
 
 def validate_telegram(config: Config) -> None:
@@ -227,11 +314,24 @@ sound = {_toml_string(config.bark.sound)}
 level = {_toml_string(config.bark.level)}
 continuous_call = {str(config.bark.continuous_call).lower()}
 
+[mobile]
+enabled = {str(config.mobile.enabled).lower()}
+api_token = {_toml_string(config.mobile.api_token)}
+devices = {_toml_string(_config_path(base, config.mobile.devices))}
+
+[apns]
+enabled = {str(config.apns.enabled).lower()}
+team_id = {_toml_string(config.apns.team_id)}
+key_id = {_toml_string(config.apns.key_id)}
+bundle_id = {_toml_string(config.apns.bundle_id)}
+key_path = {_toml_string(_config_path(base, config.apns.key_path))}
+
 [notifications]
 message_telegram_bot = {str(config.notifications.message_telegram_bot).lower()}
 message_telegram_user = {str(config.notifications.message_telegram_user).lower()}
 message_bark = {str(config.notifications.message_bark).lower()}
 call_telegram_user = {str(config.notifications.call_telegram_user).lower()}
+call_ios = {str(config.notifications.call_ios).lower()}
 call_bark = {str(config.notifications.call_bark).lower()}
 record_unanswered = {str(config.notifications.record_unanswered).lower()}
 record_after_seconds = {config.notifications.record_after_seconds}

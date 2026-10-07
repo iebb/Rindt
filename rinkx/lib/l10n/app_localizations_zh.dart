@@ -18,7 +18,7 @@ class L10nZh extends L10n {
   String get addAccount => '添加账号';
 
   @override
-  String get signInSubtitle => '使用中国大陆手机号登录。';
+  String get welcome => '欢迎使用 Rindt';
 
   @override
   String get reloginSubtitle => '请重新登录以续期此账号。';
@@ -92,6 +92,12 @@ class L10nZh extends L10n {
   String get accounts => '账号';
 
   @override
+  String get searchMessages => '搜索短信';
+
+  @override
+  String get noSearchResults => '无搜索结果';
+
+  @override
   String get noMessages => '暂无短信';
 
   @override
@@ -157,7 +163,7 @@ class L10nZh extends L10n {
 
   @override
   String get enableRoamingManuallyBody =>
-      '请在 iPhone 上打开“设置”>“蜂窝网络”，选择此 SIM 卡并开启“数据漫游”。完成后返回 Rindt。iOS 不允许 Rindt 代为更改此设置。';
+      '请在 iPhone 上打开“设置”>“蜂窝网络”，选择此 SIM 卡并开启“数据漫游”。完成后返回 Rindt。';
 
   @override
   String get dataRoamingEnabled => '我已开启';
@@ -172,7 +178,7 @@ class L10nZh extends L10n {
   String get ok => '好';
 
   @override
-  String get justalkRouter => 'Justalk 路由';
+  String get justalkRouter => '语音与短信';
 
   @override
   String get connectRouter => '连接';
@@ -232,6 +238,9 @@ class L10nZh extends L10n {
   String get keypad => '拨号键盘';
 
   @override
+  String get backToCall => '返回通话';
+
+  @override
   String get hangUp => '挂断';
 
   @override
@@ -271,6 +280,21 @@ class L10nZh extends L10n {
   String get language => '语言';
 
   @override
+  String get preferences => '偏好设置';
+
+  @override
+  String get appearance => '外观';
+
+  @override
+  String get darkMode => '暗色模式';
+
+  @override
+  String get lightMode => '浅色模式';
+
+  @override
+  String get followSystem => '跟随系统';
+
+  @override
   String get english => 'English';
 
   @override
@@ -286,16 +310,22 @@ class L10nZh extends L10n {
   String get loginExpired => '登录已失效';
 
   @override
-  String get routerOnline => '路由已连接';
+  String get routerOnline => '语音已连接';
 
   @override
-  String get routerConnecting => '路由连接中…';
+  String get routerConnecting => '语音未连接，正在连接…';
 
   @override
-  String get routerOffline => '路由未连接';
+  String get routerOffline => '语音未连接';
 
   @override
-  String get routerFailed => '路由连接失败';
+  String get callAvailable => '可通话';
+
+  @override
+  String get callUnavailable => '暂不可通话';
+
+  @override
+  String get routerFailed => '语音连接失败';
 
   @override
   String get useAccount => '切换';
@@ -320,4 +350,305 @@ class L10nZh extends L10n {
 
   @override
   String get yesterday => '昨天';
+
+  @override
+  String get jochenServer => 'Jochen 服务器';
+
+  @override
+  String get jochenDescription => '可选：让 Rindt 在后台也能收到来电和短信通知。未添加时继续使用手机直连。';
+
+  @override
+  String get jochenUrl => '服务器地址';
+
+  @override
+  String get jochenToken => '接入令牌';
+
+  @override
+  String get jochenTokenHint => '从 Jochen 网页复制';
+
+  @override
+  String get jochenSave => '保存';
+
+  @override
+  String get jochenRemove => '退出 Jochen';
+
+  @override
+  String get jochenDirect => '手机直连';
+
+  @override
+  String get jochenConnected => 'Jochen 已连接';
+
+  @override
+  String get jochenConfigured => '未连接';
+
+  @override
+  String get jochenPushPermission => '开启通知权限';
+
+  @override
+  String get jochenApnsReady => '已取得通知令牌';
+
+  @override
+  String get jochenApnsPending => '尚未取得通知令牌';
+
+  @override
+  String get jochenVoipReady => '已取得来电推送令牌';
+
+  @override
+  String get jochenVoipPending => '尚未取得来电推送令牌';
+
+  @override
+  String get jochenCallkit => '系统来电（CallKit）';
+
+  @override
+  String get jochenCallkitHelp => '部分地区无法使用 CallKit，仍可使用应用内通话界面。';
+
+  @override
+  String get jochenAccounts => '服务器账户';
+
+  @override
+  String get jochenAccountsHelp => '已登录号码会与 Jochen 关联。请先在服务器导入相同账号。';
+
+  @override
+  String get jochenNoAccounts => '服务器暂无账户';
+
+  @override
+  String get jochenInvalidUrl => '请输入有效的 HTTPS 服务器地址';
+
+  @override
+  String get jochenMissingToken => '请输入接入令牌';
+
+  @override
+  String get jochenInCall => '通话结束后再操作';
+
+  @override
+  String get jochenRefresh => '刷新连接状态';
+
+  @override
+  String get jochenSimulatorNote =>
+      '推送令牌需要 Apple 签名及受支持的设备。TestFlight 使用生产推送环境。';
+
+  @override
+  String get jochenNotificationsDenied => '请在 iOS 系统设置中为 Rindt 开启通知权限。';
+
+  @override
+  String get jochenLogin => '使用 Jochen 登录';
+
+  @override
+  String get jochenPhoneLogin => '手机号登录';
+
+  @override
+  String get jochenUpload => '同步到 Jochen';
+
+  @override
+  String get jochenUploadAndConnect => '上传账户并连接';
+
+  @override
+  String get jochenUseServerAccounts => '使用服务器账户';
+
+  @override
+  String get jochenPendingAccounts => '待同步账户';
+
+  @override
+  String get jochenSynced => '已同步';
+
+  @override
+  String get jochenNothingToUpload => '没有待同步账户';
+
+  @override
+  String get jochenVerifyAccount => '请重新验证待同步的号码';
+
+  @override
+  String get jochenInvalidToken => '接入令牌不正确';
+
+  @override
+  String get jochenUpdateServer => '请先更新 Jochen 服务端';
+
+  @override
+  String get jochenInvalidResponse => '服务器响应无效';
+
+  @override
+  String get jochenTlsError => '服务器证书无效';
+
+  @override
+  String get jochenConnectionFailed => 'Jochen 连接失败';
+
+  @override
+  String get jochenDisconnected => 'Jochen 未连接';
+
+  @override
+  String get jochenConnecting => 'Jochen 正在连接';
+
+  @override
+  String get jochenConnection => '服务器连接';
+
+  @override
+  String get jochenNotifications => '通知';
+
+  @override
+  String get jochenBackgroundCalls => '后台来电';
+
+  @override
+  String get jochenEnabled => '已开启';
+
+  @override
+  String get jochenDisabled => '未开启';
+
+  @override
+  String get jochenUnavailable => '暂不可用';
+
+  @override
+  String get jochenOpenSettings => '去设置';
+
+  @override
+  String get jochenSyncServerAccounts => '同步服务器账户';
+
+  @override
+  String get jochenNotificationPermission => '通知权限';
+
+  @override
+  String get jochenPushService => '推送服务';
+
+  @override
+  String get jochenSaved => '已保存';
+
+  @override
+  String get accountOperationInProgress => '请等待当前操作完成';
+
+  @override
+  String get routerReconnecting => '语音未连接，正在重新连接…';
+
+  @override
+  String get jochenSyncPending => '等待同步';
+
+  @override
+  String get callMediaLocal => '本机语音';
+
+  @override
+  String get callMediaConnectingLocal => '正在连接本机语音';
+
+  @override
+  String get callMediaRelay => '服务器转接';
+
+  @override
+  String get callMediaConnectingRelay => '正在连接服务器语音';
+
+  @override
+  String get connectionRetryingAutomatically => '正在自动重试';
+
+  @override
+  String get localTakeover => '本地接管';
+
+  @override
+  String get restoreServerReception => '恢复服务器接听';
+
+  @override
+  String get localReception => '本机接听已启用';
+
+  @override
+  String get serverReceptionPaused => '服务器接听已暂停';
+
+  @override
+  String get retryConnection => '重试连接';
+
+  @override
+  String get localDialOnDemand => '外呼将在拨号时连接';
+
+  @override
+  String get waitingForServerReception => '等待恢复服务器接听';
+
+  @override
+  String get serverReceptionReady => '服务器接听已就绪';
+
+  @override
+  String get restoringServerReception => '正在恢复服务器接听';
+
+  @override
+  String get serverReceptionRestoreFailed => '恢复未完成，请重试';
+
+  @override
+  String get restoreServerReceptionHint => '恢复后由 Jochen 转接来电';
+
+  @override
+  String get restoreServerReceptionWhenConnected => '连接后会自动恢复服务器接听';
+
+  @override
+  String get receptionOnOtherDevice => '其他手机正在接听';
+
+  @override
+  String get retryServerReception => '重试恢复';
+
+  @override
+  String get callSettings => '通话设置';
+
+  @override
+  String get defaultOutgoingNumber => '默认外呼号码';
+
+  @override
+  String get outgoingNumber => '本次外呼号码';
+
+  @override
+  String get receiveOnThisPhone => '本机接听';
+
+  @override
+  String get incomingDisabled => '本机接听已关闭';
+
+  @override
+  String get incomingViaTelegram => '来电由 Telegram 接听';
+
+  @override
+  String get incomingNotForwarded => '来电不转接';
+
+  @override
+  String get incomingPreferenceFailed => '保存失败，请检查连接后重试';
+
+  @override
+  String get outgoingPreparing => '正在准备外呼';
+
+  @override
+  String get recordings => '录音';
+
+  @override
+  String get callRecording => '通话录音';
+
+  @override
+  String get noRecordings => '暂无录音';
+
+  @override
+  String get playRecording => '播放';
+
+  @override
+  String get exportRecording => '导出';
+
+  @override
+  String get viewRecordings => '查看录音';
+
+  @override
+  String get recordingIncomplete => '录音未完成';
+
+  @override
+  String get recordingWaitForCall => '通话结束后可播放或导出';
+
+  @override
+  String get recordingFileMissing => '录音文件不存在';
+
+  @override
+  String get recordingOpenFailed => '无法打开录音，请重试';
+
+  @override
+  String get callDiagnostics => '通话诊断';
+
+  @override
+  String get callDiagnosticsHint => '开启后复现一次，再关闭并导出';
+
+  @override
+  String get exportCallDiagnostics => '导出诊断';
+
+  @override
+  String get callDiagnosticsLoadFailed => '无法读取诊断状态，请重试';
+
+  @override
+  String get callDiagnosticsChangeFailed => '诊断设置未保存，请重试';
+
+  @override
+  String get callDiagnosticsExportFailed => '无法导出诊断，请重试';
 }

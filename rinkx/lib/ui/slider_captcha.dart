@@ -28,6 +28,7 @@ class _SliderCaptchaSheetState extends State<_SliderCaptchaSheet> {
     controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..enableZoom(false)
+      ..setBackgroundColor(CupertinoColors.transparent)
       ..addJavaScriptChannel(
         'CaptchaBridge',
         onMessageReceived: (msg) {
@@ -41,6 +42,7 @@ class _SliderCaptchaSheetState extends State<_SliderCaptchaSheet> {
         NavigationDelegate(
           onPageFinished: (_) {
             _injectBridge();
+            if (mounted) _updateTheme();
             if (mounted) setState(() => loaded = true);
           },
           onWebResourceError: (_) {
@@ -49,6 +51,19 @@ class _SliderCaptchaSheetState extends State<_SliderCaptchaSheet> {
         ),
       )
       ..loadFlutterAsset('assets/captcha/slider.html');
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (loaded) _updateTheme();
+  }
+
+  void _updateTheme() {
+    final dark = CupertinoTheme.brightnessOf(context) == Brightness.dark;
+    controller.runJavaScript(
+      "document.documentElement.dataset.theme = '${dark ? 'dark' : 'light'}';",
+    );
   }
 
   void _injectBridge() {
@@ -67,9 +82,9 @@ class _SliderCaptchaSheetState extends State<_SliderCaptchaSheet> {
     final l10n = L10n.of(context);
     return Container(
       height: MediaQuery.of(context).size.height * 0.48,
-      decoration: const BoxDecoration(
-        color: CupertinoColors.systemBackground,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      decoration: BoxDecoration(
+        color: CupertinoColors.systemBackground.resolveFrom(context),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
       ),
       child: SafeArea(
         top: false,
@@ -80,7 +95,7 @@ class _SliderCaptchaSheetState extends State<_SliderCaptchaSheet> {
               width: 36,
               height: 5,
               decoration: BoxDecoration(
-                color: CupertinoColors.systemGrey4,
+                color: CupertinoColors.systemGrey4.resolveFrom(context),
                 borderRadius: BorderRadius.circular(3),
               ),
             ),

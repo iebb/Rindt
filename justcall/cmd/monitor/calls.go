@@ -3,11 +3,13 @@ package main
 import (
 	"bufio"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,55 +28,66 @@ const (
 )
 
 type monitorCommand struct {
-	Type         string `json:"type"`
-	AccountIndex int    `json:"account_index"`
-	CallID       string `json:"call_id"`
-	RequestID    string `json:"request_id,omitempty"`
-	Number       string `json:"number,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	Audio        string `json:"audio,omitempty"`
+	pauseRejected func() `json:"-"`
+	Type          string `json:"type"`
+	AccountIndex  int    `json:"account_index"`
+	CallID        string `json:"call_id"`
+	RequestID     string `json:"request_id,omitempty"`
+	Number        string `json:"number,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	Audio         string `json:"audio,omitempty"`
+	Digit         string `json:"digit,omitempty"`
+	DisplayName   string `json:"display_name,omitempty"`
+	MediaMode     string `json:"media_mode,omitempty"`
+	MediaRevision int    `json:"media_revision,omitempty"`
 }
 
 type activeCall struct {
-	invite            *arcl.CallInvite
-	callID            uint64
-	peer              string
-	direction         string
-	requestID         string
-	createRequestID   uint32
-	mode              string
-	acceptRequestID   uint32
-	releaseRequestID  uint32
-	releaseReason     string
-	releaseQueuedAt   time.Time
-	accepted          bool
-	serverOID         string
-	media             callMedia
-	mediaFields       map[string]string
-	mediaAcknowledged bool
-	packetizer        *arcl.RTPPacketizer
-	audioChannel      byte
-	audioCodec        arcl.AudioCodec
-	txPCM             []byte
-	startedAt         time.Time
-	lastAudioAt       time.Time
-	receivedAudio     bool
-	audioFrames       uint64
-	txAudioFrames     uint64
-	microphone        arcl.PCMStats
-	txDroppedBytes    uint64
-	micBeforeAnswer   uint64
-	micInvalid        uint64
-	mediaConnectedAt  time.Time
-	lastTransmitAt    time.Time
-	lastMicrophoneAt  time.Time
-	primingFrames     uint64
-	keepAliveNext     time.Time
-	keepAliveSent     time.Time
-	keepAliveAck      time.Time
-	keepAlivePending  uint32
-	keepAliveWarned   bool
-	keepAliveAcks     uint64
+	invite             *arcl.CallInvite
+	callID             uint64
+	peer               string
+	direction          string
+	requestID          string
+	createRequestID    uint32
+	mode               string
+	acceptRequestID    uint32
+	releaseRequestID   uint32
+	releaseReason      string
+	releaseQueuedAt    time.Time
+	accepted           bool
+	serverOID          string
+	media              callMedia
+	mediaFields        map[string]string
+	mediaAcknowledged  bool
+	mediaMode          string
+	mediaRevision      int
+	mediaOfferedFields map[string]string
+	mediaOfferedCodec  byte
+	mediaReady         bool
+	packetizer         *arcl.RTPPacketizer
+	audioChannel       byte
+	audioCodec         arcl.AudioCodec
+	txPCM              []byte
+	dtmfPCM            []byte
+	startedAt          time.Time
+	lastAudioAt        time.Time
+	receivedAudio      bool
+	audioFrames        uint64
+	txAudioFrames      uint64
+	microphone         arcl.PCMStats
+	txDroppedBytes     uint64
+	micBeforeAnswer    uint64
+	micInvalid         uint64
+	mediaConnectedAt   time.Time
+	lastTransmitAt     time.Time
+	lastMicrophoneAt   time.Time
+	primingFrames      uint64
+	keepAliveNext      time.Time
+	keepAliveSent      time.Time
+	keepAliveAck       time.Time
+	keepAlivePending   uint32
+	keepAliveWarned    bool
+	keepAliveAcks      uint64
 }
 
 type callSession interface {
@@ -93,6 +106,7 @@ type callController struct {
 	emit                func(monitorEvent)
 	active              *activeCall
 	restartErr          error
+	stopping            bool
 	probeID             uint32
 	probeAt             time.Time
 	lastDiagnostic      time.Time
@@ -187,7 +201,30 @@ func (controller *callController) exchangeTimeout() time.Duration {
 }
 
 func (controller *callController) processCommand(command monitorCommand) {
+	if controller.restartErr != nil {
+		return
+	}
 	call := controller.active
+	if command.Type == "stop_account" {
+		controller.stopping = true
+		if call == nil {
+			controller.restartErr = errAccountStopped
+		} else {
+			controller.releaseCall("local_hangup")
+		}
+		return
+	}
+	if command.Type == "account_suspend" {
+		if call != nil {
+			if command.pauseRejected != nil {
+				command.pauseRejected()
+			}
+			controller.emit(accountControlEvent(controller.index, "rejected", command.RequestID, "call_in_progress"))
+		} else {
+			controller.restartErr = &accountPaused{requestID: command.RequestID}
+		}
+		return
+	}
 	if command.Type == "probe_session" {
 		if controller.probeID == 0 {
 			controller.probeID = controller.session.Queue("getRelations.User.User", arcl.RequestPreamble[:], map[string]string{"id": "#User"}, []string{"id"})
@@ -235,6 +272,9 @@ func (controller *callController) processCommand(command monitorCommand) {
 			oid = "#CallServerEx"
 		}
 		call.mode = command.Mode
+		if command.Mode == "bridge" && command.MediaMode == directMobileMediaMode {
+			call.mediaMode = directMobileMediaMode
+		}
 		call.serverOID = oid
 		call.keepAliveNext = time.Now().Add(arcl.CallKeepAliveInterval)
 		call.audioCodec, _ = arcl.PreferredAudioCodec(fields["RseEx.SDP"])
@@ -242,7 +282,12 @@ func (controller *callController) processCommand(command monitorCommand) {
 		call.acceptRequestID = controller.session.Queue(arcl.CmdAcceptCall, arguments, map[string]string{"id": oid}, []string{"id"})
 		log.Printf("account %d: call answer queued (%s) sdp_audio_port=%d", controller.index, call.mode, port)
 		controller.emitCall("answering", "")
+	case "call_media_ready", "call_media_fallback":
+		controller.processMediaCommand(command)
 	case "call_audio":
+		if call.mediaMode == directMobileMediaMode {
+			return
+		}
 		if call.mode != "bridge" || !call.accepted {
 			call.micBeforeAnswer++
 			return
@@ -256,13 +301,20 @@ func (controller *callController) processCommand(command monitorCommand) {
 		call.lastMicrophoneAt = time.Now()
 		call.queuePCM(pcm)
 		controller.flushOutgoingAudio()
+	case "call_dtmf":
+		if call.mediaMode == directMobileMediaMode {
+			return
+		}
+		if call.accepted && len(call.dtmfPCM) == 0 {
+			call.dtmfPCM = dtmfPCM(command.Digit)
+		}
 	case "hangup_call":
 		controller.releaseCall("telegram_hangup")
 	}
 }
 
 func (controller *callController) dial(command monitorCommand) {
-	if controller.active != nil || command.RequestID == "" || !isE164(command.Number) {
+	if controller.stopping || controller.restartErr != nil || controller.active != nil || command.RequestID == "" || !isE164(command.Number) {
 		controller.emit(monitorEvent{
 			Type: "call", AccountIndex: controller.index, State: "dial_rejected",
 			Direction: "outgoing", RequestID: command.RequestID,
@@ -274,7 +326,11 @@ func (controller *callController) dial(command monitorCommand) {
 		controller.emitDialFailure(command.RequestID, "prepare_dial", err)
 		return
 	}
-	extras, order, err := arcl.CallExtrasOnPort(accountNumber(controller.account), command.Number, int(port))
+	caller := accountNumber(controller.account)
+	if command.DisplayName != "" {
+		caller = command.DisplayName
+	}
+	extras, order, err := arcl.CallExtrasOnPort(caller, command.Number, int(port))
 	if err != nil {
 		controller.emitDialFailure(command.RequestID, "prepare_dial", err)
 		return
@@ -297,6 +353,9 @@ func (controller *callController) dial(command monitorCommand) {
 		createRequestID: requestID, mode: "bridge", media: controller.mediaBase,
 		startedAt: time.Now(),
 	}
+	if command.MediaMode == directMobileMediaMode {
+		controller.active.mediaMode = directMobileMediaMode
+	}
 	log.Printf("account %d: outgoing call create queued", controller.index)
 }
 
@@ -310,6 +369,10 @@ func (controller *callController) emitDialFailure(requestID, state string, err e
 
 func (controller *callController) handleRequest(request arcl.SwapRequest) bool {
 	if request.Command == arcl.CmdCallInvited {
+		if controller.stopping || controller.restartErr != nil {
+			controller.session.Respond(request.ID, 0, arcl.EncodeCallInviteResponse(false))
+			return true
+		}
 		invite, err := arcl.DecodeCallInvite(request.Arguments)
 		if err != nil {
 			log.Printf("account %d: decode incoming call invitation: %v", controller.index, publicError(err))
@@ -422,6 +485,10 @@ func (controller *callController) checkCreateResponse() {
 		return
 	}
 	call.callID = callID
+	if call.releaseReason != "" {
+		controller.releaseCall(call.releaseReason)
+		return
+	}
 	call.keepAliveNext = time.Now().Add(arcl.CallKeepAliveInterval)
 	log.Printf("account %d: outgoing call created", controller.index)
 	controller.emitCall("dialing", call.peer)
@@ -500,6 +567,9 @@ func (controller *callController) checkReleaseResponse() {
 
 func (controller *callController) poll() {
 	controller.processCommands()
+	if controller.restartErr != nil {
+		return
+	}
 	if controller.probeID != 0 {
 		if response, ok := controller.session.TakeResponse(controller.probeID); ok {
 			log.Printf("account %d: session probe completed status=%d elapsed=%s", controller.index, response.Status, time.Since(controller.probeAt).Round(time.Millisecond))
@@ -516,16 +586,22 @@ func (controller *callController) poll() {
 	}
 	call := controller.active
 	if call == nil {
+		if controller.stopping {
+			controller.restartErr = errAccountStopped
+		}
 		return
 	}
-	controller.maintainCall(time.Now())
-	if call.releaseRequestID != 0 {
+	if controller.stopping && call.releaseReason == "" {
+		controller.releaseCall("local_hangup")
+	}
+	if call.releaseReason != "" {
 		if time.Since(call.releaseQueuedAt) >= releaseLimit {
 			log.Printf("account %d: call release response timed out", controller.index)
 			controller.finishCall(call.releaseReason, true)
 		}
 		return
 	}
+	controller.maintainCall(time.Now())
 	controller.connectSavedMedia()
 	if controller.restartErr != nil {
 		return
@@ -534,7 +610,14 @@ func (controller *callController) poll() {
 		controller.releaseCall("dial_timeout")
 		return
 	}
-	if call.media.stream == nil {
+	controller.pollMedia()
+}
+
+// pollMedia is shared by the server bridge and the iOS media-only transport.
+// The phone uses bridge mode; account and CallEx renewal stay in poll().
+func (controller *callController) pollMedia() {
+	call := controller.active
+	if call == nil || call.media.stream == nil {
 		return
 	}
 	// Start transmitting as soon as media is ready. Some callee gateways do
@@ -600,6 +683,9 @@ func (controller *callController) poll() {
 			Audio: base64.StdEncoding.EncodeToString(frame.PCM), SampleRate: arcl.PCMASampleRate,
 		})
 		controller.flushOutgoingAudio()
+		if controller.active != call || controller.restartErr != nil {
+			return
+		}
 	}
 	now := time.Now()
 	if call.mode == "voicemail" && !call.startedAt.IsZero() && now.Sub(call.startedAt) >= voicemailMaximum {
@@ -617,7 +703,16 @@ func (controller *callController) releaseCall(reason string) {
 		return
 	}
 	if call.callID == 0 {
-		controller.finishCall(reason, true)
+		// A create request may already be in flight. Keep its request ID so
+		// its reply can be matched and the created call released immediately.
+		if call.createRequestID != 0 {
+			if call.releaseReason == "" {
+				call.releaseReason = reason
+				call.releaseQueuedAt = time.Now()
+			}
+		} else {
+			controller.finishCall(reason, true)
+		}
 		return
 	}
 	arguments, err := arcl.EncodeReleaseCall(call.callID)
@@ -638,6 +733,10 @@ func (controller *callController) releaseCall(reason string) {
 func (controller *callController) connectSavedMedia() {
 	call := controller.active
 	if call == nil || call.media.stream != nil || call.mediaFields == nil || !call.mediaAcknowledged || call.mode == "" {
+		return
+	}
+	if call.mediaMode == directMobileMediaMode {
+		controller.offerMobileMedia()
 		return
 	}
 	if err := call.media.connectFields(call.mediaFields); err != nil {
@@ -680,6 +779,12 @@ func (controller *callController) sendAudioFrame(pcm []byte) bool {
 		call.packetizer = packetizer
 		call.packetizer.Channel = call.audioChannel
 		call.packetizer.Codec = call.audioCodec
+	}
+	if len(call.dtmfPCM) > 0 {
+		// Replace microphone frames at the normal 20 ms cadence, never burst a tone.
+		pcm = append([]byte(nil), pcm...)
+		n := copy(pcm, call.dtmfPCM)
+		call.dtmfPCM = call.dtmfPCM[n:]
 	}
 	if err := call.media.stream.WriteContentDirectPCM(call.packetizer, pcm); err != nil {
 		controller.failCall("media_send", err)
@@ -758,6 +863,7 @@ func (controller *callController) emitCall(state, peer string) {
 		CallID: strconv.FormatUint(controller.active.callID, 10),
 		State:  state, Mode: controller.active.mode, Peer: peer,
 		Direction: controller.active.direction, RequestID: controller.active.requestID,
+		MediaMode: controller.active.effectiveMediaMode(), MediaRevision: controller.active.mediaRevision,
 	})
 }
 
@@ -811,4 +917,25 @@ func isE164(number string) bool {
 		}
 	}
 	return true
+}
+
+// In-band DTMF uses the negotiated speech codec and works with the existing
+// media path; keep each key to 160 ms plus 40 ms silence.
+func dtmfPCM(digit string) []byte {
+	if len(digit) != 1 {
+		return nil
+	}
+	rows := [4]float64{697, 770, 852, 941}
+	cols := [4]float64{1209, 1336, 1477, 1633}
+	keys := "123A456B789C*0#D"
+	position := strings.IndexByte(keys, digit[0])
+	if position < 0 {
+		return nil
+	}
+	pcm := make([]byte, 3200)
+	for i := 0; i < 1280; i++ {
+		sample := int16(5000 * (math.Sin(2*math.Pi*rows[position/4]*float64(i)/8000) + math.Sin(2*math.Pi*cols[position%4]*float64(i)/8000)))
+		binary.LittleEndian.PutUint16(pcm[2*i:], uint16(sample))
+	}
+	return pcm
 }

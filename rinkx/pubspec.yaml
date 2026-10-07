@@ -1,7 +1,7 @@
 name: rinkx
 description: Rindt — call, inbox, and number forwarding client.
 publish_to: "none"
-version: 1.0.8+10
+version: 1.0.18+25
 
 environment:
   sdk: ^3.12.2
@@ -22,6 +22,8 @@ dependencies:
   webview_flutter: ^4.10.0
 
 dev_dependencies:
+  integration_test:
+    sdk: flutter
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
@@ -30,6 +32,7 @@ flutter:
   generate: true
   uses-material-design: false
   assets:
+    - assets/images/default_call_avatar.png
     - assets/captcha/slider.html
     - assets/certs/jegotrip-leaf.pem
     - certs/juphoon-ca.pem

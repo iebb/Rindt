@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"sort"
@@ -19,24 +18,31 @@ import (
 )
 
 type monitorEvent struct {
-	Type         string            `json:"type"`
-	AccountIndex int               `json:"account_index"`
-	Account      string            `json:"account,omitempty"`
-	CallID       string            `json:"call_id,omitempty"`
-	State        string            `json:"state,omitempty"`
-	Mode         string            `json:"mode,omitempty"`
-	Audio        string            `json:"audio,omitempty"`
-	SampleRate   int               `json:"sample_rate,omitempty"`
-	Sender       string            `json:"sender,omitempty"`
-	Text         string            `json:"text,omitempty"`
-	Peer         string            `json:"peer,omitempty"`
-	Metadata     map[string]string `json:"metadata,omitempty"`
-	Error        string            `json:"error,omitempty"`
-	EventID      string            `json:"event_id,omitempty"`
-	RequestID    string            `json:"request_id,omitempty"`
-	Direction    string            `json:"direction,omitempty"`
-	Remaining    string            `json:"remaining_minutes,omitempty"`
-	TotalMinutes string            `json:"total_minutes,omitempty"`
+	Type               string            `json:"type"`
+	AccountIndex       int               `json:"account_index"`
+	Account            string            `json:"account,omitempty"`
+	CallID             string            `json:"call_id,omitempty"`
+	State              string            `json:"state,omitempty"`
+	Mode               string            `json:"mode,omitempty"`
+	Audio              string            `json:"audio,omitempty"`
+	SampleRate         int               `json:"sample_rate,omitempty"`
+	Sender             string            `json:"sender,omitempty"`
+	Text               string            `json:"text,omitempty"`
+	Peer               string            `json:"peer,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
+	Error              string            `json:"error,omitempty"`
+	ErrorCode          string            `json:"error_code,omitempty"`
+	EventID            string            `json:"event_id,omitempty"`
+	MessageKey         string            `json:"message_key,omitempty"`
+	messageFingerprint string
+	RequestID          string            `json:"request_id,omitempty"`
+	Direction          string            `json:"direction,omitempty"`
+	Remaining          string            `json:"remaining_minutes,omitempty"`
+	TotalMinutes       string            `json:"total_minutes,omitempty"`
+	MediaMode          string            `json:"media_mode,omitempty"`
+	MediaRevision      int               `json:"media_revision,omitempty"`
+	MediaFields        map[string]string `json:"media_fields,omitempty"`
+	CodecPayloadType   int               `json:"codec_payload_type,omitempty"`
 }
 
 func main() {
@@ -49,6 +55,8 @@ func main() {
 	probeAfter := flag.Duration("probe-after", 0, "send a read-only session probe after monitoring starts (diagnostic)")
 	heartbeatInterval := flag.Duration("keepalive-interval", 30*time.Second, "account session heartbeat interval")
 	heartbeatTimeout := flag.Duration("keepalive-timeout", 15*time.Second, "heartbeat and AccountAlive outage timeout before reconnecting")
+	ownershipPath := flag.String("ownership-state", "", "persisted mobile account ownership JSON")
+	yieldOnDisconnect := flag.Bool("yield-on-disconnect", false, "pause when provider explicitly replaces the account session")
 	flag.Parse()
 	if *heartbeatInterval < time.Second || *heartbeatTimeout < time.Second {
 		fatal(errors.New("keepalive interval and timeout must be at least one second"))
@@ -61,20 +69,9 @@ func main() {
 	if *accountIndex < -1 || *accountIndex >= len(accounts) {
 		fatal(fmt.Errorf("account index %d is out of range", *accountIndex))
 	}
-	for index := range accounts {
-		if *accountIndex >= 0 && index != *accountIndex {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		authRefreshErr := arcl.RefreshHTTPTokenSession(ctx, accounts[index].HTTPToken)
-		cancel()
-		if authRefreshErr != nil {
-			log.Printf("account %d: JegoTrip authentication refresh failed: %v", index, publicError(authRefreshErr))
-		} else {
-			log.Printf("account %d: JegoTrip authentication refreshed", index)
-		}
-		go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil)
-
+	pausedAccounts, err := loadPausedAccounts(*ownershipPath)
+	if err != nil {
+		fatal(err)
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	var output sync.Mutex
@@ -82,11 +79,28 @@ func main() {
 		output.Lock()
 		defer output.Unlock()
 		if event.AccountIndex >= 0 && event.AccountIndex < len(accounts) {
-			event.Account = accountNumber(accounts[event.AccountIndex])
+			event = event.withAccount(accountNumber(accounts[event.AccountIndex]))
 		}
 		if err := encoder.Encode(event); err != nil {
 			log.Printf("encode event: %v", err)
 		}
+	}
+	for index := range accounts {
+		if *accountIndex >= 0 && index != *accountIndex {
+			continue
+		}
+		emit(connectionAttemptEvent(index, false))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		authRefreshErr := arcl.RefreshHTTPTokenSession(ctx, accounts[index].HTTPToken)
+		cancel()
+		emit(authenticationEvent(index, authRefreshErr))
+		if authRefreshErr != nil {
+			log.Printf("account %d: JegoTrip authentication refresh failed: %v", index, publicError(authRefreshErr))
+		} else {
+			log.Printf("account %d: JegoTrip authentication refreshed", index)
+		}
+		go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil, emit)
+
 	}
 	commands := make([]chan monitorCommand, len(accounts))
 	for index := range commands {
@@ -103,48 +117,42 @@ func main() {
 		if *accountIndex >= 0 && index != *accountIndex {
 			continue
 		}
-		go func() {
-			backoff := time.Second
-			everReady := false
-			credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
-			for {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				refreshed, err := credentials.refresh(ctx, &account, time.Now())
-				cancel()
-				if err != nil {
-					log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
-				} else if refreshed {
-					log.Printf("account %d: Router token refreshed for connection", index)
-				}
-				ready := false
-				if err := monitorAccount(index, account, *caPath, *endpoint, uint32(*routerID), *heartbeatInterval, *heartbeatTimeout, commands[index], func() {
-					ready = true
-					everReady = true
-					if *probeAfter > 0 {
-						go func() {
-							time.Sleep(*probeAfter)
-							commands[index] <- monitorCommand{Type: "probe_session", AccountIndex: index}
-						}()
-					}
-				}, emit); err != nil {
-					emit(monitorEvent{Type: "status", AccountIndex: index, Error: publicError(err)})
-					if everReady {
-						if errors.Is(err, io.EOF) {
-							log.Printf("account %d: Router polling route closed (%s); reconnecting", index, publicError(err))
-						} else {
-							log.Printf("account %d: Router reconnect failed: %v", index, publicError(err))
-						}
-					}
-				}
-				if ready {
-					backoff = time.Second
-				}
-				time.Sleep(backoff)
-				if !ready {
-					backoff = minDuration(backoff*2, 5*time.Second)
-				}
+		_, initiallyPaused := pausedAccounts[accountNumber(account)]
+		credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
+		reconnecting := false
+		run := func(ctx context.Context, commands chan monitorCommand, onReady func()) error {
+			emit(connectionAttemptEvent(index, reconnecting))
+			reconnecting = true
+			refreshCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			refreshed, err := credentials.refresh(refreshCtx, &account, time.Now())
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-		}()
+			if refreshed || err != nil {
+				emit(authenticationEvent(index, err))
+			}
+			if err != nil {
+				log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
+			}
+			return monitorAccountContext(ctx, true, index, account, *caPath, *endpoint, uint32(*routerID), *heartbeatInterval, *heartbeatTimeout, commands, func() {
+				onReady()
+				if *probeAfter > 0 {
+					go func() {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(*probeAfter):
+						}
+						select {
+						case commands <- monitorCommand{Type: "probe_session", AccountIndex: index}:
+						case <-ctx.Done():
+						}
+					}()
+				}
+			}, emit)
+		}
+		go runAccountOwnership(context.Background(), index, initiallyPaused, *yieldOnDisconnect, commands[index], run, emit)
 	}
 	select {}
 }
@@ -171,7 +179,7 @@ func monitorCallBalance(index int, account arcl.Account, emit func(monitorEvent)
 	}
 }
 
-func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
+func maintainHTTPTokenSession(index int, token string, initialSucceeded bool, emit func(monitorEvent)) {
 	if token == "" {
 		return
 	}
@@ -186,6 +194,7 @@ func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		err := arcl.RefreshHTTPTokenSession(ctx, token)
 		cancel()
+		emit(authenticationEvent(index, err))
 		if err == nil {
 			log.Printf("account %d: JegoTrip authentication refreshed", index)
 			retry = 0
@@ -203,6 +212,10 @@ func maintainHTTPTokenSession(index int, token string, initialSucceeded bool) {
 }
 
 func monitorAccount(index int, account arcl.Account, caPath, endpoint string, routerID uint32, heartbeatInterval, heartbeatTimeout time.Duration, commands chan monitorCommand, onReady func(), emit func(monitorEvent)) error {
+	return monitorAccountContext(context.Background(), true, index, account, caPath, endpoint, routerID, heartbeatInterval, heartbeatTimeout, commands, onReady, emit)
+}
+
+func monitorAccountContext(ctx context.Context, registerGateway bool, index int, account arcl.Account, caPath, endpoint string, routerID uint32, heartbeatInterval, heartbeatTimeout time.Duration, commands chan monitorCommand, onReady func(), emit func(monitorEvent)) error {
 	if account.PhoneLoginToken == "" {
 		return errors.New("account missing Router token")
 	}
@@ -210,11 +223,13 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	if err != nil {
 		return err
 	}
-	tlsConn, err := arcl.DialTLS(endpoint, caPath, 8*time.Second)
+	tlsConn, err := arcl.DialTLSContext(ctx, endpoint, caPath, 8*time.Second)
 	if err != nil {
 		return fmt.Errorf("TLS handshake: %w", err)
 	}
-	defer tlsConn.Close()
+	defer tlsConn.Abort()
+	stopClose := context.AfterFunc(ctx, func() { _ = tlsConn.Abort() })
+	defer stopClose()
 	log.Printf("account %d: TLS connected", index)
 
 	clientID := "com.rinkx.rinkx" + account.DeviceId
@@ -276,11 +291,13 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		return fmt.Errorf("clientConnect2 rejected: %s", connect2Status.Reason)
 	}
 	if accountConn == nil {
-		accountConn, accountClientID, accountRouterID, err = dialOtherRouter(endpoint, caPath, routerID)
+		accountConn, accountClientID, accountRouterID, err = dialOtherRouterContext(ctx, endpoint, caPath, routerID)
 		if err != nil {
 			return err
 		}
-		defer accountConn.Close()
+		defer accountConn.Abort()
+		stopSecondary := context.AfterFunc(ctx, func() { _ = accountConn.Abort() })
+		defer stopSecondary()
 	}
 	secondaryConnectArgs := (arcl.Connect2Request{
 		ClientID:    0,
@@ -358,10 +375,11 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		return fmt.Errorf("decode loginSession: %w", err)
 	}
 	log.Printf("account %d: Router login complete", index)
-	aliveContext, cancelAlive := context.WithCancel(context.Background())
-	defer cancelAlive()
+	aliveContext, cancelAlive := context.WithCancel(ctx)
 	aliveClient := arcl.NewAccountAliveClient(caPath)
 	aliveErrors := make(chan error, 1)
+	aliveDone := make(chan struct{})
+	defer func() { cancelAlive(); <-aliveDone }()
 	aliveClient.OnNotification = func(command string) {
 		log.Printf("account %d: AccountAlive acknowledged %s", index, command)
 	}
@@ -373,6 +391,7 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		}
 	}
 	go func() {
+		defer close(aliveDone)
 		if err := aliveClient.Run(aliveContext, login.AccountSession, login.Token, login.Account["mainAccount"]); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("account %d: AccountAlive stopped: %v", index, publicError(err))
 			aliveErrors <- err
@@ -496,16 +515,21 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	swap.Queue("setUserProps.User.User", loginInfo, map[string]string{"id": "#User"}, []string{"id"})
 	swap.Queue("setUserProps.User.User", strangerPolicy, map[string]string{"id": "#User"}, []string{"id"})
 	swap.Queue("loadRegionConfigs.JSME.JSM", arcl.RequestPreamble[:], map[string]string{"id": "#JSME"}, []string{"id"})
-	updateID := swap.Queue(arcl.CmdUpdateStatus, update, map[string]string{"id": "#SipGateway"}, []string{"id"})
+	var updateID uint32
+	if registerGateway {
+		updateID = swap.Queue(arcl.CmdUpdateStatus, update, map[string]string{"id": "#SipGateway"}, []string{"id"})
+	}
 	if _, err := waitForSwapResponse(index, swap, relationsID, emit, 15*time.Second); err != nil {
 		return fmt.Errorf("initialize account stream: %w", err)
 	}
-	updateResponse, err := waitForSwapResponse(index, swap, updateID, emit, 15*time.Second)
-	if err != nil {
-		return fmt.Errorf("register SIP gateway: %w", err)
-	}
-	if err := arcl.DecodeSuccessResponse(updateResponse); err != nil {
-		return fmt.Errorf("register SIP gateway: %w", err)
+	if registerGateway {
+		updateResponse, err := waitForSwapResponse(index, swap, updateID, emit, 15*time.Second)
+		if err != nil {
+			return fmt.Errorf("register SIP gateway: %w", err)
+		}
+		if err := arcl.DecodeSuccessResponse(updateResponse); err != nil {
+			return fmt.Errorf("register SIP gateway: %w", err)
+		}
 	}
 	result, err := swap.Exchange(250 * time.Millisecond)
 	if err != nil && !isTimeout(err) {
@@ -519,7 +543,10 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	emitOfflineMessages(index, result.Offline, emit)
 	log.Printf("account %d: monitoring", index)
 	onReady()
-	emit(monitorEvent{Type: "ready", AccountIndex: index})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	emit(monitorEvent{Type: "ready", AccountIndex: index, State: "online"})
 	calls := newCallController(index, account, swap, callMedia{
 		primary:         tlsConn,
 		secondary:       accountConn,
@@ -533,6 +560,8 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 	log.Printf("account %d: keepalive enabled interval=%s timeout=%s", index, heartbeatInterval, heartbeatTimeout)
 	for {
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case err := <-aliveErrors:
 			return fmt.Errorf("AccountAlive session ended: %w", err)
 		default:
@@ -540,7 +569,7 @@ func monitorAccount(index int, account arcl.Account, caPath, endpoint string, ro
 		if healthy, err := heartbeat.poll(swap, time.Now(), aliveClient.Endpoint() != ""); err != nil {
 			return err
 		} else if healthy {
-			emit(monitorEvent{Type: "ready", AccountIndex: index})
+			emit(monitorEvent{Type: "ready", AccountIndex: index, State: "online"})
 		}
 		if err := swap.Maintain(); err != nil {
 			return fmt.Errorf("maintain Router polling route: %w", err)
@@ -616,9 +645,8 @@ func handleMonitorRequest(index int, session *arcl.SwapSession, request arcl.Swa
 			session.Respond(request.ID, 1, nil)
 			return
 		}
-		sender, text := smsContent(message)
 		session.Respond(request.ID, 0, arcl.EncodeHandledResponse(true))
-		emit(monitorEvent{Type: "sms", AccountIndex: index, Sender: sender, Text: text, EventID: messageEventID(index, message)})
+		emit(smsMonitorEvent(index, message))
 	case arcl.CmdCallInvited:
 		invite, err := arcl.DecodeCallInvite(request.Arguments)
 		if err != nil {
@@ -651,10 +679,26 @@ func handleMonitorRequest(index int, session *arcl.SwapSession, request arcl.Swa
 
 func emitOfflineMessages(index int, messages []arcl.OfflineMessage, emit func(monitorEvent)) {
 	for _, offline := range messages {
-		message := offline.Message
-		sender, text := smsContent(message)
-		emit(monitorEvent{Type: "sms", AccountIndex: index, Sender: sender, Text: text, EventID: messageEventID(index, message)})
+		emit(smsMonitorEvent(index, offline.Message))
 	}
+}
+
+// Keep event_id byte-for-byte compatible with existing delivery databases.
+// The extra identity is scoped by the full number when the output binds the
+// account, so phone index 0 and a reordered server account refer to one SMS.
+func smsMonitorEvent(index int, message arcl.OnlineMessage) monitorEvent {
+	sender, text := smsContent(message)
+	return monitorEvent{Type: "sms", AccountIndex: index, Sender: sender, Text: text,
+		EventID: messageEventID(index, message), messageFingerprint: messageEventID(0, message)}
+}
+
+func (event monitorEvent) withAccount(account string) monitorEvent {
+	event.Account = account
+	if event.Type == "sms" && event.messageFingerprint != "" && account != "" {
+		digest := sha256.Sum256([]byte("rindt-sms-v1\x00" + account + "\x00" + event.messageFingerprint))
+		event.MessageKey = fmt.Sprintf("v1:%x", digest)
+	}
+	return event
 }
 
 func messageEventID(index int, message arcl.OnlineMessage) string {
@@ -824,6 +868,10 @@ func connectEndpoint(conn *arcl.TLSConn, clientID, routerID, endpoint uint32) (a
 }
 
 func dialOtherRouter(endpoint, caPath string, primaryRouter uint32) (*arcl.TLSConn, uint32, uint32, error) {
+	return dialOtherRouterContext(context.Background(), endpoint, caPath, primaryRouter)
+}
+
+func dialOtherRouterContext(ctx context.Context, endpoint, caPath string, primaryRouter uint32) (*arcl.TLSConn, uint32, uint32, error) {
 	candidates := make([]string, 0, len(arcl.DefaultRouterEndpoints)+1)
 	for _, candidate := range arcl.DefaultRouterEndpoints {
 		if candidate != endpoint {
@@ -837,13 +885,18 @@ func dialOtherRouter(endpoint, caPath string, primaryRouter uint32) (*arcl.TLSCo
 	}
 	for attempt := 0; attempt < 6; attempt++ {
 		candidate := candidates[attempt%len(candidates)]
-		conn, err := arcl.DialTLS(candidate, caPath, 8*time.Second)
+		if err := ctx.Err(); err != nil {
+			return nil, 0, 0, err
+		}
+		conn, err := arcl.DialTLSContext(ctx, candidate, caPath, 8*time.Second)
 		if err != nil {
 			continue
 		}
+		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Abort() })
 		clientID, routerID, ok, err := connectRouter(conn, requested)
-		if err != nil || !ok || routerID == primaryRouter {
-			conn.Close()
+		stopCancel()
+		if err != nil || !ok || routerID == primaryRouter || ctx.Err() != nil {
+			conn.Abort()
 			continue
 		}
 		log.Printf("secondary Router connected")
