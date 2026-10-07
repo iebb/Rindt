@@ -821,10 +821,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // Storage changes must reach an open conversation even when APNs already
     // showed the notification or another banner is still on screen.
     notifyListeners();
+    final deleted = !saved.any(
+      (row) =>
+          '${row['messageId']}' == id ||
+          (row['messageAliases'] as List? ?? const []).contains(id) ||
+          (messageKey.isNotEmpty && row['messageKey'] == messageKey),
+    );
     if (duplicate ||
+        deleted ||
         message['source'] == 'history' ||
         message['notificationPresented'] == true) {
-      if (duplicate || message['notificationPresented'] == true) {
+      if (duplicate || deleted || message['notificationPresented'] == true) {
         await iosBackend.claimMessagePresentation(
           id,
           account: accountKey,
@@ -849,6 +856,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
       }
     });
+  }
+
+  Future<void> deleteMessages(String owner, Iterable<String> messageIds) async {
+    if (!supportsIosBackend) return;
+    final ids = messageIds.toSet();
+    final saved = await vault.deleteMessages(owner, ids);
+    if (current != null && _messageAccountKey(current!) == owner) {
+      records = saved;
+    }
+    bool deletedToast(Map<String, dynamic> message) =>
+        '${message['accountKey'] ?? ''}' == owner &&
+        ids.contains('${message['messageId'] ?? ''}');
+    _pendingToasts.removeWhere(deletedToast);
+    if (toast != null && deletedToast(toast!)) dismissToast();
+    notifyListeners();
   }
 
   Future<void> _importHistory() async {

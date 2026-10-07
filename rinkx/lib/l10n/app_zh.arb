@@ -219,5 +219,28 @@
   "exportCallDiagnostics": "导出诊断",
   "callDiagnosticsLoadFailed": "无法读取诊断状态，请重试",
   "callDiagnosticsChangeFailed": "诊断设置未保存，请重试",
-  "callDiagnosticsExportFailed": "无法导出诊断，请重试"
+  "callDiagnosticsExportFailed": "无法导出诊断，请重试",
+  "smsSelect": "选择",
+  "smsSelectAll": "全选",
+  "smsDeselectAll": "取消全选",
+  "smsDelete": "删除",
+  "smsCopy": "复制",
+  "smsSelectedCount": "已选 {count} 条",
+  "@smsSelectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smsDeleteCount": "删除 {count} 条短信？",
+  "@smsDeleteCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smsDeleteLocalOnly": "这些短信将从本机删除。",
+  "smsDeleteFailed": "删除失败，请重试。"
 }

@@ -670,4 +670,37 @@ class L10nEn extends L10n {
   @override
   String get callDiagnosticsExportFailed =>
       'Could not export diagnostics. Try again.';
+
+  @override
+  String get smsSelect => 'Select';
+
+  @override
+  String get smsSelectAll => 'Select All';
+
+  @override
+  String get smsDeselectAll => 'Deselect All';
+
+  @override
+  String get smsDelete => 'Delete';
+
+  @override
+  String get smsCopy => 'Copy';
+
+  @override
+  String smsSelectedCount(int count) {
+    return '$count selected';
+  }
+
+  @override
+  String smsDeleteCount(int count) {
+    return 'Delete $count messages?';
+  }
+
+  @override
+  String get smsDeleteLocalOnly =>
+      'These messages will be removed from this device.';
+
+  @override
+  String get smsDeleteFailed => 'Could not delete messages. Please try again.';
+
 }

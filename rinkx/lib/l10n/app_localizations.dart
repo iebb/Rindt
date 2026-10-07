@@ -1374,6 +1374,60 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Could not export diagnostics. Try again.'**
   String get callDiagnosticsExportFailed;
+
+  /// No description provided for @smsSelect.
+  ///
+  /// In en, this message translates to:
+  /// **'Select'**
+  String get smsSelect;
+
+  /// No description provided for @smsSelectAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Select All'**
+  String get smsSelectAll;
+
+  /// No description provided for @smsDeselectAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Deselect All'**
+  String get smsDeselectAll;
+
+  /// No description provided for @smsDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get smsDelete;
+
+  /// No description provided for @smsCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get smsCopy;
+
+  /// No description provided for @smsSelectedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} selected'**
+  String smsSelectedCount(int count);
+
+  /// No description provided for @smsDeleteCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {count} messages?'**
+  String smsDeleteCount(int count);
+
+  /// No description provided for @smsDeleteLocalOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'These messages will be removed from this device.'**
+  String get smsDeleteLocalOnly;
+
+  /// No description provided for @smsDeleteFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not delete messages. Please try again.'**
+  String get smsDeleteFailed;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

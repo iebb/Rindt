@@ -651,4 +651,36 @@ class L10nZh extends L10n {
 
   @override
   String get callDiagnosticsExportFailed => '无法导出诊断，请重试';
+
+  @override
+  String get smsSelect => '选择';
+
+  @override
+  String get smsSelectAll => '全选';
+
+  @override
+  String get smsDeselectAll => '取消全选';
+
+  @override
+  String get smsDelete => '删除';
+
+  @override
+  String get smsCopy => '复制';
+
+  @override
+  String smsSelectedCount(int count) {
+    return '已选 $count 条';
+  }
+
+  @override
+  String smsDeleteCount(int count) {
+    return '删除 $count 条短信？';
+  }
+
+  @override
+  String get smsDeleteLocalOnly => '这些短信将从本机删除。';
+
+  @override
+  String get smsDeleteFailed => '删除失败，请重试。';
+
 }

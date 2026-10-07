@@ -19,6 +19,7 @@ import 'theme_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
 import 'server_reception.dart';
+import 'sms_actions.dart';
 
 SavedAccount? _callAccount(AppState state) => state.voice.callAccountKey.isEmpty
     ? state.current
@@ -349,6 +350,9 @@ class _InboxTab extends StatefulWidget {
 class _InboxTabState extends State<_InboxTab> {
   final _search = TextEditingController();
   String? _accountKey;
+  bool _selecting = false;
+  bool _deleting = false;
+  final _selected = <String>{};
 
   @override
   void initState() {
@@ -365,12 +369,17 @@ class _InboxTabState extends State<_InboxTab> {
 
   void _accountChanged() {
     final accountKey = _currentAccountKey();
-    if (_accountKey == accountKey) return;
+    if (_accountKey == accountKey) {
+      _selected.retainAll(smsIds(widget.state.records));
+      return;
+    }
     _accountKey = accountKey;
+    _selecting = false;
+    _selected.clear();
     _search.clear();
   }
 
-  void _searchChanged() => setState(() {});
+  void _searchChanged() => setState(_selected.clear);
 
   @override
   void dispose() {
@@ -397,6 +406,79 @@ class _InboxTabState extends State<_InboxTab> {
     );
   }
 
+  void _toggleSelection(Set<String> ids) => setState(() {
+    if (ids.every(_selected.contains)) {
+      _selected.removeAll(ids);
+    } else {
+      _selected.addAll(ids);
+    }
+  });
+
+  Future<void> _delete(Set<String> ids, {bool confirm = false}) async {
+    final owner = _accountKey;
+    if (owner == null || ids.isEmpty || _deleting) return;
+    setState(() => _deleting = true);
+    try {
+      if ((confirm || ids.length > 1) &&
+          !await confirmSmsDeletion(context, ids.length)) {
+        return;
+      }
+      if (!mounted || _accountKey != owner) return;
+      await widget.state.deleteMessages(owner, ids);
+      if (mounted && _accountKey == owner) {
+        setState(() => _selected.removeAll(ids));
+      }
+    } catch (_) {
+      if (mounted) widget.state.flash(L10n.of(context).smsDeleteFailed);
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  Future<void> _showMessageActions(
+    Set<String> ids,
+    Map<String, dynamic>? message,
+  ) async {
+    final l10n = L10n.of(context);
+    final owner = _accountKey;
+    final action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (context) => CupertinoActionSheet(
+        actions: [
+          if (message != null)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(context, 'copy'),
+              child: Text(l10n.smsCopy),
+            ),
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(context, 'select'),
+            child: Text(l10n.smsSelect),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(context, 'delete'),
+            child: Text(l10n.smsDelete),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.cancel),
+        ),
+      ),
+    );
+    if (!mounted || owner != _accountKey) return;
+    if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text: '${message?['text'] ?? ''}'));
+    } else if (action == 'select') {
+      setState(() {
+        _selecting = true;
+        _selected.addAll(ids.intersection(smsIds(widget.state.records)));
+      });
+    } else if (action == 'delete') {
+      await _delete(ids);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
@@ -414,6 +496,7 @@ class _InboxTabState extends State<_InboxTab> {
                         .toList()
               ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
         final itemCount = query.isEmpty ? threads.length : matches.length;
+        final visibleIds = smsIds(query.isEmpty ? state.records : matches);
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
             backgroundColor: CupertinoColors.systemBackground.resolveFrom(
@@ -421,9 +504,45 @@ class _InboxTabState extends State<_InboxTab> {
             ),
             automaticBackgroundVisibility: false,
             transitionBetweenRoutes: false,
-            leading: _AccountSwitcher(state: state),
+            leading: _selecting
+                ? CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: () => setState(() {
+                      _selecting = false;
+                      _selected.clear();
+                    }),
+                    child: Text(l10n.cancel),
+                  )
+                : _AccountSwitcher(state: state),
             middle: Text(l10n.messages),
-            trailing: _SyncBadge(state: state),
+            trailing: supportsIosBackend
+                ? _selecting
+                      ? CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: visibleIds.isEmpty
+                              ? null
+                              : () => _toggleSelection(visibleIds),
+                          child: Text(
+                            visibleIds.isNotEmpty &&
+                                    visibleIds.every(_selected.contains)
+                                ? l10n.smsDeselectAll
+                                : l10n.smsSelectAll,
+                          ),
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _SyncBadge(state: state),
+                            CupertinoButton(
+                              padding: const EdgeInsets.only(left: 8),
+                              onPressed: itemCount == 0
+                                  ? null
+                                  : () => setState(() => _selecting = true),
+                              child: Text(l10n.smsSelect),
+                            ),
+                          ],
+                        )
+                : _SyncBadge(state: state),
           ),
           child: SafeArea(
             top: false,
@@ -492,14 +611,24 @@ class _InboxTabState extends State<_InboxTab> {
                             final thread = message == null
                                 ? threads[i]
                                 : _threadForMessage(message);
-                            return CupertinoButton(
+                            final ids = smsIds(
+                              message == null
+                                  ? state.records.where(
+                                      (row) =>
+                                          '${row['userId']}' == thread.userId,
+                                    )
+                                  : [message],
+                            );
+                            final row = CupertinoButton(
                               padding: EdgeInsets.zero,
-                              onPressed: () => _openThread(
-                                thread,
-                                messageId: message == null
-                                    ? null
-                                    : '${message['messageId'] ?? ''}',
-                              ),
+                              onPressed: _selecting
+                                  ? () => _toggleSelection(ids)
+                                  : () => _openThread(
+                                      thread,
+                                      messageId: message == null
+                                          ? null
+                                          : '${message['messageId'] ?? ''}',
+                                    ),
                               child: Padding(
                                 padding: const EdgeInsets.fromLTRB(
                                   16,
@@ -509,6 +638,12 @@ class _InboxTabState extends State<_InboxTab> {
                                 ),
                                 child: Row(
                                   children: [
+                                    if (_selecting)
+                                      SmsSelectionMark(
+                                        selected:
+                                            ids.isNotEmpty &&
+                                            ids.every(_selected.contains),
+                                      ),
                                     _PhoneAvatar(label: thread.title),
                                     const SizedBox(width: 12),
                                     Expanded(
@@ -567,9 +702,28 @@ class _InboxTabState extends State<_InboxTab> {
                                 ),
                               ),
                             );
+                            if (!supportsIosBackend) return row;
+                            return SmsSwipeDelete(
+                              identity:
+                                  '$_accountKey:${message == null ? 'thread:${thread.userId}' : 'message:${message['messageId']}'}',
+                              enabled: !_selecting && !_deleting,
+                              onDelete: () => _delete(ids),
+                              child: GestureDetector(
+                                onLongPress: _selecting || _deleting
+                                    ? null
+                                    : () => _showMessageActions(ids, message),
+                                child: row,
+                              ),
+                            );
                           },
                         ),
                 ),
+                if (_selecting)
+                  SmsDeleteBar(
+                    count: _selected.length,
+                    busy: _deleting,
+                    onDelete: () => _delete(Set.of(_selected), confirm: true),
+                  ),
               ],
             ),
           ),
@@ -624,6 +778,9 @@ class _ThreadPage extends StatefulWidget {
 
 class _ThreadPageState extends State<_ThreadPage> {
   bool _closing = false;
+  bool _selecting = false;
+  bool _deleting = false;
+  final _selected = <String>{};
   final _messageAnchor = GlobalKey();
 
   @override
@@ -642,7 +799,7 @@ class _ThreadPageState extends State<_ThreadPage> {
         if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
       });
     } else if (mounted) {
-      setState(() {});
+      setState(() => _selected.retainAll(smsIds(widget.state.records)));
     }
   }
 
@@ -652,36 +809,109 @@ class _ThreadPageState extends State<_ThreadPage> {
     super.dispose();
   }
 
-  Widget _messageBubble(BuildContext context, Map<String, dynamic> row) =>
-      Align(
-        key: ValueKey(row['messageId']),
-        alignment: Alignment.centerLeft,
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.78,
-          ),
-          decoration: BoxDecoration(
-            color: CupertinoColors.systemGrey5.resolveFrom(context),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SelectableText('${row['text'] ?? ''}'),
-              const SizedBox(height: 4),
-              Text(
-                _shortTime(context, _messageTime(row)),
-                style: TextStyle(
-                  fontSize: 11,
-                  color: CupertinoColors.secondaryLabel.resolveFrom(context),
-                ),
+  Future<void> _delete(Set<String> ids, {bool confirm = false}) async {
+    if (ids.isEmpty || _deleting || _closing) return;
+    setState(() => _deleting = true);
+    try {
+      if (confirm && !await confirmSmsDeletion(context, ids.length)) return;
+      if (!mounted || _closing) return;
+      await widget.state.deleteMessages(widget.accountKey, ids);
+      if (mounted) setState(() => _selected.removeAll(ids));
+    } catch (_) {
+      if (mounted) widget.state.flash(L10n.of(context).smsDeleteFailed);
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  void _toggleMessage(String id) => setState(() {
+    if (!_selected.remove(id)) _selected.add(id);
+  });
+
+  Widget _messageBubble(BuildContext context, Map<String, dynamic> row) {
+    final id = '${row['messageId'] ?? ''}';
+    final l10n = L10n.of(context);
+    final bubble = Align(
+      key: ValueKey(id),
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        constraints: BoxConstraints(
+          maxWidth:
+              MediaQuery.of(context).size.width * (_selecting ? 0.7 : 0.78),
+        ),
+        decoration: BoxDecoration(
+          color: CupertinoColors.systemGrey5.resolveFrom(context),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_selecting)
+              Text('${row['text'] ?? ''}')
+            else
+              SelectableText(
+                '${row['text'] ?? ''}',
+                contextMenuBuilder: supportsIosBackend
+                    ? (context, editableTextState) =>
+                          CupertinoAdaptiveTextSelectionToolbar.buttonItems(
+                            anchors: editableTextState.contextMenuAnchors,
+                            buttonItems: [
+                              ...editableTextState.contextMenuButtonItems.where(
+                                (item) =>
+                                    item.type == ContextMenuButtonType.copy,
+                              ),
+                              ContextMenuButtonItem(
+                                label: l10n.smsDelete,
+                                onPressed: () {
+                                  editableTextState.hideToolbar();
+                                  unawaited(_delete({id}));
+                                },
+                              ),
+                              ...editableTextState.contextMenuButtonItems.where(
+                                (item) =>
+                                    item.type != ContextMenuButtonType.copy,
+                              ),
+                            ],
+                          )
+                    : (context, editableTextState) =>
+                          AdaptiveTextSelectionToolbar.editableText(
+                            editableTextState: editableTextState,
+                          ),
               ),
-            ],
-          ),
+            const SizedBox(height: 4),
+            Text(
+              _shortTime(context, _messageTime(row)),
+              style: TextStyle(
+                fontSize: 11,
+                color: CupertinoColors.secondaryLabel.resolveFrom(context),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!supportsIosBackend) return bubble;
+    if (_selecting) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _toggleMessage(id),
+        child: Row(
+          children: [
+            SmsSelectionMark(selected: _selected.contains(id)),
+            Expanded(child: bubble),
+          ],
         ),
       );
+    }
+    return SmsSwipeDelete(
+      identity: '${widget.accountKey}:$id',
+      enabled: !_deleting && !_closing,
+      onDelete: () => _delete({id}),
+      child: bubble,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -708,29 +938,77 @@ class _ThreadPageState extends State<_ThreadPage> {
         backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
+        leading: _selecting
+            ? CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: () => setState(() {
+                  _selecting = false;
+                  _selected.clear();
+                }),
+                child: Text(L10n.of(context).cancel),
+              )
+            : null,
         middle: Text(thread.title),
+        trailing: supportsIosBackend
+            ? CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: rows.isEmpty
+                    ? null
+                    : () => setState(() {
+                        if (!_selecting) {
+                          _selecting = true;
+                        } else {
+                          final ids = smsIds(rows);
+                          if (ids.every(_selected.contains)) {
+                            _selected.clear();
+                          } else {
+                            _selected.addAll(ids);
+                          }
+                        }
+                      }),
+                child: Text(
+                  !_selecting
+                      ? L10n.of(context).smsSelect
+                      : _selected.length == rows.length
+                      ? L10n.of(context).smsDeselectAll
+                      : L10n.of(context).smsSelectAll,
+                ),
+              )
+            : null,
       ),
-      child: CustomScrollView(
-        center: _messageAnchor,
-        slivers: [
-          if (anchorIndex > 0)
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverList.builder(
-                itemCount: anchorIndex,
-                itemBuilder: (context, i) =>
-                    _messageBubble(context, rows[anchorIndex - i - 1]),
-              ),
-            ),
-          SliverPadding(
-            key: _messageAnchor,
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-            sliver: SliverList.builder(
-              itemCount: rows.length - anchorIndex,
-              itemBuilder: (context, i) =>
-                  _messageBubble(context, rows[anchorIndex + i]),
+      child: Column(
+        children: [
+          Expanded(
+            child: CustomScrollView(
+              center: _messageAnchor,
+              slivers: [
+                if (anchorIndex > 0)
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverList.builder(
+                      itemCount: anchorIndex,
+                      itemBuilder: (context, i) =>
+                          _messageBubble(context, rows[anchorIndex - i - 1]),
+                    ),
+                  ),
+                SliverPadding(
+                  key: _messageAnchor,
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                  sliver: SliverList.builder(
+                    itemCount: rows.length - anchorIndex,
+                    itemBuilder: (context, i) =>
+                        _messageBubble(context, rows[anchorIndex + i]),
+                  ),
+                ),
+              ],
             ),
           ),
+          if (_selecting)
+            SmsDeleteBar(
+              count: _selected.length,
+              busy: _deleting,
+              onDelete: () => _delete(Set.of(_selected), confirm: true),
+            ),
         ],
       ),
     );
