@@ -201,9 +201,14 @@ class _CallPageState extends State<CallPage> {
                                           CupertinoSlidingSegmentedControl<
                                             bool
                                           >(
-                                            groupValue: voice.speaker,
+                                            groupValue: supportsIosBackend
+                                                ? voice.speakerTarget ??
+                                                      voice.speaker
+                                                : voice.speaker,
                                             onValueChanged: (value) {
-                                              if (value != null &&
+                                              if ((!supportsIosBackend ||
+                                                      !voice.speakerChanging) &&
+                                                  value != null &&
                                                   value != voice.speaker) {
                                                 voice.setSpeaker(value);
                                               }

@@ -7,9 +7,11 @@ class VoiceAudio {
   private let queue = DispatchQueue(label: "rinkx.audio")
   private let recordingCatalogQueue = DispatchQueue(label: "rinkx.recordings", qos: .utility)
   private let graphFactory: () -> VoiceAudioGraph
+  private let recoveryDelay: TimeInterval
   private var graph: VoiceAudioGraph?
   private var graphGeneration: UInt64 = 0
   private var pendingRecovery: UInt64?
+  private var recoveryWork: DispatchWorkItem?
   private var audioCallID: UUID?
   private let keypadSounds = KeypadSounds()
   private var queuedBuffers = 0
@@ -21,8 +23,9 @@ class VoiceAudio {
   /// Called on the audio queue, only while diagnostics are enabled for a call.
   var onDiagnosticEvent: ((String, String) -> Void)?
 
-  init(recordingsDirectory: URL? = nil, graphFactory: @escaping () -> VoiceAudioGraph = { VoiceAudioGraph() }) {
+  init(recordingsDirectory: URL? = nil, recoveryDelay: TimeInterval = 0.12, graphFactory: @escaping () -> VoiceAudioGraph = { VoiceAudioGraph() }) {
     self.graphFactory = graphFactory
+    self.recoveryDelay = recoveryDelay
     recordingLibrary = RecordingLibrary(directory: recordingsDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("recordings", isDirectory: true))
   }
   var onPCM: ((Data, UUID?) -> Void)?
@@ -75,6 +78,10 @@ class VoiceAudio {
     }
   }
 
+  var usesReceiver: Bool {
+    AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInReceiver }
+  }
+
   var isSpeaker: Bool {
     AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
   }
@@ -96,14 +103,27 @@ class VoiceAudio {
   func recoverConfiguration(_ generation: UInt64) {
     queue.async { [self] in
       guard graph != nil, graphGeneration == generation else { return }
-      pendingRecovery = nil
-      // CallKit retains ownership of activation and the user's current route.
-      startGraph(activate: false)
+      // Route changes can briefly expose a zero or outdated hardware format.
+      // Coalesce their notifications before rebuilding the capture tap.
+      scheduleRecovery(generation, delay: recoveryDelay, attemptsRemaining: 2)
     }
   }
 
-  private func startGraph(activate: Bool) {
+  private func scheduleRecovery(_ generation: UInt64, delay: TimeInterval, attemptsRemaining: Int) {
+    recoveryWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.graph != nil, self.graphGeneration == generation else { return }
+      self.recoveryWork = nil
+      self.startGraph(activate: false, recoveryAttemptsRemaining: attemptsRemaining)
+    }
+    recoveryWork = work
+    if delay <= 0 { work.perform() }
+    else { queue.asyncAfter(deadline: .now() + delay, execute: work) }
+  }
+
+  private func startGraph(activate: Bool, recoveryAttemptsRemaining: Int = 0) {
     guard graph?.isRunning != true else { return }
+    recoveryWork?.cancel(); recoveryWork = nil
     let callID = audioCallID
     do {
       if activate {
@@ -144,6 +164,11 @@ class VoiceAudio {
         if let callID = diagnostics.activeCallID { onDiagnosticEvent?(callID, "engine_started") }
       }
     } catch {
+      if recoveryAttemptsRemaining > 0, graph != nil {
+        pendingRecovery = graphGeneration
+        scheduleRecovery(graphGeneration, delay: recoveryDelay * 2, attemptsRemaining: recoveryAttemptsRemaining - 1)
+        return
+      }
       let failed = graph
       graph = nil; graphGeneration &+= 1; pendingRecovery = nil; queuedBuffers = 0
       diagnostics.invalidateEngineCallbacks(); failed?.stop()
@@ -188,8 +213,13 @@ class VoiceAudio {
   }
 
   func setMuted(_ value: Bool) { queue.async { self.muted = value } }
-  func setSpeaker(_ value: Bool) throws {
-    try AVAudioSession.sharedInstance().overrideOutputAudioPort(value ? .speaker : .none)
+  func setSpeaker(_ value: Bool, completion: @escaping (Result<Bool, Error>) -> Void) {
+    queue.async {
+      do {
+        try AVAudioSession.sharedInstance().overrideOutputAudioPort(value ? .speaker : .none)
+        completion(.success(self.isSpeaker))
+      } catch { completion(.failure(error)) }
+    }
   }
   func startRecording(metadata: [String: Any] = [:], completion: @escaping (Result<RecordingSegment, Error>) -> Void) {
     queue.async { [self] in
@@ -234,6 +264,7 @@ class VoiceAudio {
     queue.async { [self] in
       _ = finishRecording()
       let previous = graph
+      recoveryWork?.cancel(); recoveryWork = nil
       graphGeneration &+= 1; pendingRecovery = nil; audioCallID = nil; graph = nil; queuedBuffers = 0
       diagnostics.invalidateEngineCallbacks()
       previous?.stop()
