@@ -1591,10 +1591,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _dial(String number) async {
     final account = outgoingAccount;
-    final normalized = normalizeDialNumber(
-      number,
-      countryCode: account?.countryCode ?? '86',
-    );
+    final normalized =
+        (supportsIosBackend ? normalizeIosDialNumber : normalizeDialNumber)(
+          number,
+          countryCode: account?.countryCode ?? '86',
+        );
     if (account == null || normalized.isEmpty) return false;
     voice.lastError = null;
     var started = false;

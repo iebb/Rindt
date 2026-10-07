@@ -19,6 +19,7 @@ import 'theme_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
 import 'server_reception.dart';
+import '../voice/dial_number.dart';
 import 'sms_actions.dart';
 
 SavedAccount? _callAccount(AppState state) => state.voice.callAccountKey.isEmpty
@@ -1177,6 +1178,22 @@ class _VoiceTabState extends State<_VoiceTab> {
                           padding: EdgeInsets.zero,
                           onPressed: voice.inCall ? null : _backspace,
                           child: const Icon(CupertinoIcons.delete_left),
+                        ),
+                      ),
+                    ),
+                  if (supportsIosBackend &&
+                      !voice.inCall &&
+                      needsMainlandAreaCode(
+                        number.text,
+                        countryCode: account?.countryCode ?? '86',
+                      ))
+                    Text(
+                      l10n.dialAreaCodeReminder,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: CupertinoColors.destructiveRed.resolveFrom(
+                          context,
                         ),
                       ),
                     ),

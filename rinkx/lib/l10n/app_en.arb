@@ -242,5 +242,6 @@
     }
   },
   "smsDeleteLocalOnly": "These messages will be removed from this device.",
-  "smsDeleteFailed": "Could not delete messages. Please try again."
+  "smsDeleteFailed": "Could not delete messages. Please try again.",
+  "dialAreaCodeReminder": "Remember to include the local area code."
 }

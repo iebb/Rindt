@@ -242,5 +242,6 @@
     }
   },
   "smsDeleteLocalOnly": "这些短信将从本机删除。",
-  "smsDeleteFailed": "删除失败，请重试。"
+  "smsDeleteFailed": "删除失败，请重试。",
+  "dialAreaCodeReminder": "记得加当地区号哦！"
 }

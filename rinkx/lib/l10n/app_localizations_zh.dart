@@ -683,4 +683,7 @@ class L10nZh extends L10n {
   @override
   String get smsDeleteFailed => '删除失败，请重试。';
 
+  @override
+  String get dialAreaCodeReminder => '记得加当地区号哦！';
+
 }

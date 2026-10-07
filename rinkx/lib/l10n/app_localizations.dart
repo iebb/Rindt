@@ -1428,6 +1428,12 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Could not delete messages. Please try again.'**
   String get smsDeleteFailed;
+
+  /// No description provided for @dialAreaCodeReminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember to include the local area code.'**
+  String get dialAreaCodeReminder;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {
