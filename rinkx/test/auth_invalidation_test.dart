@@ -184,7 +184,7 @@ void main() {
           everyElement('authentication_expired'),
         );
         expect(state.accountNeedsRelogin(state.current!), true);
-        expect(state.canDial, false);
+        expect(state.canDial, true);
         expect(state.canPrepareOutgoing, false);
         state.dispose();
       },
@@ -336,7 +336,7 @@ void main() {
         expect(state.current!.loginExpired, authExpired);
         expect((await state.vault.loadAll()).first.loginExpired, authExpired);
         expect(state.accounts.last.loginExpired, false);
-        expect(state.canDial, false);
+        expect(state.canDial, true);
         expect(state.canPrepareOutgoing, false);
         await state.connectVoice();
         expect(

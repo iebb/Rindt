@@ -1,7 +1,10 @@
 import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
-from justcall.daemon import DeliveryStore, _replay_pending
+from justcall.daemon import DeliveryStore, _dispatch, _replay_pending, _start_telegram, _deliver_pending_sms
+from justcall.telegram import TelegramSink
 
 
 def test_delivery_store(tmp_path) -> None:
@@ -30,8 +33,9 @@ def test_replay_pending_events(tmp_path) -> None:
         def __init__(self) -> None:
             self.messages = []
 
-        async def sms(self, event) -> None:
+        async def sms(self, event) -> bool:
             self.messages.append(event)
+            return True
 
     pending = tmp_path / "monitor-events.jsonl"
     pending.write_text(
@@ -48,3 +52,57 @@ def test_replay_pending_events(tmp_path) -> None:
         assert not pending.exists()
     finally:
         store.close()
+
+
+def test_telegram_startup_replays_stored_sms_once_after_restart(tmp_path):
+    async def exercise():
+        sink = TelegramSink.__new__(TelegramSink)
+        sink.ready = False
+        sink.config = SimpleNamespace(notifications=SimpleNamespace(
+            message_telegram_bot=True, message_telegram_user=False))
+        sink.bot = SimpleNamespace(send_message=AsyncMock())
+        sink.start = AsyncMock()
+        event = {"type": "sms", "event_id": "startup", "account": "+10000000000", "text": "hello"}
+        path = tmp_path / "events.sqlite3"
+        store = DeliveryStore(path)
+        notifications = SimpleNamespace(enqueue=Mock())
+        await _dispatch(event, sink, store, notifications)
+        await _dispatch(event, sink, store, notifications)
+        assert notifications.enqueue.call_count == 1
+        assert not store.contains("startup")
+        assert not sink.bot.send_message.called
+        store.close()
+        store = DeliveryStore(path)
+        sink.ready = True
+        config = SimpleNamespace(session=tmp_path / "telegram.session")
+        try:
+            await asyncio.gather(
+                _start_telegram(sink, config, store, None, None),
+                _dispatch(event, sink, store, notifications),
+            )
+            assert store.contains("startup")
+            assert not store.pending_messages()
+            assert sink.bot.send_message.await_count == 1
+            assert notifications.enqueue.call_count == 1
+        finally:
+            store.close()
+    asyncio.run(exercise())
+
+
+def test_failed_telegram_sms_remains_pending(tmp_path):
+    async def exercise():
+        sink = TelegramSink.__new__(TelegramSink)
+        sink.ready = True
+        sink.config = SimpleNamespace(notifications=SimpleNamespace(
+            message_telegram_bot=True, message_telegram_user=False))
+        sink.bot = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("offline")))
+        store = DeliveryStore(tmp_path / "events.sqlite3")
+        try:
+            await _dispatch({"type": "sms", "event_id": "retry"}, sink, store)
+            assert not store.contains("retry")
+            sink.bot.send_message.side_effect = None
+            await _deliver_pending_sms(sink, store)
+            assert store.contains("retry")
+        finally:
+            store.close()
+    asyncio.run(exercise())

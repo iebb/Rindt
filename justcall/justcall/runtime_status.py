@@ -30,9 +30,14 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
         return None
     if kind == "auth":
         if event.get("state") == "expired":
+            account.pop("auth_validated", None)
             account.update(auth_expired=True, blocked_reason="authentication_expired", state="paused", error_code="authentication_expired")
-        elif event.get("state") == "valid" and not account.get("blocked_reason"):
-            account["auth_expired"] = False
+        elif event.get("state") == "valid":
+            if account.get("blocked_reason"):
+                # Credential validation arrives before the resume ACK.
+                account["auth_validated"] = True
+            else:
+                account["auth_expired"] = False
         return account
     if kind == "balance":
         for key in ("remaining_minutes", "total_minutes"):
@@ -43,9 +48,12 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
     if kind == "account_control" and state == "paused" and event.get("error_code") in {"authentication_expired", "session_replaced"}:
         account["blocked_reason"] = event["error_code"]
         if event["error_code"] == "authentication_expired":
+            account.pop("auth_validated", None)
             account["auth_expired"] = True
     elif kind == "account_control" and state == "resuming":
         account.pop("blocked_reason", None)
+        if account.pop("auth_validated", False):
+            account["auth_expired"] = False
     if account.get("blocked_reason"):
         account.update(state="paused", error_code=account["blocked_reason"])
         return account

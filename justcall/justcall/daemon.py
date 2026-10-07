@@ -114,6 +114,7 @@ async def _reset_mobile_bridge(mobile: MobileBackend | None, admin: WebAdmin | N
 
 class DeliveryStore:
     def __init__(self, path) -> None:
+        self.sms_lock = asyncio.Lock()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path)
         self.connection.execute(
@@ -185,6 +186,14 @@ class DeliveryStore:
             "SELECT 1 FROM delivered WHERE event_id = ?", (event_id,)
         ).fetchone() is not None
 
+    def has_message(self, event: dict[str, Any]) -> bool:
+        return self.connection.execute(
+            """SELECT 1 FROM messages WHERE event_id = ?
+               OR (account = ? AND message_key = ?) LIMIT 1""",
+            (self._message_storage_id(event), str(event.get("account") or ""),
+             str(event.get("message_key") or "")),
+        ).fetchone() is not None
+
     def add(self, event_id: str) -> None:
         self.connection.execute(
             "INSERT OR IGNORE INTO delivered(event_id) VALUES (?)", (event_id,)
@@ -244,6 +253,14 @@ class DeliveryStore:
             for row in rows
         ]
 
+    def pending_messages(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            """SELECT m.event_id, m.account_index, m.account, m.sender, m.text, m.message_key
+               FROM messages m LEFT JOIN delivered d ON d.event_id = m.event_id
+               WHERE d.event_id IS NULL ORDER BY m.rowid"""
+        ).fetchall()
+        return [dict(zip(("event_id", "account_index", "account", "sender", "text", "message_key"), row), type="sms") for row in rows]
+
     def close(self) -> None:
         self.connection.close()
 
@@ -260,8 +277,8 @@ class _NoTelegramSink:
     async def close(self) -> None:
         pass
 
-    async def sms(self, _event) -> None:
-        pass
+    async def sms(self, _event) -> bool:
+        return True
 
     incoming_call = call_audio = status = balance = sms
 
@@ -394,6 +411,18 @@ async def _start_telegram(sink, config, deliveries, notifications, admin) -> Non
     if admin is not None:
         admin.telegram_state = "online"
     await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
+    await _deliver_pending_sms(sink, deliveries)
+
+
+async def _deliver_pending_sms(sink, deliveries: DeliveryStore) -> None:
+    # Stored messages survive a Telegram login failure and a bridge restart.
+    # Replay only this channel: iOS and Bark have already seen these events.
+    for event in deliveries.pending_messages():
+        async with deliveries.sms_lock:
+            if deliveries.contains_message(event):
+                continue
+            if await sink.sms(event):
+                deliveries.add(event["event_id"])
 
 
 async def _log_stderr(process: asyncio.subprocess.Process) -> None:
@@ -416,17 +445,18 @@ async def _dispatch(
     if mobile is not None and mobile.reloading and event_type in {"call", "call_audio"}:
         return
     if event_type == "sms":
-        event_id = str(event.get("event_id") or "")
-        if deliveries.contains_message(event):
-            return
-        if notifications is not None:
-            notifications.enqueue(event)
-        stored_id = deliveries.add_message(event) if event_id else ""
-        if mobile is not None:
-            await mobile.handle_event(event)
-        await sink.sms(event)
-        if stored_id:
-            deliveries.add(stored_id)
+        async with deliveries.sms_lock:
+            if deliveries.contains_message(event):
+                return
+            seen = deliveries.has_message(event)
+            stored_id = deliveries.add_message(event)
+            if not seen:
+                if notifications is not None:
+                    notifications.enqueue(event)
+                if mobile is not None:
+                    await mobile.handle_event(event)
+            if await sink.sms(event) and stored_id:
+                deliveries.add(stored_id)
     elif event_type == "call":
         if notifications is not None:
             notifications.enqueue(event)

@@ -227,11 +227,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final account = outgoingAccount;
     return account != null &&
         !accountActionsBlocked &&
-        !accountNeedsRelogin(account) &&
         !accountNeedsJochenSync(account) &&
         (!usesIosBackend ||
             !iosBackend.otherDeviceAccounts.contains(account.e164)) &&
-        (_canTakeOverAccount(account) ||
+        (accountNeedsRelogin(account) ||
+            _canTakeOverAccount(account) ||
             (routerStatusFor(account).online &&
                 (supportsIosBackend || voice.loggedIn)));
   }
@@ -1775,7 +1775,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         reserved = true;
       }
       final freeNumbers = await guest.freeLoginNumbers();
-      var authenticated = !account.loginExpired;
+      var authenticated = !accountNeedsRelogin(account);
       if (authenticated) {
         try {
           await client.getUser();

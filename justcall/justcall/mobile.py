@@ -725,11 +725,9 @@ class MobileBackend:
             if event.get("state") == "rejected" and event.get("error_code") not in {"authentication_expired", "session_replaced"}:
                 return True
             owner_status = self.account_sessions.status(account)
-            if event.get("state") == "resuming" and owner_status is None and account in self.accounts:
+            if event.get("state") == "paused" and (owner_status or {}).get("error_code") == "local_ownership":
                 self.accounts[account].pop("blocked_reason", None)
-            elif event.get("state") == "paused" and (owner_status or {}).get("error_code") == "local_ownership":
-                self.accounts[account].pop("blocked_reason", None)
-            event = {**event, "state": "paused" if owner_status else "connecting", "error_code": (owner_status or {}).get("error_code", "")}
+            event = {**event, "state": "paused" if owner_status else "resuming", "error_code": (owner_status or {}).get("error_code", "")}
         if kind == "call_media":
             owner = self.owners.get(key)
             call = self.calls.get(key)

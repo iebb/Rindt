@@ -18,6 +18,27 @@ from test_mobile_accounts import credentials
 HEADERS = {"Authorization": "Bearer " + TOKEN}
 
 
+def test_verified_resume_clears_expiry_in_mobile_snapshot(tmp_path):
+    async def exercise():
+        backend, writer, _ = setup(tmp_path)
+        try:
+            await backend.handle_event({"type": "auth", "account": ACCOUNT, "state": "expired"})
+            returning = asyncio.create_task(backend.account_sessions.release(
+                ACCOUNT, "one", str(uuid.uuid4()), explicit_restore=True))
+            command = await asyncio.wait_for(writer.queue.get(), 1)
+            await backend.handle_event({"type": "auth", "account": ACCOUNT, "state": "valid"})
+            assert backend._visible_accounts(backend.devices["one"], "one")[0]["state"] == "paused"
+            await backend.handle_event({"type": "account_control", "account": ACCOUNT,
+                                        "state": "resuming", "request_id": command["request_id"]})
+            await returning
+            await backend.handle_event({"type": "ready", "account": ACCOUNT})
+            state = backend._visible_accounts(backend.devices["one"], "one")[0]
+            assert state["state"] == "online" and state["auth_expired"] is False
+        finally:
+            await backend.close()
+    asyncio.run(exercise())
+
+
 def setup(tmp_path):
     config = configuration(tmp_path)
     account = credentials(http_token="old-http")
