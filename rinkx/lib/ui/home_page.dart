@@ -1927,9 +1927,9 @@ class _AccountsTab extends StatelessWidget {
                         CupertinoListTile(
                           padding: const EdgeInsetsDirectional.fromSTEB(
                             20,
-                            12,
+                            10,
                             14,
-                            12,
+                            10,
                           ),
                           leading: _AccountAvatar(account: account, size: 36),
                           title: Text(
@@ -1942,42 +1942,39 @@ class _AccountsTab extends StatelessWidget {
                                   )
                                 : null,
                           ),
-                          subtitle: Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                account.trusted
+                                    ? '${account.e164}  ${l10n.deviceVerified}'
+                                    : '${account.e164}  ${l10n.deviceUnverified}',
+                              ),
+                              const SizedBox(height: 3),
+                              _AccountConnectionLabel(
+                                status: s.routerStatusFor(account),
+                                expired: s.accountNeedsRelogin(account),
+                                needsSync: s.accountNeedsJochenSync(account),
+                                receptionLabel:
+                                    s.usesIosBackend &&
+                                        account.jochenUrl == s.iosBackend.url
+                                    ? serverReceptionLabel(s, account, l10n)
+                                    : null,
+                              ),
+                              if (serverReceptionHint(
+                                s,
+                                account,
+                                l10n,
+                              ).isNotEmpty)
                                 Text(
-                                  account.trusted
-                                      ? '${account.e164}  ${l10n.deviceVerified}'
-                                      : '${account.e164}  ${l10n.deviceUnverified}',
-                                ),
-                                const SizedBox(height: 6),
-                                _AccountConnectionLabel(
-                                  status: s.routerStatusFor(account),
-                                  expired: s.accountNeedsRelogin(account),
-                                  needsSync: s.accountNeedsJochenSync(account),
-                                  receptionLabel:
-                                      s.usesIosBackend &&
-                                          account.jochenUrl == s.iosBackend.url
-                                      ? serverReceptionLabel(s, account, l10n)
-                                      : null,
-                                ),
-                                if (serverReceptionHint(
-                                  s,
-                                  account,
-                                  l10n,
-                                ).isNotEmpty)
-                                  Text(
-                                    serverReceptionHint(s, account, l10n),
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: CupertinoColors.secondaryLabel
-                                          .resolveFrom(context),
-                                    ),
+                                  serverReceptionHint(s, account, l10n),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: CupertinoColors.secondaryLabel
+                                        .resolveFrom(context),
                                   ),
-                              ],
-                            ),
+                                ),
+                            ],
                           ),
                           trailing: s.accountNeedsServerRestore(account)
                               ? ServerReceptionButton(
