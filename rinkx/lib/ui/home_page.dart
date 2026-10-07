@@ -594,7 +594,7 @@ class _InboxTabState extends State<_InboxTab> {
                               )
                             : ListView.separated(
                                 padding: const EdgeInsets.only(
-                                  top: 72,
+                                  top: 60,
                                   bottom: 8,
                                 ),
                                 keyboardDismissBehavior:
@@ -736,26 +736,26 @@ class _InboxTabState extends State<_InboxTab> {
                       ),
                       Positioned(
                         top: 12,
-                        left: 16,
-                        right: 16,
+                        left: 20,
+                        right: 20,
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(24),
+                          borderRadius: BorderRadius.circular(20),
                           child: BackdropFilter(
                             filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                             child: CupertinoSearchTextField(
                               controller: _search,
                               placeholder: l10n.searchMessages,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 13,
+                                horizontal: 5.5,
+                                vertical: 8,
                               ),
-                              prefixInsets: const EdgeInsets.only(left: 16),
+                              prefixInsets: const EdgeInsets.only(left: 12),
                               suffixInsets: const EdgeInsets.only(right: 12),
                               decoration: BoxDecoration(
                                 color: CupertinoColors.systemGrey6
                                     .resolveFrom(context)
                                     .withValues(alpha: 0.65),
-                                borderRadius: BorderRadius.circular(24),
+                                borderRadius: BorderRadius.circular(20),
                                 border: Border.all(
                                   color: CupertinoColors.separator
                                       .resolveFrom(context)
@@ -1087,6 +1087,7 @@ class _VoiceTab extends StatefulWidget {
 
 class _VoiceTabState extends State<_VoiceTab> {
   final number = TextEditingController();
+  final _numberFocus = FocusNode();
 
   @override
   void initState() {
@@ -1100,6 +1101,7 @@ class _VoiceTabState extends State<_VoiceTab> {
   void dispose() {
     number.removeListener(_numberChanged);
     number.dispose();
+    _numberFocus.dispose();
     super.dispose();
   }
 
@@ -1113,9 +1115,19 @@ class _VoiceTabState extends State<_VoiceTab> {
     final selection = number.selection;
     final start = selection.isValid ? selection.start : number.text.length;
     final end = selection.isValid ? selection.end : number.text.length;
-    number.value = TextEditingValue(
-      text: number.text.replaceRange(start, end, digit),
-      selection: TextSelection.collapsed(offset: start + digit.length),
+    _editNumber(start, end, digit);
+  }
+
+  void _editNumber(int start, int end, String text) {
+    _numberFocus.requestFocus();
+    Actions.invoke(
+      _numberFocus.context!,
+      ReplaceTextIntent(
+        number.value,
+        text,
+        TextRange(start: start, end: end),
+        SelectionChangedCause.keyboard,
+      ),
     );
   }
 
@@ -1125,24 +1137,15 @@ class _VoiceTabState extends State<_VoiceTab> {
     final start = selection.isValid ? selection.start : number.text.length;
     final end = selection.isValid ? selection.end : number.text.length;
     if (start != end) {
-      number.value = TextEditingValue(
-        text: number.text.replaceRange(start, end, ''),
-        selection: TextSelection.collapsed(offset: start),
-      );
+      _editNumber(start, end, '');
       return;
     }
     if (start <= 0) return;
-    number.value = TextEditingValue(
-      text: number.text.replaceRange(start - 1, start, ''),
-      selection: TextSelection.collapsed(offset: start - 1),
-    );
+    _editNumber(start - 1, start, '');
   }
 
   void _useHistory(String value) {
-    number.value = TextEditingValue(
-      text: value,
-      selection: TextSelection.collapsed(offset: value.length),
-    );
+    _editNumber(0, number.text.length, value);
   }
 
   void _showHistory() {
@@ -1230,34 +1233,51 @@ class _VoiceTabState extends State<_VoiceTab> {
                       ),
                     )
                   else
-                    CupertinoTextField(
-                      controller: number,
-                      placeholder: l10n.enterNumber,
-                      readOnly: !supportsIosBackend,
-                      keyboardType: supportsIosBackend
-                          ? TextInputType.none
-                          : null,
-                      showCursor: true,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      decoration: null,
-                      prefix: const SizedBox(width: 44),
-                      suffix: SizedBox(
-                        width: 44,
-                        child: Semantics(
-                          label: l10n.deleteDigit,
-                          button: true,
-                          child: CupertinoButton(
-                            padding: EdgeInsets.zero,
-                            onPressed: voice.inCall ? null : _backspace,
-                            onLongPress: voice.inCall ? null : number.clear,
-                            child: const Icon(CupertinoIcons.delete_left),
+                    Row(
+                      children: [
+                        const SizedBox(width: 44),
+                        Expanded(
+                          child: ShaderMask(
+                            blendMode: BlendMode.dstIn,
+                            shaderCallback: (bounds) => const LinearGradient(
+                              colors: [
+                                Color(0x00FFFFFF),
+                                Color(0xFFFFFFFF),
+                                Color(0xFFFFFFFF),
+                                Color(0x00FFFFFF),
+                              ],
+                              stops: [0, 0.04, 0.96, 1],
+                            ).createShader(bounds),
+                            child: CupertinoTextField(
+                              controller: number,
+                              focusNode: _numberFocus,
+                              placeholder: l10n.enterNumber,
+                              readOnly: !supportsIosBackend,
+                              keyboardType: TextInputType.none,
+                              showCursor: true,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 30,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              decoration: null,
+                            ),
                           ),
                         ),
-                      ),
+                        SizedBox(
+                          width: 44,
+                          child: Semantics(
+                            label: l10n.deleteDigit,
+                            button: true,
+                            child: CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: voice.inCall ? null : _backspace,
+                              onLongPress: voice.inCall ? null : number.clear,
+                              child: const Icon(CupertinoIcons.delete_left),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   if (supportsIosBackend &&
                       !voice.inCall &&
@@ -1799,44 +1819,45 @@ class _DialRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Row(
-    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
     children: [
       for (final key in keys)
-        GestureDetector(
-          onLongPress: key.$1 == '0' ? onLongPressZero : null,
+        Expanded(
           child: CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => onPressed(key.$1),
-            child: Container(
-              width: keySize,
-              height: keySize,
-              decoration: BoxDecoration(
-                color: CupertinoColors.systemGrey5.resolveFrom(context),
-                shape: BoxShape.circle,
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    key.$1,
-                    style: TextStyle(
-                      fontSize: 30,
-                      height: 1,
-                      color: CupertinoColors.label.resolveFrom(context),
-                    ),
-                  ),
-                  if (key.$2.isNotEmpty)
+            onLongPress: key.$1 == '0' ? onLongPressZero : null,
+            child: Center(
+              child: Container(
+                width: keySize,
+                height: keySize,
+                decoration: BoxDecoration(
+                  color: CupertinoColors.systemGrey5.resolveFrom(context),
+                  shape: BoxShape.circle,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
                     Text(
-                      key.$2,
+                      key.$1,
                       style: TextStyle(
-                        fontSize: 10,
-                        letterSpacing: 1.5,
-                        color: CupertinoColors.secondaryLabel.resolveFrom(
-                          context,
-                        ),
+                        fontSize: 30,
+                        height: 1,
+                        color: CupertinoColors.label.resolveFrom(context),
                       ),
                     ),
-                ],
+                    if (key.$2.isNotEmpty)
+                      Text(
+                        key.$2,
+                        style: TextStyle(
+                          fontSize: 10,
+                          letterSpacing: 1.5,
+                          color: CupertinoColors.secondaryLabel.resolveFrom(
+                            context,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
