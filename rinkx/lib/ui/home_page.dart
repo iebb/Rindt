@@ -594,7 +594,7 @@ class _InboxTabState extends State<_InboxTab> {
                               )
                             : ListView.separated(
                                 padding: const EdgeInsets.only(
-                                  top: 60,
+                                  top: 72,
                                   bottom: 8,
                                 ),
                                 keyboardDismissBehavior:
@@ -736,26 +736,26 @@ class _InboxTabState extends State<_InboxTab> {
                       ),
                       Positioned(
                         top: 12,
-                        left: 20,
-                        right: 20,
+                        left: 16,
+                        right: 16,
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(24),
                           child: BackdropFilter(
                             filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                             child: CupertinoSearchTextField(
                               controller: _search,
                               placeholder: l10n.searchMessages,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 5.5,
-                                vertical: 8,
+                                horizontal: 12,
+                                vertical: 13,
                               ),
-                              prefixInsets: const EdgeInsets.only(left: 12),
+                              prefixInsets: const EdgeInsets.only(left: 16),
                               suffixInsets: const EdgeInsets.only(right: 12),
                               decoration: BoxDecoration(
                                 color: CupertinoColors.systemGrey6
                                     .resolveFrom(context)
                                     .withValues(alpha: 0.65),
-                                borderRadius: BorderRadius.circular(20),
+                                borderRadius: BorderRadius.circular(24),
                                 border: Border.all(
                                   color: CupertinoColors.separator
                                       .resolveFrom(context)
