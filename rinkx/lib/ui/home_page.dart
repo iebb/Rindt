@@ -71,6 +71,7 @@ class _HomePageState extends State<HomePage> {
         CupertinoTabScaffold(
           controller: _tabs,
           tabBar: CupertinoTabBar(
+            border: null,
             backgroundColor: CupertinoColors.systemBackground.resolveFrom(
               context,
             ),
