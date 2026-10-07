@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -13,20 +14,25 @@ import (
 // token, but a new login must not reuse an expired phone-login token forever.
 type routerCredentials struct {
 	nextRefresh time.Time
+	expired     error
 	fetch       func(context.Context, arcl.Account) (string, error)
 }
 
 func (c *routerCredentials) refresh(ctx context.Context, account *arcl.Account, now time.Time) (bool, error) {
 	if now.Before(c.nextRefresh) {
-		return false, nil
+		return false, c.expired
 	}
 	// Bound cloud requests during a Router outage; retain a cached credential
 	// on temporary HTTP failures, then retry the refresh in 30 seconds.
 	c.nextRefresh = now.Add(30 * time.Second)
 	token, err := c.fetch(ctx, *account)
 	if err != nil {
+		if errors.Is(err, arcl.ErrCloudAuthenticationExpired) {
+			c.expired = err
+		}
 		return false, err
 	}
+	c.expired = nil
 	if token == "" {
 		return false, fmt.Errorf("Router credential refresh returned an empty token")
 	}

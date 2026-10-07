@@ -222,3 +222,66 @@ func TestRejectedSuspendAllowsLaterReturnAndSuspension(t *testing.T) {
 		t.Fatalf("rejected request left ownership stuck: %+v", event)
 	}
 }
+
+func TestExpiredCloudAuthenticationPausesEvenWithoutReplacementFlag(t *testing.T) {
+	var starts atomic.Int32
+	commands, events := ownershipHarness(t, false, false, func(ctx context.Context, _ chan monitorCommand, ready func()) error {
+		if starts.Add(1) == 1 {
+			return fmt.Errorf("refresh: %w", arcl.ErrCloudAuthenticationExpired)
+		}
+		ready()
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if event := ownershipEvent(t, events); event.State != "paused" || event.ErrorCode != "authentication_expired" {
+		t.Fatalf("expired credentials did not pause: %+v", event)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if starts.Load() != 1 {
+		t.Fatalf("expired credentials restarted automatically %d times", starts.Load())
+	}
+	commands <- monitorCommand{Type: "account_resume", RequestID: "explicit-retry"}
+	if event := ownershipEvent(t, events); event.State != "resuming" {
+		t.Fatalf("explicit resume rejected: %+v", event)
+	}
+}
+
+func TestAutomaticResumeVerifiesBeforeAcknowledgingOrStarting(t *testing.T) {
+	for _, failure := range []error{arcl.ErrCloudAuthenticationExpired, errors.New("temporary HTTP outage"), nil} {
+		t.Run(fmt.Sprint(failure), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			commands := make(chan monitorCommand, 1)
+			events := make(chan monitorEvent, 8)
+			var starts, checks atomic.Int32
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runAccountOwnership(ctx, 0, true, true, commands, func(ctx context.Context, _ chan monitorCommand, _ func()) error {
+					starts.Add(1)
+					<-ctx.Done()
+					return ctx.Err()
+				}, func(event monitorEvent) { events <- event }, func(context.Context) error { checks.Add(1); return failure })
+			}()
+			ownershipEvent(t, events)
+			commands <- monitorCommand{Type: "account_resume", RequestID: "watchdog", ValidateCredentials: true}
+			event := ownershipEvent(t, events)
+			if checks.Load() != 1 {
+				t.Fatal("automatic return skipped fresh validation")
+			}
+			if failure != nil {
+				expected := "credential_check_failed"
+				if errors.Is(failure, arcl.ErrCloudAuthenticationExpired) {
+					expected = "authentication_expired"
+				}
+				if event.State != "rejected" || event.ErrorCode != expected || starts.Load() != 0 {
+					t.Fatalf("invalid automatic return: %+v starts=%d", event, starts.Load())
+				}
+			} else if event.State != "resuming" {
+				t.Fatalf("verified return was not acknowledged: %+v", event)
+			}
+			cancel()
+			<-done
+		})
+	}
+}

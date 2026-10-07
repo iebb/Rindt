@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -286,9 +287,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // The server still has the old credentials until this verified local
     // account is uploaded. Do not send the user around the login flow again.
     if (account.pendingJochenSync) return false;
-    return usesIosBackend &&
-        account.jochenUrl == iosBackend.url &&
-        routerStatusFor(account).authExpired;
+    final status = routerStatusFor(account);
+    return supportsIosBackend &&
+        (status.authExpired || status.errorCode == 'session_replaced');
   }
 
   List<SavedAccount> accountsForJochenUpload(String url) =>
@@ -307,6 +308,22 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       !kIsWeb && !usesAutomaticDeviceVerification(defaultTargetPlatform);
 
   void _voiceChanged() {
+    if (supportsIosBackend) {
+      for (final account in List.of(accounts)) {
+        if (!account.loginExpired &&
+            !account.pendingJochenSync &&
+            routerStatusFor(account).authExpired) {
+          unawaited(
+            _setLoginExpired(
+              account.e164,
+              true,
+              expectedToken: account.httpToken,
+              stopNative: false,
+            ),
+          );
+        }
+      }
+    }
     notifyListeners();
     _scheduleVoiceReconnect();
     if (voice.callState == 'ended' &&
@@ -421,7 +438,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     if (current != null) {
-      await _connectCachedVoice();
+      // On iOS, verify saved credentials before starting a local provider
+      // session. Opening the app must not undo a login in the official app.
+      if (!supportsIosBackend || usesIosBackend) await _connectCachedVoice();
       await _importHistory();
       if (!usesIosBackend) {
         await refreshStatus();
@@ -552,7 +571,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
               );
             } on ApiException catch (error) {
               if (error.isAuthenticationFailure) {
-                await _setLoginExpired(account.e164, true);
+                await _setLoginExpired(
+                  account.e164,
+                  true,
+                  expectedToken: account.httpToken,
+                );
               }
               throw PlatformException(
                 code: error.isAuthenticationFailure
@@ -704,6 +727,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await _finishBackendChange();
     }
   }
+
+  String _credentialRevision(SavedAccount account) =>
+      sha256.convert(utf8.encode(account.httpToken)).toString();
 
   String _messageAccountKey(SavedAccount account) => account.e164;
 
@@ -1048,6 +1074,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     accounts = await vault.loadAll();
     if (!supportsIosBackend) await _disconnectVoice();
     current = accounts.firstWhere((a) => a.e164 == account.e164);
+    if (supportsIosBackend) {
+      voice.updateAccountStatus(
+        account.e164,
+        'offline',
+        authExpired: false,
+        errorCode: '',
+      );
+    }
     if (supportsIosBackend &&
         !usesIosBackend &&
         existing == null &&
@@ -1064,7 +1098,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     callHistory = await vault.loadCalls(_messageAccountKey(account));
     await _importHistory();
     await _connectCachedVoice();
-    await _refreshStatus();
+    await _refreshStatus(interactiveLogin: account);
   }
 
   void beginAddAccount() {
@@ -1193,6 +1227,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
               .timeout(const Duration(seconds: 10));
           final state = value(result);
           if (state != null) return state;
+        } on ApiException catch (error) {
+          if (supportsIosBackend && error.isAuthenticationFailure) {
+            await _setLoginExpired(
+              account.e164,
+              true,
+              expectedToken: account.httpToken,
+            );
+            return null;
+          }
         } catch (_) {
           // Keep the cached value unless a status query succeeds.
         }
@@ -1201,6 +1244,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         return value(
           await client.getShowPhoneInfo().timeout(const Duration(seconds: 10)),
         );
+      } on ApiException catch (error) {
+        if (supportsIosBackend && error.isAuthenticationFailure) {
+          await _setLoginExpired(
+            account.e164,
+            true,
+            expectedToken: account.httpToken,
+          );
+        }
+        return null;
       } catch (_) {
         return null;
       }
@@ -1260,18 +1312,29 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   CloudClient createPublicClient() => CloudClient();
 
-  Future<void> _refreshStatus() async {
+  Future<void> _refreshStatus({SavedAccount? interactiveLogin}) async {
     final target = current;
     if (target == null) return;
+    if (supportsIosBackend && target.loginExpired) {
+      await _syncSmsAccounts(interactiveLogin: interactiveLogin);
+      return;
+    }
     final client = createAccountClient(target);
-    bool stillSelected() =>
+    bool sameLogin() =>
         current?.e164 == target.e164 &&
         current?.httpToken == target.httpToken &&
         current?.jochenUrl == target.jochenUrl;
+    bool stillSelected() =>
+        sameLogin() &&
+        (!supportsIosBackend || current?.loginExpired == target.loginExpired);
     if (target.httpToken.isEmpty) {
-      await _setLoginExpired(target.e164, true);
-      if (!stillSelected()) return;
-      await _syncSmsAccounts();
+      await _setLoginExpired(
+        target.e164,
+        true,
+        expectedToken: target.httpToken,
+      );
+      if (!sameLogin()) return;
+      await _syncSmsAccounts(interactiveLogin: interactiveLogin);
       await _connectCachedVoice();
       notifyListeners();
       return;
@@ -1286,7 +1349,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (mobile != target.mobile ||
             country.replaceAll('+', '') !=
                 target.countryCode.replaceAll('+', '')) {
-          await _setLoginExpired(target.e164, true);
+          await _setLoginExpired(
+            target.e164,
+            true,
+            expectedToken: target.httpToken,
+          );
           return;
         }
         refreshed = target.copyWith(
@@ -1298,7 +1365,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       } on ApiException catch (error) {
         if (!stillSelected()) return;
         if (error.isAuthenticationFailure) {
-          await _setLoginExpired(target.e164, true);
+          await _setLoginExpired(
+            target.e164,
+            true,
+            expectedToken: target.httpToken,
+          );
           return;
         }
       } catch (_) {}
@@ -1314,18 +1385,54 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       var nextDialProfile = Map<String, dynamic>.of(dialProfile);
       try {
         nextCallStatus = await client.getCallStatus(device);
+      } on ApiException catch (error) {
+        if (supportsIosBackend && error.isAuthenticationFailure) {
+          await _setLoginExpired(
+            target.e164,
+            true,
+            expectedToken: target.httpToken,
+          );
+          return;
+        }
       } catch (_) {}
       if (!stillSelected()) return;
       try {
         nextShowPhone = await client.getShowPhoneInfo();
+      } on ApiException catch (error) {
+        if (supportsIosBackend && error.isAuthenticationFailure) {
+          await _setLoginExpired(
+            target.e164,
+            true,
+            expectedToken: target.httpToken,
+          );
+          return;
+        }
       } catch (_) {}
       if (!stillSelected()) return;
       try {
         nextVoipStatus = await client.openVoipStatus();
+      } on ApiException catch (error) {
+        if (supportsIosBackend && error.isAuthenticationFailure) {
+          await _setLoginExpired(
+            target.e164,
+            true,
+            expectedToken: target.httpToken,
+          );
+          return;
+        }
       } catch (_) {}
       if (!stillSelected()) return;
       try {
         nextDialProfile = await client.getProfile();
+      } on ApiException catch (error) {
+        if (supportsIosBackend && error.isAuthenticationFailure) {
+          await _setLoginExpired(
+            target.e164,
+            true,
+            expectedToken: target.httpToken,
+          );
+          return;
+        }
       } catch (_) {}
       if (!stillSelected()) return;
       final saved = refreshed.copyWith(
@@ -1349,8 +1456,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       dialProfile = nextDialProfile;
       if (records.isEmpty) await _importHistory();
     });
-    if (!stillSelected()) return;
-    await _syncSmsAccounts();
+    if (!stillSelected()) {
+      if (supportsIosBackend && sameLogin() && current?.loginExpired == true) {
+        await _syncSmsAccounts(interactiveLogin: interactiveLogin);
+      }
+      return;
+    }
+    await _syncSmsAccounts(interactiveLogin: interactiveLogin);
     if (current != null &&
         !voice.loggedIn &&
         (usesIosBackend ||
@@ -1566,6 +1678,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         csbToken: account.phoneLoginToken,
         sipPwd: decryptSipPassword(account.sipPasswordEnc),
         accountKey: _nativeAccountKey(account),
+        httpCredentialRevision: supportsIosBackend
+            ? _credentialRevision(account)
+            : null,
         takeoverPurpose: purpose,
       );
     }
@@ -1607,12 +1722,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         csbToken: token,
         sipPwd: decryptSipPassword(account.sipPasswordEnc),
         accountKey: _nativeAccountKey(account),
+        httpCredentialRevision: supportsIosBackend
+            ? _credentialRevision(account)
+            : null,
         takeoverPurpose: purpose,
       );
     } catch (error) {
       if (stillCurrent()) {
         if (error is ApiException && error.isAuthenticationFailure) {
-          await _setLoginExpired(account.e164, true);
+          await _setLoginExpired(
+            account.e164,
+            true,
+            expectedToken: account.httpToken,
+          );
         }
         voice.lastError = error is PlatformException
             ? error.message ?? error.code
@@ -1660,7 +1782,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         } on ApiException catch (error) {
           if (!error.isAuthenticationFailure) rethrow;
           authenticated = false;
-          await _setLoginExpired(account.e164, true);
+          await _setLoginExpired(
+            account.e164,
+            true,
+            expectedToken: account.httpToken,
+          );
         }
       }
       if (!authenticated && freeNumbers.contains(normalized)) {
@@ -1874,11 +2000,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         csbToken: '',
         sipPwd: '',
         accountKey: _nativeAccountKey(account),
+        httpCredentialRevision: supportsIosBackend
+            ? _credentialRevision(account)
+            : null,
       );
     }
     if (account.pendingJochenSync) return false;
     if (voice.inCall) return voice.loggedIn;
-    if (account.loginExpired) {
+    if (account.loginExpired ||
+        (supportsIosBackend && accountNeedsRelogin(account))) {
       await voice.setBackgroundStatus('loginExpired');
       return false;
     }
@@ -1896,6 +2026,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
                 (a) =>
                     a.e164 == e164 &&
                     a.httpToken == account.httpToken &&
+                    !a.loginExpired &&
                     a.jochenUrl == account.jochenUrl &&
                     a.pendingJochenSync == account.pendingJochenSync,
               )
@@ -1940,12 +2071,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         csbToken: token,
         sipPwd: password,
         accountKey: _nativeAccountKey(account),
+        httpCredentialRevision: supportsIosBackend
+            ? _credentialRevision(account)
+            : null,
         forceReconnect: force,
       );
     } catch (error) {
       if (!stillCurrent()) return false;
       if (error is ApiException && error.isAuthenticationFailure) {
-        await _setLoginExpired(account.e164, true);
+        await _setLoginExpired(
+          account.e164,
+          true,
+          expectedToken: account.httpToken,
+        );
       }
       if (!stillCurrent()) return false;
       voice.loggedIn = false;
@@ -1974,27 +2112,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _connectVoiceSession();
   }
 
-  Future<void> _syncSmsAccounts() async {
+  Future<void> _syncSmsAccounts({SavedAccount? interactiveLogin}) async {
     if (supportsIosBackend) {
-      try {
-        await iosBackend.syncAccounts(_backendNumbers);
-      } on PlatformException catch (error) {
-        notice = error.message ?? error.code;
-      }
-    }
-    if (usesIosBackend) {
-      await voice.syncSmsAccounts([
-        for (final account in accounts)
-          if (_backendNumbers.contains(account.e164))
-            {
-              'accountKey': _nativeAccountKey(account),
-              'e164': account.e164,
-              'password': '',
-              'sipPwd': '',
-              'incomingEnabled': incomingEnabled(account),
-            },
-      ]);
-      return;
+      return _syncIosSmsAccounts(interactiveLogin: interactiveLogin);
     }
     final activeE164 = current?.e164;
     final updated = [...accounts];
@@ -2100,15 +2220,191 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await voice.syncSmsAccounts(registrations);
   }
 
-  Future<void> _setLoginExpired(String e164, bool expired) async {
+  Future<void> _setLoginExpired(
+    String e164,
+    bool expired, {
+    String? expectedToken,
+    bool stopNative = true,
+  }) async {
     final index = accounts.indexWhere((account) => account.e164 == e164);
-    if (index < 0 || accounts[index].loginExpired == expired) return;
+    if (index < 0 ||
+        (expectedToken != null && accounts[index].httpToken != expectedToken) ||
+        accounts[index].loginExpired == expired) {
+      return;
+    }
     final updated = [...accounts];
     updated[index] = updated[index].copyWith(loginExpired: expired);
     accounts = updated;
     if (current?.e164 == e164) current = updated[index];
-    await vault.saveAll(updated);
-    notifyListeners();
+    if (supportsIosBackend && expired && stopNative) {
+      await _invalidateNativeAccount(updated[index]);
+    }
+    await vault.saveAll(accounts);
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _invalidateNativeAccount(SavedAccount account) async {
+    try {
+      await voice.invalidateAccount(account.e164, _credentialRevision(account));
+    } on PlatformException catch (error) {
+      // The saved flag still blocks local automatic registration. Native owns
+      // retrying a pending server invalidation when connectivity returns.
+      notice = error.message ?? error.code;
+    }
+  }
+
+  Future<void> _syncIosSmsAccounts({SavedAccount? interactiveLogin}) async {
+    bool requestedLogin(SavedAccount account) =>
+        interactiveLogin?.e164 == account.e164 &&
+        interactiveLogin?.httpToken == account.httpToken &&
+        !account.loginExpired;
+    try {
+      await iosBackend.syncAccounts(_backendNumbers);
+    } on PlatformException catch (error) {
+      notice = error.message ?? error.code;
+    }
+    if (usesIosBackend) {
+      for (final account in accounts.where(
+        (a) => a.loginExpired && !a.pendingJochenSync,
+      )) {
+        await _invalidateNativeAccount(account);
+      }
+      await voice.syncSmsAccounts([
+        for (final account in accounts)
+          if (_backendNumbers.contains(account.e164))
+            {
+              'accountKey': _nativeAccountKey(account),
+              'e164': account.e164,
+              'password': '',
+              'sipPwd': '',
+              'httpCredentialRevision': _credentialRevision(account),
+              if (requestedLogin(account)) 'userInitiated': true,
+              'incomingEnabled': incomingEnabled(account),
+            },
+      ]);
+      return;
+    }
+    final registrations = <Map<String, dynamic>>[];
+    for (final snapshot in List.of(accounts)) {
+      if (snapshot.jochenUrl.isNotEmpty || snapshot.pendingJochenSync) continue;
+      SavedAccount? latest() => accounts
+          .where(
+            (a) =>
+                a.e164 == snapshot.e164 &&
+                a.httpToken == snapshot.httpToken &&
+                a.jochenUrl == snapshot.jochenUrl &&
+                !a.pendingJochenSync,
+          )
+          .firstOrNull;
+      if (snapshot.loginExpired) {
+        await _invalidateNativeAccount(snapshot);
+        continue;
+      }
+      if (accountNeedsRelogin(snapshot)) continue;
+      final client = createAccountClient(snapshot);
+      try {
+        if (snapshot.httpToken.isEmpty) {
+          await _setLoginExpired(
+            snapshot.e164,
+            true,
+            expectedToken: snapshot.httpToken,
+          );
+          continue;
+        }
+        try {
+          await client.getUser();
+        } on ApiException catch (error) {
+          if (error.isAuthenticationFailure) {
+            await _setLoginExpired(
+              snapshot.e164,
+              true,
+              expectedToken: snapshot.httpToken,
+            );
+            continue;
+          }
+        } catch (_) {
+          // A network outage does not invalidate cached credentials.
+        }
+        var account = latest();
+        if (account == null || accountNeedsRelogin(account) || _disposed) {
+          continue;
+        }
+        var token = account.phoneLoginToken,
+            encryptedPassword = account.sipPasswordEnc;
+        if (encryptedPassword.isEmpty) {
+          final status = await client.openVoipStatus();
+          encryptedPassword = '${status['sip_password'] ?? ''}';
+        }
+        if (latest() == null || latest()!.loginExpired) continue;
+        if (token.isEmpty) {
+          final result = await client.csbToken(account.e164);
+          token = '${result['token'] ?? ''}';
+        }
+        account = latest();
+        if (account == null || accountNeedsRelogin(account) || _disposed) {
+          continue;
+        }
+        if (token != account.phoneLoginToken ||
+            encryptedPassword != account.sipPasswordEnc) {
+          account = account.copyWith(
+            phoneLoginToken: token,
+            sipPasswordEnc: encryptedPassword,
+          );
+          accounts = accounts
+              .map((a) => a.e164 == account!.e164 ? account : a)
+              .toList();
+          if (current?.e164 == account.e164) current = account;
+          await vault.saveAll(accounts);
+        }
+        final sipPassword = decryptSipPassword(encryptedPassword);
+        if (token.isEmpty || sipPassword.isEmpty) {
+          voice.updateAccountStatus(
+            account.e164,
+            'failed',
+            detail: 'Missing Router credentials',
+          );
+          continue;
+        }
+        registrations.add({
+          'accountKey': account.e164,
+          'e164': account.e164,
+          'password': token,
+          'sipPwd': sipPassword,
+          'httpCredentialRevision': _credentialRevision(account),
+          if (requestedLogin(account)) 'userInitiated': true,
+          'incomingEnabled': incomingEnabled(account),
+        });
+      } on ApiException catch (error) {
+        if (error.isAuthenticationFailure) {
+          await _setLoginExpired(
+            snapshot.e164,
+            true,
+            expectedToken: snapshot.httpToken,
+          );
+        }
+        if (latest() != null) {
+          voice.lastError = 'SMS ${snapshot.display}: $error';
+        }
+      } catch (error) {
+        if (latest() != null) {
+          voice.lastError = 'SMS ${snapshot.display}: $error';
+        }
+      } finally {
+        client.close();
+      }
+    }
+    if (_disposed) return;
+    registrations.removeWhere(
+      (r) => !accounts.any(
+        (a) =>
+            a.e164 == r['e164'] &&
+            _credentialRevision(a) == r['httpCredentialRevision'] &&
+            !accountNeedsRelogin(a) &&
+            a.jochenUrl.isEmpty &&
+            !a.pendingJochenSync,
+      ),
+    );
+    await voice.syncSmsAccounts(registrations);
   }
 
   String export() => vault.exportJson(accounts);
@@ -2133,10 +2429,32 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           (row) => SavedAccount.fromJson(Map<String, dynamic>.from(row)).e164,
         )
         .toSet();
+    final previousAccounts = {
+      for (final account in accounts) account.e164: account,
+    };
     final n = await vault.importJson(raw);
     if (n == 0) return 0;
     if (!supportsIosBackend) await _disconnectVoice();
     accounts = await vault.loadAll();
+    if (supportsIosBackend) {
+      accounts = accounts.map((account) {
+        final previous = previousAccounts[account.e164];
+        if (previous?.httpToken == account.httpToken &&
+            previous!.loginExpired) {
+          return account.copyWith(loginExpired: true);
+        }
+        if (previous?.httpToken != account.httpToken) {
+          voice.updateAccountStatus(
+            account.e164,
+            'offline',
+            authExpired: false,
+            errorCode: '',
+          );
+        }
+        return account;
+      }).toList();
+      await vault.saveAll(accounts);
+    }
     if (usesIosBackend) {
       accounts = accounts
           .map(

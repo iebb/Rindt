@@ -14,7 +14,7 @@ from test_mobile import ACCOUNT, configuration, device, ringing, Writer
 from test_mobile_direct_media import media_offer
 
 
-def test_connection_and_authentication_have_independent_lifetimes():
+def test_expired_authentication_stays_paused_until_explicit_restore():
     state = initial_account_state({"mobile": "13800000001", "country_code": "86"}, 0)
     accounts = {ACCOUNT: state}
     def apply(kind, **fields):
@@ -22,11 +22,11 @@ def test_connection_and_authentication_have_independent_lifetimes():
     apply("status", state="connecting")
     assert state["state"] == "connecting"
     apply("auth", state="expired", error_code="authentication_expired")
-    assert state["auth_expired"] is True and state["state"] == "connecting"
-    apply("ready")
-    assert state["state"] == "online" and state["auth_expired"] is True
-    apply("auth", state="unknown", error="network timeout")
-    assert state["auth_expired"] is True and state["state"] == "online"
+    assert state["auth_expired"] is True and state["state"] == "paused"
+    for kind, fields in (("ready", {}), ("auth", {"state": "unknown"}), ("auth", {"state": "valid"}), ("status", {"state": "reconnecting"})):
+        apply(kind, **fields)
+        assert state["state"] == "paused" and state["auth_expired"] is True
+    apply("account_control", state="resuming")
     apply("auth", state="valid")
     assert state["auth_expired"] is False
     apply("status", state="failed", error_code="connection_failed", error="private provider details")
@@ -73,16 +73,19 @@ def test_tg_only_web_status_is_authenticated_and_survives_bridge_retry(tmp_path)
             value = await response.json()
             account = value["accounts"][0]
             assert response.headers["Cache-Control"] == "no-store"
-            assert account["state"] == "online" and account["auth_expired"] is True
-            assert "已连接" in account["html"] and "登录已失效" in account["html"]
+            assert account["state"] == "paused" and account["auth_expired"] is True
+            assert "接听已暂停" in account["html"] and "登录已失效" in account["html"]
             assert "在 Rindt 重新登录" in account["html"] and 'href="#account-import"' in account["html"]
             for private in ("hidden-http-token", "hidden-sip", "synthetic-pairing-token", "authentication secret", "cs_forward"):
                 assert private not in json.dumps(value)
             assert len(statuses) == 2
             await _reset_mobile_bridge(None, admin)
             value = await (await client.get("/api/admin/status")).json()
-            assert value["accounts"][0]["state"] == "offline"
+            assert value["accounts"][0]["state"] == "paused"
             assert value["accounts"][0]["auth_expired"] is True
+            await dispatch("auth", state="valid")
+            assert (await (await client.get("/api/admin/status")).json())["accounts"][0]["auth_expired"] is True
+            await dispatch("account_control", state="resuming")
             await dispatch("auth", state="valid")
             await dispatch("ready")
             value = await (await client.get("/api/admin/status")).json()
@@ -114,11 +117,12 @@ def test_mobile_snapshots_match_web_auth_without_provider_error_details(tmp_path
             ):
                 await _dispatch({"account": ACCOUNT, "account_index": 0, **event}, SimpleNamespace(status=status), None, mobile=backend, admin=admin)
             mobile = backend._visible_accounts(backend.devices["one"], "one")[0]
-            assert mobile.pop("reception_owner") == "server"
+            assert mobile.pop("reception_owner") == "unknown"
+            mobile.pop("credential_revision")
             assert mobile.pop("incoming_route") == "default"
             assert mobile.pop("effective_incoming_route") == "ios"
             assert mobile == public_account_state(admin.account_states[ACCOUNT])
-            assert mobile["state"] == "failed" and mobile["auth_expired"] is True
+            assert mobile["state"] == "paused" and mobile["auth_expired"] is True
             events = []
             while not queue.empty():
                 events.append(queue.get_nowait())

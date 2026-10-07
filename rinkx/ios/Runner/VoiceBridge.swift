@@ -98,7 +98,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     self.accountRuntime = accountRuntime
     self.externalCallBusy = externalCallBusy
     self.localSessions = backend.accountSessions.mapValues { value in
-      var pending = value; pending["phase"] = "releasing"; return pending
+      var pending = value
+      pending["phase"] = ["invalidating", "blocked"].contains(value["phase"] as? String ?? "") ? "invalidating" : "releasing"
+      return pending
     }
     self.provider = provider
     self.calls = calls
@@ -417,6 +419,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       let id = args["messageId"] as? String ?? ""
       result(applicationState() == .active && !id.isEmpty && claimMessagePresentation(id, account: args["account"] as? String ?? "", messageKey: args["messageKey"] as? String ?? ""))
     case "deviceInfo": result(["model": UIDevice.current.model, "deviceName": UIDevice.current.model, "version": UIDevice.current.systemVersion, "msisdn": "", "imsi": ""])
+    case "invalidateAccount":
+      guard let account = args["e164"] as? String, !account.isEmpty else { result(nil); return }
+      invalidateAccount(account, reason: args["reason"] as? String ?? "authentication_expired", revision: args["httpCredentialRevision"] as? String)
+      result(nil)
     case "takeOverAccount", "prepareLocalAccount": prepareLocalAccount(args, result: result)
     case "releaseLocalAccount":
       let account = args["e164"] as? String ?? selected
@@ -571,6 +577,71 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     default: result(FlutterMethodNotImplemented)
     }
   }
+  private func clearLoginBlock(_ account: String) {
+    var blocks = backend.accountLoginBlocks; blocks.removeValue(forKey: account)
+    try? backend.saveAccountLoginBlocks(blocks)
+    accountAuthExpired[account] = false; accountErrorCodes[account] = ""
+  }
+  private func allowsAccountLogin(_ args: [String: Any], account: String) -> Bool {
+    guard let block = backend.accountLoginBlocks[account] else { return true }
+    let revision = args["httpCredentialRevision"] as? String ?? ""
+    if args["userInitiated"] as? Bool == true || (!revision.isEmpty && !((block["revision"] ?? "").isEmpty) && revision != block["revision"]) {
+      clearLoginBlock(account); return true
+    }
+    return false
+  }
+  private func invalidateAccount(_ account: String, reason: String, revision: String? = nil) {
+    guard ["authentication_expired", "session_replaced"].contains(reason), !account.isEmpty else { return }
+    let revision = revision ?? credentials[account]?["httpCredentialRevision"] as? String ?? ""
+    if let latest = credentials[account]?["httpCredentialRevision"] as? String,
+       !latest.isEmpty, !revision.isEmpty, latest != revision { return }
+    if let existing = backend.accountLoginBlocks[account], existing["reason"] == reason, existing["revision"] == revision {
+      reconcileInvalidation(account); return
+    }
+    var blocks = backend.accountLoginBlocks
+    blocks[account] = ["reason": reason, "revision": revision]
+    try? backend.saveAccountLoginBlocks(blocks)
+    clearOutgoingDeadline(account)
+    if preparedOutgoing?.account == account { preparedOutgoing = nil }
+    loginRequests.removeValue(forKey: account)
+    loginResults.removeValue(forKey: account)?(FlutterError(code: reason, message: "请重新登录或手动恢复接听", details: nil))
+    if backend.configured {
+      var entry = localSessions[account] ?? ["session_id": "", "purpose": "invalidate", "serverOnly": true]
+      entry["phase"] = "invalidating"; entry["reason"] = reason; entry["revision"] = revision
+      localSessions[account] = entry; try? saveOwnership()
+    }
+    if current?.account != account { closeAccount(account) }
+    emitStatus(account, state: "paused", authExpired: reason == "authentication_expired", errorCode: reason)
+    reportLocalCallActivity(); emitBackendStatus(); reconcileInvalidation(account)
+  }
+  private func reconcileInvalidation(_ account: String) {
+    guard backend.configured, !ownershipRequests.contains(account),
+          let entry = localSessions[account], entry["phase"] as? String == "invalidating" else { return }
+    let sessionID = entry["session_id"] as? String ?? "", revision = entry["revision"] as? String ?? ""
+    let reason = entry["reason"] as? String ?? "authentication_expired"
+    ownershipRequests.insert(account)
+    backend.invalidateAccount(account, sessionID: sessionID, reason: reason, credentialRevision: revision) { [weak self] response in
+      guard let self else { return }
+      self.ownershipRequests.remove(account)
+      guard self.localSessions[account]?["phase"] as? String == "invalidating",
+            self.localSessions[account]?["revision"] as? String == revision else { return }
+      let completed: Bool
+      switch response {
+      case .success: completed = true
+      case .failure(let error): completed = ["credentials_changed", "session_mismatch"].contains(JochenClient.code(error))
+      }
+      if completed {
+        if self.current?.account == account && entry["serverOnly"] as? Bool != true { self.localSessions[account]?["phase"] = "blocked" }
+        else { self.closeAccount(account); self.localSessions.removeValue(forKey: account) }
+        self.receptionHints[account] = ["owner": "unknown", "state": "paused"]
+        try? self.saveOwnership(); self.emitBackendStatus()
+        if self.backend.accountLoginBlocks[account] == nil, let latest = self.credentials[account] { self.prepareAccount(latest) }
+        self.continueQueuedTakeover(account)
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.reconcileInvalidation(account) }
+      }
+    }
+  }
   private func recordReceptionHint(_ status: [String: Any]) {
     guard let account = status["account"] as? String, !account.isEmpty,
           let owner = status["reception_owner"] as? String,
@@ -591,6 +662,9 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private func restoreReception(_ account: String, result: @escaping FlutterResult) {
     guard current == nil else { fail(result, "call_in_progress", "请先结束通话"); return }
     guard !account.isEmpty else { fail(result, "invalid_account", "没有账号"); return }
+    if localSessions[account]?["phase"] as? String == "invalidating" {
+      reconcileInvalidation(account); fail(result, "handoff_pending", "正在更新登录状态，请稍后重试"); return
+    }
     if receptionHints[account]?["owner"] == "other_device" {
       receptionRestoreErrors[account] = "session_owned"; emitBackendStatus(); result(restoreResult(account)); return
     }
@@ -848,6 +922,19 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     guard current == nil, !systemHasOtherCall(), preparedOutgoing == nil || preparedOutgoing?.account == args["e164"] as? String else { fail(result, "call_in_progress", "已有通话"); return }
     guard applicationState() == .active else { fail(result, "foreground_required", "请打开 Rindt 后重试"); return }
     guard let account = args["e164"] as? String, !account.isEmpty else { fail(result, "invalid_account", "没有账号"); return }
+    guard allowsAccountLogin(args, account: account) else { fail(result, backend.accountLoginBlocks[account]?["reason"] ?? "authentication_expired", "请重新登录或手动恢复接听"); return }
+    if localSessions[account]?["phase"] as? String == "invalidating" {
+      credentials[account] = args
+      guard queuedTakeovers[account] == nil else { fail(result, "handoff_pending", "正在更新登录状态，请稍后重试"); return }
+      let request = UUID(); queuedTakeovers[account] = (args, result, request)
+      reconcileInvalidation(account)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+        guard let self, self.queuedTakeovers[account]?.2 == request,
+              let queued = self.queuedTakeovers.removeValue(forKey: account) else { return }
+        self.fail(queued.1, "handoff_pending", "正在更新登录状态，请稍后重试")
+      }
+      return
+    }
     if localSessions[account]?["phase"] as? String == "releasing" {
       if !ownershipRequests.contains(account), !stoppingAccounts.contains(account), pendingAccountStops[account] == nil,
          !backend.connected, backend.canTakeOverOffline {
@@ -891,6 +978,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     let begin: (Result<Void, Error>) -> Void = { [weak self] response in
       guard let self, self.localSessions[account]?["session_id"] as? String == sessionID else { return }
       self.ownershipRequests.remove(account)
+      if let block = self.backend.accountLoginBlocks[account] {
+        self.reconcileInvalidation(account)
+        self.fail(result, block["reason"] ?? "authentication_expired", "请重新登录或手动恢复接听"); return
+      }
       switch response {
       case .failure(let error):
         let code = JochenClient.code(error)
@@ -913,7 +1004,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       // server. Reconnecting WebSocket/status events never initiate this.
       begin(.success(()))
     } else {
-      backend.acquireAccount(account, sessionID: sessionID) { [weak self] response in
+      backend.acquireAccount(account, sessionID: sessionID, userInitiated: true) { [weak self] response in
         guard let self, self.localSessions[account]?["session_id"] as? String == sessionID else { return }
         if case .failure(let error) = response, JochenClient.isNetworkUnavailable(error) {
           // This is still the same explicit foreground takeover requested by
@@ -948,6 +1039,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     }
   }
   private func releaseLocalAccount(_ account: String, completion: (() -> Void)? = nil) {
+    if backend.accountLoginBlocks[account] != nil, localSessions[account]?["purpose"] as? String != "restore" {
+      clearOutgoingDeadline(account)
+      if localSessions[account]?["phase"] as? String == "blocked", current?.account != account {
+        closeAccount(account); localSessions.removeValue(forKey: account); try? saveOwnership()
+      } else { reconcileInvalidation(account) }
+      completion?(); return
+    }
     clearOutgoingDeadline(account)
     reportedCallActivity.removeValue(forKey: account)
     reportedReadyTokens.removeValue(forKey: account)
@@ -996,6 +1094,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private func reconcileOwnership(allowDisconnectedRelease: Bool = false) {
     guard backend.configured, backend.connected || allowDisconnectedRelease else { return }
     for (account, entry) in localSessions {
+      if ["invalidating", "blocked"].contains(entry["phase"] as? String ?? "") { reconcileInvalidation(account); continue }
       guard !ownershipRequests.contains(account), !stoppingAccounts.contains(account),
             let sessionID = entry["session_id"] as? String else { continue }
       let releasing = entry["phase"] as? String == "releasing"
@@ -1011,9 +1110,11 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       let completion: (Result<Void, Error>) -> Void = { [weak self] response in
         guard let self, self.localSessions[account]?["session_id"] as? String == sessionID else { return }
         self.ownershipRequests.remove(account)
+        if self.localSessions[account]?["phase"] as? String == "invalidating" { self.reconcileInvalidation(account); return }
         switch response {
         case .success:
           if sendRelease {
+            if entry["purpose"] as? String == "restore" { self.clearLoginBlock(account) }
             self.endReturnTask(account)
             self.localSessions.removeValue(forKey: account)
             self.receptionHints[account] = ["owner": "server", "state": "connecting"]
@@ -1044,12 +1145,14 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
         self.emitBackendStatus()
       }
       emitBackendStatus()
-      if sendRelease { backend.releaseAccount(account, sessionID: sessionID, completion: completion) }
+      if sendRelease { backend.releaseAccount(account, sessionID: sessionID, explicitRestore: entry["purpose"] as? String == "restore", completion: completion) }
       else { backend.acquireAccount(account, sessionID: sessionID, completion: completion) }
     }
   }
   private func login(_ args: [String: Any], result: @escaping FlutterResult) {
     guard let account = args["e164"] as? String, !account.isEmpty else { fail(result, "invalid_account", "没有账号"); return }
+    guard allowsAccountLogin(args, account: account) else { fail(result, backend.accountLoginBlocks[account]?["reason"] ?? "authentication_expired", "请重新登录或手动恢复接听"); return }
+    if localSessions[account]?["phase"] as? String == "invalidating" { credentials[account] = args; fail(result, "handoff_pending", "正在更新登录状态，请稍后重试"); return }
     loginRequests.removeValue(forKey: account)
     loginResults.removeValue(forKey: account)?(FlutterError(code: "login_replaced", message: "登录请求已更新", details: nil))
     selected = account
@@ -1077,6 +1180,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private func prepareAccount(_ args: [String: Any]) {
     guard let account = args["e164"] as? String else { return }
     if current?.account == account { return }
+    guard allowsAccountLogin(args, account: account) else {
+      let reason = backend.accountLoginBlocks[account]?["reason"] ?? "authentication_expired"
+      emitStatus(account, state: "paused", authExpired: reason == "authentication_expired", errorCode: reason); return
+    }
     accountKeys[account] = args["accountKey"] as? String ?? account
     if let previous = credentials[account], handles[account] != nil {
       let changed = args["forceReconnect"] as? Bool == true || ["password", "sipPwd", "rootDer"].contains { (previous[$0] as? String) != (args[$0] as? String) }
@@ -1107,7 +1214,8 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       if let json = String(data: data, encoding: .utf8) { let handle = accountRuntime.start(json); if handle != 0 { handles[account] = handle } }
     } catch { emitStatus(account, state: "failed", detail: error.localizedDescription) }
   }
-  private func usesBackend(_ account: String) -> Bool { localSessions[account] == nil && backend.configured && (credentials[account]?["registerGateway"] as? Bool ?? true) }
+  private func ownsLocalAccount(_ account: String) -> Bool { localSessions[account] != nil && localSessions[account]?["serverOnly"] as? Bool != true }
+  private func usesBackend(_ account: String) -> Bool { !ownsLocalAccount(account) && backend.configured && (credentials[account]?["registerGateway"] as? Bool ?? true) }
   private func stopDirect() {
     for account in Array(handles.keys) { closeAccount(account) }; online.removeAll()
     for callback in loginResults.values { callback(FlutterError(code: "connection_changed", message: "语音连接已切换", details: nil)) }; loginResults.removeAll(); loginRequests.removeAll()
@@ -1140,17 +1248,32 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     let type = event["type"] as? String ?? ""
     let account = event["account"] as? String ?? selected
     let serverEvent = event["_source"] as? String == "server"
+    if serverEvent, let revision = event["credential_revision"] as? String,
+       let currentRevision = credentials[account]?["httpCredentialRevision"] as? String,
+       !revision.isEmpty, !currentRevision.isEmpty, revision != currentRevision { return }
+    let terminalCode = event["error_code"] as? String ?? ""
+    if ["session_replaced", "authentication_expired"].contains(terminalCode)
+        || (type == "auth" && event["state"] as? String == "expired") {
+      let reason = terminalCode == "session_replaced" ? terminalCode : "authentication_expired"
+      if serverEvent { recordReceptionHint(event) }
+      invalidateAccount(account, reason: reason, revision: event["credential_revision"] as? String)
+      return
+    }
+    if backend.accountLoginBlocks[account] != nil, ["ready", "status", "account_control", "auth"].contains(type) { return }
     if serverEvent, let route = event["effective_incoming_route"] as? String, ["ios", "telegram", "none"].contains(route) { incomingRoutes[account] = route; emitBackendStatus() }
     if serverEvent, ["ready", "status", "account_control", "auth"].contains(type) { recordReceptionHint(event) }
-    if serverEvent, localSessions[account] != nil, type == "call", event["state"] as? String == "ringing", event["direction"] as? String != "outgoing" {
+    if serverEvent, ownsLocalAccount(account), type == "call", event["state"] as? String == "ringing", event["direction"] as? String != "outgoing" {
       declineDeviceCall(account: account, id: event["call_id"] as? String ?? "", server: true, busy: current != nil || preparedOutgoing != nil || systemHasOtherCall()); return
     }
-    if serverEvent, localSessions[account] != nil, ["ready", "status", "account_control", "auth", "call", "call_audio", "call_media", "error"].contains(type) { return }
+    if serverEvent, ownsLocalAccount(account), ["ready", "status", "account_control", "auth", "call", "call_audio", "call_media", "error"].contains(type) { return }
     if event["_source"] as? String == "local", usesBackend(account) { return }
     switch type {
     case "snapshot":
       let statuses = event["accounts"] as? [[String: Any]] ?? []
       for status in statuses {
+        if let account = status["account"] as? String, let revision = status["credential_revision"] as? String,
+           let latest = credentials[account]?["httpCredentialRevision"] as? String,
+           !latest.isEmpty, !revision.isEmpty, latest != revision { continue }
         recordReceptionHint(status)
         if let account = status["account"] as? String, let route = status["effective_incoming_route"] as? String { incomingRoutes[account] = route }
       }
@@ -1161,7 +1284,15 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       }
       for status in statuses {
         let number = status["account"] as? String ?? ""
-        guard localSessions[number] == nil else { continue }
+        if let revision = status["credential_revision"] as? String,
+           let latest = credentials[number]?["httpCredentialRevision"] as? String,
+           !latest.isEmpty, !revision.isEmpty, latest != revision { continue }
+        guard !ownsLocalAccount(number) else { continue }
+        if status["auth_expired"] as? Bool == true || ["session_replaced", "authentication_expired"].contains(status["error_code"] as? String ?? "") {
+          invalidateAccount(number, reason: status["error_code"] as? String == "session_replaced" ? "session_replaced" : "authentication_expired", revision: status["credential_revision"] as? String)
+          continue
+        }
+        guard backend.accountLoginBlocks[number] == nil else { continue }
         let state = status["state"] as? String ?? "offline"
         emitStatus(number, state: ["ready", "online"].contains(state) ? "online" : state,
                    authExpired: status["auth_expired"] as? Bool, errorCode: status["error_code"] as? String)
@@ -1428,7 +1559,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     finishSpeakerRequest(.failure(NSError(domain: "RindtAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "通话已结束"])))
     proximityMonitoring(false)
     audio.stop(deactivate: !call.systemReported); audio.setMuted(false); audioInterrupted = false; current = nil
-    if localSessions[call.account] != nil {
+    if backend.accountLoginBlocks[call.account] != nil {
+      closeAccount(call.account)
+      if localSessions[call.account] != nil { releaseLocalAccount(call.account) }
+    } else if localSessions[call.account] != nil {
       if localSessions[call.account]?["purpose"] as? String == "outgoing", applicationState() == .active {
         beginOutgoingReadyPeriod(call.account)
       } else { releaseLocalAccount(call.account) }

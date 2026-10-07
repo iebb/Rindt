@@ -312,6 +312,7 @@ class RouterSession {
     bool forceReconnect = false,
     String? takeoverPurpose,
     String? outgoingAccount,
+    String? httpCredentialRevision,
   }) async {
     final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
@@ -337,6 +338,7 @@ class RouterSession {
           'forceReconnect': forceReconnect,
           'purpose': ?takeoverPurpose,
           'outgoingAccount': ?outgoingAccount,
+          'httpCredentialRevision': ?httpCredentialRevision,
         },
       );
       if (generation != _loginGeneration) return false;
@@ -398,6 +400,15 @@ class RouterSession {
   Future<void> setBackgroundStatus(String state) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     await _native.invokeMethod<void>('backgroundStatus', {'state': state});
+  }
+
+  Future<void> invalidateAccount(String e164, String revision) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    await _native.invokeMethod<void>('invalidateAccount', {
+      'e164': e164,
+      'reason': 'authentication_expired',
+      'httpCredentialRevision': revision,
+    });
   }
 
   Future<void> syncSmsAccounts(List<Map<String, dynamic>> accounts) async {

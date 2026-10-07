@@ -185,7 +185,7 @@ def test_provider_replacement_remains_paused_and_can_be_claimed_by_registered_ph
         late_ready = queue.get_nowait()
         assert late_ready["type"] == "status" and late_ready["state"] == "paused"
         backend.connections.clear()
-        pending = asyncio.create_task(backend.account_sessions.acquire(ACCOUNT, "one", str(uuid.uuid4())))
+        pending = asyncio.create_task(backend.account_sessions.acquire(ACCOUNT, "one", str(uuid.uuid4()), user_initiated=True))
         await acknowledge(backend, writer, "paused")
         await pending
         assert backend.account_sessions.owners[ACCOUNT]["device_id"] == "one"
@@ -203,7 +203,7 @@ def test_offline_return_without_acquire_only_resumes_unknown_ownership(tmp_path)
         backend.add_routes(app)
         client = TestClient(TestServer(app))
         await client.start_server()
-        body = {"device_id": "one", "account": ACCOUNT, "session_id": str(uuid.uuid4())}
+        body = {"device_id": "one", "account": ACCOUNT, "session_id": str(uuid.uuid4()), "explicit_restore": True}
         headers = {"Authorization": "Bearer " + TOKEN}
         try:
             # No persisted owner: the server may already be in a new call.
@@ -348,7 +348,7 @@ def test_unknown_reception_owner_exposes_no_session_and_resolves_for_all_devices
                 assert event["reception_owner"] == "unknown" and "restore_session_id" not in event
                 snapshot = backend._visible_accounts(backend.devices[device_id], device_id)[0]
                 assert snapshot["reception_owner"] == "unknown" and "restore_session_id" not in snapshot
-            release = asyncio.create_task(backend.account_sessions.release(ACCOUNT, "one", str(uuid.uuid4())))
+            release = asyncio.create_task(backend.account_sessions.release(ACCOUNT, "one", str(uuid.uuid4()), explicit_restore=True))
             await acknowledge(backend, writer, "resuming")
             await release
             for queue in queues.values():

@@ -83,6 +83,7 @@ class JochenClient {
   func state() -> [String: Any] {
     var value = configuration
     value.removeValue(forKey: "accountSessions")
+    value.removeValue(forKey: "accountLoginBlocks")
     value["incomingAccounts"] = incomingAccounts ?? (configured ? accounts : [])
     value["incomingAccountsConfigured"] = configured || incomingAccounts != nil
     value["configured"] = configured; value["connected"] = connected
@@ -99,6 +100,7 @@ class JochenClient {
     guard pendingConfiguration == nil else { completion(.failure(Self.error("configuration_in_progress"))); return }
     var next = proposed
     next["localIncomingAccounts"] = configuration["localIncomingAccounts"]
+    next["accountLoginBlocks"] = configuration["accountLoginBlocks"]
     next["deviceId"] = (proposed["deviceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? deviceID
     let address = (proposed["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     next["url"] = address
@@ -106,6 +108,7 @@ class JochenClient {
       let old = configuration
       var cleared: [String: Any] = ["deviceId": next["deviceId"] ?? deviceID, "callkitEnabled": next["callkitEnabled"] ?? true]
       cleared["localIncomingAccounts"] = configuration["localIncomingAccounts"]
+      cleared["accountLoginBlocks"] = configuration["accountLoginBlocks"]
       do { try settingsWriter(cleared) } catch { completion(.failure(error)); return }
       if configured { request(config: old, path: "/api/mobile/register", method: "DELETE", body: ["device_id": deviceID]) { _ in } }
       disconnect(); configuration = cleared; setState("disconnected"); completion(.success(())); return
@@ -357,11 +360,27 @@ class JochenClient {
     var next = configuration; next["accountSessions"] = sessions
     try settingsWriter(next); configuration = next
   }
-  func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    sessionRequest("acquire", account: account, sessionID: sessionID, expected: "local", completion: completion)
+  var accountLoginBlocks: [String: [String: String]] { configuration["accountLoginBlocks"] as? [String: [String: String]] ?? [:] }
+  func saveAccountLoginBlocks(_ blocks: [String: [String: String]]) throws {
+    var next = configuration; next["accountLoginBlocks"] = blocks
+    configuration = next; try settingsWriter(next)
   }
-  func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    sessionRequest("release", account: account, sessionID: sessionID, expected: "server", completion: completion)
+  func acquireAccount(_ account: String, sessionID: String, userInitiated: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
+    sessionRequest("acquire", account: account, sessionID: sessionID, expected: "local", explicit: userInitiated, completion: completion)
+  }
+  func releaseAccount(_ account: String, sessionID: String, explicitRestore: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
+    sessionRequest("release", account: account, sessionID: sessionID, expected: "server", explicit: explicitRestore, completion: completion)
+  }
+  func invalidateAccount(_ account: String, sessionID: String, reason: String, credentialRevision: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    request(config: configuration, path: "/api/mobile/session/invalidate", method: "POST",
+            body: ["device_id": deviceID, "account": account, "session_id": sessionID, "reason": reason, "credential_revision": credentialRevision], timeout: 15) { result in
+      switch result {
+      case .failure(let error): completion(.failure(error))
+      case .success(let value):
+        guard value["ok"] as? Bool == true else { completion(.failure(Self.error("invalid_response"))); return }
+        completion(.success(()))
+      }
+    }
   }
   func reportAccountActivity(_ account: String, sessionID: String, active: Bool, readyID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
     // Older servers ignore the opt-in field on acquire. Do not send them a
@@ -378,8 +397,9 @@ class JochenClient {
       }
     }
   }
-  private func sessionRequest(_ action: String, account: String, sessionID: String, expected: String, completion: @escaping (Result<Void, Error>) -> Void) {
+  private func sessionRequest(_ action: String, account: String, sessionID: String, expected: String, explicit: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
     var body: [String: Any] = ["device_id": deviceID, "account": account, "session_id": sessionID]
+    if explicit { body[action == "acquire" ? "user_initiated" : "explicit_restore"] = true }
     if action == "acquire", accountSessions[account]?["purpose"] as? String == "outgoing" { body["lease_seconds"] = 180 }
     request(config: configuration, path: "/api/mobile/session/\(action)", method: "POST", body: body, timeout: 20) { [weak self] result in
       switch result {
@@ -445,7 +465,7 @@ class JochenClient {
         }
         let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let serverCode = payload?["code"] as? String ?? ""
-        let known = ["account_busy", "session_owned", "session_mismatch", "monitor_unavailable", "handoff_pending"]
+        let known = ["account_busy", "session_owned", "session_mismatch", "monitor_unavailable", "handoff_pending", "credentials_changed", "authentication_expired", "session_replaced", "credential_check_failed"]
         completion(.failure(Self.error(known.contains(serverCode) ? serverCode : code))); return
       }
       guard let value = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) else { completion(.failure(Self.error("invalid_response"))); return }

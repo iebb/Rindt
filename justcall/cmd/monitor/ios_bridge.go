@@ -69,7 +69,6 @@ func RindtStart(configuration *C.char) C.longlong {
 	}
 	go func() {
 		defer close(done)
-		defer mobileSessions.Delete(handle)
 		reconnecting := false
 		for ctx.Err() == nil && !session.stopping.Load() {
 			session.ready.Store(false)
@@ -78,6 +77,11 @@ func RindtStart(configuration *C.char) C.longlong {
 			err := monitorAccountContext(ctx, config.RegisterGateway, 0, config.Account, config.CAPath, arcl.DefaultRouterEndpoints[0], arcl.DefaultRouterID, 30*time.Second, 15*time.Second, session.commands, func() { session.ready.Store(true) }, emit)
 			session.ready.Store(false)
 			if ctx.Err() != nil || session.stopping.Load() {
+				return
+			}
+			if code := terminalAccountLoginCode(err); code != "" {
+				// Keep this final event pollable until Swift closes the handle.
+				emit(accountControlEvent(0, "paused", "", code))
 				return
 			}
 			if err != nil {

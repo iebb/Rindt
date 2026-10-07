@@ -41,6 +41,7 @@ from .config import (
 from .notifications import send_bark
 from . import __version__
 from .accounts import (
+    credential_revision,
     MAX_ACCOUNT_IMPORT_BYTES,
     load_configured_account_document,
     account_key as _account_key,
@@ -220,6 +221,12 @@ class WebAdmin:
         return web.json_response({"status": "ok"})
 
     def handle_account_event(self, event: dict) -> None:
+        if self.mobile is not None:
+            if self.mobile.account_sessions.ignores_auth_event(event):
+                return
+            revision = event.get("credential_revision")
+            if revision and revision != credential_revision(self.mobile.account_definitions.get(str(event.get("account") or ""), {})):
+                return
         merge_account_event(self.account_states, event)
 
     def set_account_connection_state(self, state: str, error_code: str = "") -> None:
@@ -364,8 +371,10 @@ class WebAdmin:
                 raise ValueError("导入模式无效")
             load_account_document_from_value(document)
             validate_account_routes(self.config, document["accounts"])
-            reload_started = self._begin_reload()
+            reload_started = self._begin_reload(allow_invalidated=True)
             save_account_document(self.config.accounts, document)
+            if self.mobile is not None:
+                self.mobile.account_sessions.credentials_updated({_account_key(account): credential_revision(account) for account in incoming})
         except (UnicodeDecodeError, ValueError, OSError) as error:
             self._abort_reload(reload_started)
             return self._page(
@@ -957,8 +966,11 @@ class WebAdmin:
             0.5, lambda: asyncio.create_task(self._notify_saved())
         )
 
-    def _begin_reload(self) -> bool:
-        if self.mobile is not None and self.mobile.account_sessions.owners:
+    def _begin_reload(self, *, allow_invalidated: bool = False) -> bool:
+        if self.mobile is not None and any(
+            owner.get("device_id") or not allow_invalidated
+            for owner in self.mobile.account_sessions.owners.values()
+        ):
             raise ValueError("请先结束本地接管或恢复服务器接听，再保存")
         if self.calls_active is None:
             return False  # No running bridge is attached to this admin instance.
@@ -1025,7 +1037,7 @@ class WebAdmin:
         labels = {
             "online": "语音已连接", "connecting": "语音正在连接",
             "reconnecting": "语音正在重新连接", "failed": "语音连接失败", "offline": "语音未连接",
-            "paused": "手机接管中" if state.get("error_code") == "local_ownership" else "等待恢复服务器接听",
+            "paused": "手机接管中" if state.get("error_code") == "local_ownership" else "接听已暂停",
         }
         label = labels.get(state.get("state"), "未连接")
         tone = "" if state.get("state") == "online" else " warning" if state.get("state") == "failed" else " neutral"

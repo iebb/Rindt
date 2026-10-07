@@ -28,18 +28,19 @@ const (
 )
 
 type monitorCommand struct {
-	pauseRejected func() `json:"-"`
-	Type          string `json:"type"`
-	AccountIndex  int    `json:"account_index"`
-	CallID        string `json:"call_id"`
-	RequestID     string `json:"request_id,omitempty"`
-	Number        string `json:"number,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	Audio         string `json:"audio,omitempty"`
-	Digit         string `json:"digit,omitempty"`
-	DisplayName   string `json:"display_name,omitempty"`
-	MediaMode     string `json:"media_mode,omitempty"`
-	MediaRevision int    `json:"media_revision,omitempty"`
+	ValidateCredentials bool   `json:"validate_credentials,omitempty"`
+	pauseRejected       func() `json:"-"`
+	Type                string `json:"type"`
+	AccountIndex        int    `json:"account_index"`
+	CallID              string `json:"call_id"`
+	RequestID           string `json:"request_id,omitempty"`
+	Number              string `json:"number,omitempty"`
+	Mode                string `json:"mode,omitempty"`
+	Audio               string `json:"audio,omitempty"`
+	Digit               string `json:"digit,omitempty"`
+	DisplayName         string `json:"display_name,omitempty"`
+	MediaMode           string `json:"media_mode,omitempty"`
+	MediaRevision       int    `json:"media_revision,omitempty"`
 }
 
 type activeCall struct {

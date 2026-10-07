@@ -21,6 +21,8 @@ from aiohttp import WSMsgType, web
 from .apns import APNsError, APNsProvider
 from .accounts import (
     MAX_ACCOUNT_IMPORT_BYTES,
+    account_key,
+    credential_revision,
     load_configured_account_document,
     load_account_document_from_value,
     merge_account_document,
@@ -106,6 +108,7 @@ class MobileBackend:
         self.account_sessions = AccountSessions(
             config.session.parent / "account-ownership.json", _atomic_json,
             self._write, self.accounts, self._account_busy,
+            lambda account: credential_revision(self.account_definitions.get(account, {})),
         )
 
     def add_routes(self, app: web.Application) -> None:
@@ -117,6 +120,7 @@ class MobileBackend:
                 web.post("/api/mobile/session/acquire", self.acquire_session),
                 web.post("/api/mobile/session/release", self.release_session),
                 web.post("/api/mobile/session/activity", self.session_activity),
+                web.post("/api/mobile/session/invalidate", self.invalidate_session),
                 web.post("/api/mobile/register", self.register),
                 web.delete("/api/mobile/register", self.unregister),
                 web.get("/api/mobile/accounts", self.account_list),
@@ -148,6 +152,7 @@ class MobileBackend:
         while True:
             await asyncio.sleep(5)
             if not self.reloading and self.writer is not None:
+                await self.account_sessions.ensure_blocked_paused()
                 await self.account_sessions.reclaim_expired()
 
     def attach_monitor(self, writer: asyncio.StreamWriter) -> None:
@@ -158,13 +163,14 @@ class MobileBackend:
         index = self.accounts[account]["account_index"]
         return any(key[0] == index for key in self.calls) or any(key[0] == index for key in self.outgoing)
 
-    async def _session_request(self, request: web.Request) -> tuple[str, str, str]:
+    async def _session_request(self, request: web.Request, *, optional_session: bool = False) -> tuple[str, str, str]:
         self._authorize(request)
         self._require_available()
         try:
             value = await request.json()
             device_id, account, session_id = (str(value.get(field) or "") for field in ("device_id", "account", "session_id"))
-            uuid.UUID(session_id)
+            if session_id or not optional_session:
+                uuid.UUID(session_id)
         except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text="A device, account and UUID session_id are required") from error
         device = self.devices.get(device_id)
@@ -176,7 +182,7 @@ class MobileBackend:
         device_id, account, session_id = await self._session_request(request)
         value = await request.json()
         leased = value.get("lease_seconds") == 180
-        await self.account_sessions.acquire(account, device_id, session_id, leased=leased)
+        await self.account_sessions.acquire(account, device_id, session_id, leased=leased, user_initiated=value.get("user_initiated") is True)
         owner = self.account_sessions.owners.get(account, {})
         return web.json_response({"ok": True, "state": "local", "account": account, "session_id": session_id, "lease_seconds": owner.get("lease_seconds", 0)}, headers={"Cache-Control": "no-store"})
 
@@ -196,8 +202,24 @@ class MobileBackend:
 
     async def release_session(self, request: web.Request) -> web.Response:
         device_id, account, session_id = await self._session_request(request)
-        await self.account_sessions.release(account, device_id, session_id)
+        value = await request.json()
+        await self.account_sessions.release(account, device_id, session_id, explicit_restore=value.get("explicit_restore") is True)
         return web.json_response({"ok": True, "state": "server", "connection_state": "connecting", "account": account, "session_id": session_id}, headers={"Cache-Control": "no-store"})
+
+    async def invalidate_session(self, request: web.Request) -> web.Response:
+        device_id, account, session_id = await self._session_request(request, optional_session=True)
+        value = await request.json()
+        revision = value.get("credential_revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+            raise web.HTTPBadRequest(text="A credential_revision is required")
+        await self.account_sessions.invalidate(account, device_id, session_id, reason=value.get("reason"), revision=revision)
+        status = self.account_sessions.status(account) or {}
+        if status:
+            self.accounts[account].update(status)
+            for target, device in self.devices.items():
+                if account in device.get("accounts", []):
+                    self._enqueue(target, {"type": "status", **public_account_state(self.accounts[account])})
+        return web.json_response({"ok": True, "state": "paused", "account": account, "error_code": status.get("error_code", "")}, headers={"Cache-Control": "no-store"})
 
     def _authorize(self, request: web.Request) -> None:
         supplied = request.headers.get("Authorization", "")
@@ -220,6 +242,7 @@ class MobileBackend:
         result.pop("restore_session_id", None)
         result.update(self.account_sessions.reception_status(str(value.get("account") or ""), device_id))
         definition = self.account_definitions.get(str(value.get("account") or ""), {})
+        result["credential_revision"] = credential_revision(definition)
         result.update(incoming_route=definition.get("incoming_route", "default"), effective_incoming_route=effective_incoming_route(self.config, definition))
         return result
 
@@ -318,11 +341,12 @@ class MobileBackend:
         self._require_available()
         if self.calls or self.outgoing or self.other_calls_active():
             raise web.HTTPConflict(text="请在通话结束后重试")
-        if self.account_sessions.owners:
+        if any(owner.get("device_id") for owner in self.account_sessions.owners.values()):
             raise SessionError(409, "session_owned", "请先结束本地接管，再同步账户")
         self.reloading = True
         try:
             save_account_document(self.config.accounts, document)
+            self.account_sessions.credentials_updated({account_key(account): credential_revision(account) for account in incoming})
         except OSError as error:
             self.reloading = False
             raise web.HTTPInternalServerError(text="无法保存账户，请重试") from error
@@ -689,13 +713,22 @@ class MobileBackend:
         if kind == "sms":
             event["delivery_id"] = str(uuid.uuid4())
         account = str(event.get("account") or "")
+        if kind in {"auth", "status", "ready", "account_control"} and event.get("credential_revision") and event["credential_revision"] != credential_revision(self.account_definitions.get(account, {})):
+            return True
         index = int(event.get("account_index", -1))
         key = (index, str(event.get("call_id") or ""))
-        if kind == "account_control":
+        if self.account_sessions.ignores_auth_event(event):
+            return True
+        if kind in {"account_control", "auth"}:
             self.account_sessions.event(event)
-            if event.get("state") == "rejected":
+        if kind == "account_control":
+            if event.get("state") == "rejected" and event.get("error_code") not in {"authentication_expired", "session_replaced"}:
                 return True
             owner_status = self.account_sessions.status(account)
+            if event.get("state") == "resuming" and owner_status is None and account in self.accounts:
+                self.accounts[account].pop("blocked_reason", None)
+            elif event.get("state") == "paused" and (owner_status or {}).get("error_code") == "local_ownership":
+                self.accounts[account].pop("blocked_reason", None)
             event = {**event, "state": "paused" if owner_status else "connecting", "error_code": (owner_status or {}).get("error_code", "")}
         if kind == "call_media":
             owner = self.owners.get(key)
@@ -722,7 +755,7 @@ class MobileBackend:
         if merged := merge_account_event(self.accounts, event):
             if ownership := self.account_sessions.status(account):
                 merged.update(ownership)
-                if event.get("type") == "ready":
+                if event.get("type") == "ready" or (event.get("type") == "auth" and ownership.get("error_code") in {"authentication_expired", "session_replaced"}):
                     event["type"] = "status"
             event = mobile_account_event(event, merged)
         subscribers = [(device_id, device) for device_id, device in self.devices.items() if account in device.get("accounts", [])]

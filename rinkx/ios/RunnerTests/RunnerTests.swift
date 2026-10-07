@@ -484,53 +484,28 @@ final class RunnerTests: XCTestCase {
     backend.disconnect(); stub.session.invalidateAndCancel()
   }
 
-  func testConnectionStatesNeverGuessOrClearAuthenticationExpiry() {
-    let backend = MediaBackendSpy()
+  func testAuthenticationExpiryCannotBeClearedByReadyOrOrdinaryAuthValid() {
+    let backend = OwnershipBackendSpy()
     let bridge = VoiceBridge(backend: backend, audio: AudioSpy())
-    let account = "+85212345678"
-    var result: [String: Any] = [:]
-    func select() {
-      bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": account, "accountKey": "saved"])) {
-        result = $0 as? [String: Any] ?? [:]
-      }
-    }
-    bridge.event(["type": "status", "account": account, "state": "connecting"])
-    select(); XCTAssertEqual(result["status"] as? String, "connecting")
+    let account = ownershipAccount
     bridge.event(["type": "auth", "account": account, "state": "expired", "error_code": "authentication_expired"])
-    bridge.event(["type": "ready", "account": account, "auth_expired": false])
-    select()
-    XCTAssertEqual(result["loggedIn"] as? Bool, true)
-    XCTAssertEqual(result["authExpired"] as? Bool, true)
-    bridge.event(["type": "auth", "account": account, "state": "unknown"])
-    bridge.event(["type": "status", "account": account, "state": "reconnecting"])
-    select()
-    XCTAssertEqual(result["status"] as? String, "reconnecting")
-    XCTAssertEqual(result["authExpired"] as? Bool, true)
-    bridge.event(["type": "status", "account": account, "state": "failed", "error_code": "connection_failed", "error": "EOF"])
-    select()
-    XCTAssertEqual(result["status"] as? String, "failed")
-    XCTAssertEqual(result["errorCode"] as? String, "connection_failed")
-    bridge.event(["type": "auth", "account": account, "state": "valid"])
-    select()
-    XCTAssertEqual(result["status"] as? String, "failed")
-    XCTAssertEqual(result["authExpired"] as? Bool, false)
+    for event: [String: Any] in [["type": "ready", "account": account, "auth_expired": false], ["type": "auth", "account": account, "state": "valid"], ["type": "status", "account": account, "state": "reconnecting"]] { bridge.event(event) }
+    var error: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": account])) { error = $0 as? FlutterError }
+    XCTAssertEqual(error?.code, "authentication_expired")
+    XCTAssertEqual(backend.loginBlocks[account]?["reason"], "authentication_expired")
   }
 
   func testSnapshotAuthenticationStateDoesNotEndAnOngoingCall() {
-    let backend = MediaBackendSpy()
+    let backend = OwnershipBackendSpy()
     let bridge = VoiceBridge(backend: backend, audio: AudioSpy())
-    let call = VoiceCall(account: "+85212345678", number: "+85287654321", incoming: true)
+    let call = VoiceCall(account: ownershipAccount, number: "+85287654321", incoming: true)
     call.id = "auth-expired-live-call"; call.state = "connected"; bridge.current = call
     bridge.event(["type": "snapshot", "accounts": [["account": call.account, "state": "online", "auth_expired": true, "error_code": ""]], "calls": [["account": call.account, "call_id": call.id, "state": "ringing"]]])
-    var result: [String: Any] = [:]
-    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": call.account])) { result = $0 as? [String: Any] ?? [:] }
-    XCTAssertEqual(result["authExpired"] as? Bool, true)
-    XCTAssertEqual(result["loggedIn"] as? Bool, true)
-    XCTAssertTrue(bridge.current === call)
-    XCTAssertEqual(call.state, "connected")
+    XCTAssertTrue(bridge.current === call); XCTAssertEqual(call.state, "connected")
+    XCTAssertEqual(backend.loginBlocks[call.account]?["reason"], "authentication_expired")
     bridge.event(["type": "auth", "account": call.account, "state": "valid"])
-    bridge.handle(FlutterMethodCall(methodName: "login", arguments: ["e164": call.account])) { result = $0 as? [String: Any] ?? [:] }
-    XCTAssertEqual(result["authExpired"] as? Bool, false)
+    XCTAssertNotNil(backend.loginBlocks[call.account])
   }
 
   func testEmptyBackendSnapshotClearsDeletedAccountReadiness() {
@@ -1905,6 +1880,72 @@ final class RunnerTests: XCTestCase {
 }
 
 extension RunnerTests {
+  func testLocalSessionReplacementStopsReadyWindowAndNeverReturnsThroughResume() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(outgoingReadyDuration: 0.03, backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    var args = ownershipArgs; args["httpCredentialRevision"] = "old-http"
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: args)) { _ in }
+    backend.completeAcquire(); bridge.poll()
+    let stopped = expectation(description: "Terminal local session stopped")
+    bridge.event(["type": "account_control", "_source": "local", "account": ownershipAccount, "state": "paused", "error_code": "session_replaced"])
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { stopped.fulfill() }
+    wait(for: [stopped], timeout: 1)
+    XCTAssertEqual(runtime.stopped, [1]); XCTAssertTrue(backend.releases.isEmpty)
+    XCTAssertEqual(backend.invalidations.count, 1)
+    XCTAssertTrue((backendState(of: bridge)["outgoingReadyUntil"] as? [String: Int64] ?? [:]).isEmpty)
+    var error: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: args)) { error = $0 as? FlutterError }
+    XCTAssertEqual(error?.code, "session_replaced")
+    args["password"] = "ordinary-csb-refresh"
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: args)) { error = $0 as? FlutterError }
+    XCTAssertEqual(error?.code, "session_replaced", "A Router token refresh is not a new interactive login")
+    args["httpCredentialRevision"] = "new-http"
+    bridge.handle(FlutterMethodCall(methodName: "login", arguments: args)) { _ in }
+    XCTAssertNil(backend.loginBlocks[ownershipAccount])
+  }
+
+  func testInvalidationDuringAcquireCannotStartProviderOrResumeServer() {
+    let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    var args = ownershipArgs; args["httpCredentialRevision"] = "expired-http"
+    var response: FlutterError?
+    bridge.handle(FlutterMethodCall(methodName: "prepareLocalAccount", arguments: args)) { response = $0 as? FlutterError }
+    bridge.handle(FlutterMethodCall(methodName: "invalidateAccount", arguments: ["e164": ownershipAccount, "httpCredentialRevision": "expired-http", "reason": "authentication_expired"])) { _ in }
+    backend.completeAcquire()
+    XCTAssertEqual(response?.code, "authentication_expired")
+    XCTAssertTrue(runtime.starts.isEmpty); XCTAssertTrue(backend.releases.isEmpty)
+    XCTAssertEqual(backend.invalidations.count, 1)
+  }
+
+  func testExplicitRestoreAfterSessionReplacementClearsBlockOnlyOnAcknowledgement() {
+    let backend = OwnershipBackendSpy()
+    backend.delayRelease = true
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), applicationState: { .active })
+    bridge.handle(FlutterMethodCall(methodName: "invalidateAccount", arguments: ["e164": ownershipAccount, "httpCredentialRevision": "old-http", "reason": "session_replaced"])) { _ in }
+    XCTAssertNotNil(backend.loginBlocks[ownershipAccount])
+    bridge.handle(FlutterMethodCall(methodName: "releaseLocalAccount", arguments: ["e164": ownershipAccount])) { _ in }
+    XCTAssertEqual(backend.explicitRestores, [true])
+    XCTAssertNotNil(backend.loginBlocks[ownershipAccount])
+    backend.completeRelease()
+    XCTAssertNil(backend.loginBlocks[ownershipAccount])
+  }
+
+  func testInvalidationSurvivesRelaunchAndServerAuthValidCannotUnblockIt() {
+    let backend = OwnershipBackendSpy()
+    backend.saved[ownershipAccount] = ["phase": "invalidating", "session_id": UUID().uuidString, "reason": "authentication_expired", "revision": "expired-http"]
+    backend.loginBlocks[ownershipAccount] = ["reason": "authentication_expired", "revision": "expired-http"]
+    let runtime = AccountRuntimeSpy()
+    let bridge = VoiceBridge(backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
+    backend.onStatus?()
+    XCTAssertEqual(backend.invalidations.count, 1); XCTAssertTrue(backend.releases.isEmpty)
+    bridge.event(["type": "auth", "account": ownershipAccount, "state": "valid"])
+    var args = ownershipArgs; args["httpCredentialRevision"] = "expired-http"
+    bridge.handle(FlutterMethodCall(methodName: "syncSmsAccounts", arguments: ["accounts": [args]])) { _ in }
+    XCTAssertTrue(runtime.starts.isEmpty); XCTAssertNotNil(backend.loginBlocks[ownershipAccount])
+  }
+}
+
+extension RunnerTests {
   func testOutgoingReadyPeriodStartsOnlyAfterReadyAndReturnsIdleAccount() {
     let backend = OwnershipBackendSpy(), runtime = AccountRuntimeSpy()
     let bridge = VoiceBridge(outgoingReadyDuration: 0.05, backend: backend, audio: AudioSpy(), accountRuntime: runtime, applicationState: { .active })
@@ -2036,11 +2077,23 @@ private final class MediaBackendSpy: JochenClient {
 }
 
 private final class OwnershipBackendSpy: JochenClient {
+  var loginBlocks: [String: [String: String]] = [:]
+  var invalidations: [(String, String, String)] = []
+  var delayInvalidation = false
+  var invalidationCompletions: [(Result<Void, Error>) -> Void] = []
+  override var accountLoginBlocks: [String: [String: String]] { loginBlocks }
+  override func saveAccountLoginBlocks(_ blocks: [String: [String: String]]) throws { loginBlocks = blocks }
+  override func invalidateAccount(_ account: String, sessionID: String, reason: String, credentialRevision: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    invalidations.append((account, reason, credentialRevision))
+    if delayInvalidation { invalidationCompletions.append(completion) } else { completion(.success(())) }
+  }
+
   var reachable = true
   var saved: [String: [String: Any]] = [:]
   var acquisitions: [(String, String)] = []
   var activities: [(String, Bool)] = []
   var releases: [(String, String)] = []
+  var explicitRestores: [Bool] = []
   var sent: [[String: Any]] = []
   var acquireCompletions: [(Result<Void, Error>) -> Void] = []
   var onAcquire: (() -> Void)?
@@ -2064,14 +2117,14 @@ private final class OwnershipBackendSpy: JochenClient {
     events.forEach { onEvent?($0) }; completion()
   }
   override func saveAccountSessions(_ sessions: [String: [String: Any]]) throws { saved = sessions }
-  override func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
+  override func acquireAccount(_ account: String, sessionID: String, userInitiated: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
     acquisitions.append((account, sessionID)); acquireCompletions.append(completion); onAcquire?()
   }
   override func reportAccountActivity(_ account: String, sessionID: String, active: Bool, readyID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
     activities.append((account, active)); completion(.success(()))
   }
-  override func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    releases.append((account, sessionID)); onRelease?()
+  override func releaseAccount(_ account: String, sessionID: String, explicitRestore: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
+    releases.append((account, sessionID)); explicitRestores.append(explicitRestore); onRelease?()
     if delayRelease { releaseCompletions.append(completion) }
     else { completion(failRelease ? .failure(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)) : .success(())) }
   }
