@@ -8,8 +8,6 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"github.com/iebb/justcall/arcl"
 )
 
 // accountPaused is returned only from the account worker's own command loop,
@@ -93,7 +91,7 @@ func (worker *accountWorker) suspend(command monitorCommand) (monitorCommand, bo
 // runAccountOwnership does not acknowledge a pause until run has returned.
 // Its runner must close every account, media and AccountAlive connection before
 // returning. A paused account never restarts on a timer or a process reconnect.
-func runAccountOwnership(ctx context.Context, index int, initiallyPaused, yieldOnDisconnect bool, commands <-chan monitorCommand, run accountWorkerRun, emit func(monitorEvent)) {
+func runAccountOwnership(ctx context.Context, index int, initiallyPaused, yieldOnDisconnect bool, commands <-chan monitorCommand, run accountWorkerRun, emit func(monitorEvent), verify ...func(context.Context) error) {
 	paused := initiallyPaused
 	var worker *accountWorker
 	var result <-chan error
@@ -167,6 +165,28 @@ func runAccountOwnership(ctx context.Context, index int, initiallyPaused, yieldO
 						continue
 					}
 				}
+				if command.ValidateCredentials && worker == nil {
+					verificationCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					var err error
+					if len(verify) == 0 {
+						err = errors.New("credential verification unavailable")
+					} else {
+						err = verify[0](verificationCtx)
+					}
+					cancel()
+					if err != nil {
+						paused, retry = true, nil
+						if timer != nil {
+							timer.Stop()
+						}
+						code := terminalAccountLoginCode(err)
+						if code == "" {
+							code = "credential_check_failed"
+						}
+						emit(accountControlEvent(index, "rejected", command.RequestID, code))
+						continue
+					}
+				}
 				paused = false
 				emit(accountControlEvent(index, "resuming", command.RequestID, ""))
 				if worker == nil {
@@ -200,8 +220,8 @@ func runAccountOwnership(ctx context.Context, index int, initiallyPaused, yieldO
 			code := ""
 			if errors.As(err, &requested) {
 				wasPausing, pauseID = true, requested.requestID
-			} else if yieldOnDisconnect && errors.Is(err, arcl.ErrAccountAliveDisconnected) {
-				wasPausing, code = true, "session_replaced"
+			} else if terminal := terminalAccountLoginCode(err); terminal == "authentication_expired" || (terminal == "session_replaced" && yieldOnDisconnect) {
+				wasPausing, code = true, terminal
 			}
 			if wasPausing {
 				paused = true

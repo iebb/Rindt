@@ -22,7 +22,8 @@ func connectionFailureEvent(index int, err error) monitorEvent {
 }
 
 // Authentication is independent of Router connectivity. Reporting an HTTP
-// refresh result must not stop a running Router session or its call renewals.
+// refresh result lets an active call finish, but an explicit expiry blocks
+// subsequent account logins until the user supplies credentials or resumes.
 // Only the cloud client's explicit expired-authentication error proves that
 // interactive login is needed; socket and RPC failures do not.
 func authenticationEvent(index int, err error) monitorEvent {

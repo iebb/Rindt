@@ -17,6 +17,9 @@ class JochenClient {
   private let session: URLSession
   private let settingsWriter: ([String: Any]) throws -> Void
   private var pendingConfiguration: ConfigurationAttempt?
+  private var unregistering: [String: [String: String]] = [:]
+  private var unregisterRetry: DispatchWorkItem?
+  private var leasedSessions: [String: String] = [:]
   var onEvent: (([String: Any]) -> Void)?
   var onStatus: (() -> Void)?
   var apnsToken: String = UserDefaults.standard.string(forKey: "rinkx.apns") ?? ""
@@ -82,6 +85,8 @@ class JochenClient {
   func state() -> [String: Any] {
     var value = configuration
     value.removeValue(forKey: "accountSessions")
+    value.removeValue(forKey: "accountLoginBlocks")
+    value.removeValue(forKey: "pendingUnregistrations")
     value["incomingAccounts"] = incomingAccounts ?? (configured ? accounts : [])
     value["incomingAccountsConfigured"] = configured || incomingAccounts != nil
     value["configured"] = configured; value["connected"] = connected
@@ -98,6 +103,7 @@ class JochenClient {
     guard pendingConfiguration == nil else { completion(.failure(Self.error("configuration_in_progress"))); return }
     var next = proposed
     next["localIncomingAccounts"] = configuration["localIncomingAccounts"]
+    next["accountLoginBlocks"] = configuration["accountLoginBlocks"]
     next["deviceId"] = (proposed["deviceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? deviceID
     let address = (proposed["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     next["url"] = address
@@ -105,14 +111,25 @@ class JochenClient {
       let old = configuration
       var cleared: [String: Any] = ["deviceId": next["deviceId"] ?? deviceID, "callkitEnabled": next["callkitEnabled"] ?? true]
       cleared["localIncomingAccounts"] = configuration["localIncomingAccounts"]
+      cleared["accountLoginBlocks"] = configuration["accountLoginBlocks"]
+      cleared["pendingUnregistrations"] = configuration["pendingUnregistrations"]
+      queueUnregistration(old, in: &cleared)
       do { try settingsWriter(cleared) } catch { completion(.failure(error)); return }
-      if configured { request(config: old, path: "/api/mobile/register", method: "DELETE", body: ["device_id": deviceID]) { _ in } }
-      disconnect(); configuration = cleared; setState("disconnected"); completion(.success(())); return
+      disconnect(); configuration = cleared; setState("disconnected")
+      retryUnregistrations(); completion(.success(())); return
     }
     guard let url = URL(string: address), ["https", "http"].contains(url.scheme ?? ""), url.host != nil,
           url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
           !(next["token"] as? String ?? "").isEmpty else {
       completion(.failure(Self.error("invalid_configuration"))); return
+    }
+    // Persist cleanup before registering: an interrupted setup must not leave
+    // the replacement server subscribed after the app returns to the old one.
+    if !Self.sameRegistration(next, configuration) {
+      var saved = configuration
+      queueUnregistration(next, in: &saved)
+      do { try settingsWriter(saved); configuration = saved }
+      catch { completion(.failure(error)); return }
     }
     // Keep the working configuration until the replacement has registered AND
     // received the authenticated WebSocket snapshot. Import can briefly reload
@@ -131,12 +148,15 @@ class JochenClient {
   }
   private func tryConfiguration(_ attempt: ConfigurationAttempt) {
     guard pendingConfiguration === attempt else { return }
+    // A DELETE already in flight must finish before reusing this device ID.
+    if unregistering.values.contains(where: { Self.sameRegistration($0, attempt.next) }) {
+      retryConfiguration(attempt, error: Self.error("connection_timeout")); return
+    }
     register(config: attempt.next, timeout: 4) { [weak self, weak attempt] result in
       guard let self, let attempt, self.pendingConfiguration === attempt else { return }
       switch result {
       case .failure(let error): self.retryConfiguration(attempt, error: error)
       case .success:
-        attempt.didRegister = true
         guard let request = self.socketRequest(config: attempt.next) else {
           self.finishConfiguration(attempt, error: Self.error("invalid_configuration")); return
         }
@@ -176,11 +196,14 @@ class JochenClient {
   }
   private func commitConfiguration(_ attempt: ConfigurationAttempt, snapshot: [String: Any]) {
     guard attempt.canCommit() else { finishConfiguration(attempt, error: Self.error("call_in_progress")); return }
-    do { try settingsWriter(attempt.next) }
+    var next = attempt.next
+    next["pendingUnregistrations"] = pendingUnregistrations.filter { !Self.sameRegistration($0, next) }
+    if !Self.sameRegistration(attempt.previous, next) { queueUnregistration(attempt.previous, in: &next) }
+    do { try settingsWriter(next) }
     catch { finishConfiguration(attempt, error: error); return }
     attempt.timeout?.cancel(); attempt.retry?.cancel()
     disconnect()
-    configuration = attempt.next; socket = attempt.socket; attempt.socket = nil
+    configuration = next; socket = attempt.socket; attempt.socket = nil
     pendingConfiguration = nil
     socketReady = true; confirmedNetworkUnavailable = false
     setState("connected")
@@ -191,10 +214,7 @@ class JochenClient {
     if let socket { receive(socket, epoch: generation) }
     flushCommands(); backfill(); heartbeat(epoch: generation)
     refreshRegistration()
-    if let oldURL = attempt.previous["url"] as? String, !oldURL.isEmpty,
-       oldURL != configuration["url"] as? String {
-      request(config: attempt.previous, path: "/api/mobile/register", method: "DELETE", body: ["device_id": attempt.previous["deviceId"] ?? ""]) { _ in }
-    }
+    retryUnregistrations()
   }
   private func finishConfiguration(_ attempt: ConfigurationAttempt, error: Error) {
     guard pendingConfiguration === attempt else { return }
@@ -205,9 +225,7 @@ class JochenClient {
     attempt.completion(.failure(error))
     // A same-server registration may have temporarily replaced subscriptions.
     // Restore them as well as retaining the prior Keychain configuration.
-    if attempt.didRegister, attempt.next["url"] as? String != configuration["url"] as? String {
-      request(config: attempt.next, path: "/api/mobile/register", method: "DELETE", body: ["device_id": attempt.next["deviceId"] ?? ""]) { _ in }
-    }
+    retryUnregistrations()
     if configured {
       if connected { refreshRegistration() } else { connect() }
     }
@@ -246,6 +264,7 @@ class JochenClient {
     }
   }
   func connect() {
+    retryUnregistrations()
     guard configured, socket == nil, !connecting, pendingConfiguration == nil else { return }
     connecting = true
     let epoch = generation
@@ -333,6 +352,44 @@ class JochenClient {
     generation += 1; connecting = false; retry?.cancel(); retry = nil
     socket?.cancel(with: .goingAway, reason: nil); socket = nil; socketReady = false
   }
+  private var pendingUnregistrations: [[String: String]] {
+    configuration["pendingUnregistrations"] as? [[String: String]] ?? []
+  }
+  private static func sameRegistration(_ lhs: [String: Any], _ rhs: [String: Any]) -> Bool {
+    lhs["url"] as? String == rhs["url"] as? String && lhs["deviceId"] as? String == rhs["deviceId"] as? String
+  }
+  private func queueUnregistration(_ old: [String: Any], in settings: inout [String: Any]) {
+    guard let url = old["url"] as? String, !url.isEmpty else { return }
+    var pending = settings["pendingUnregistrations"] as? [[String: String]] ?? []
+    pending.removeAll { Self.sameRegistration($0, old) }
+    pending.append(["id": UUID().uuidString, "url": url,
+                    "token": old["token"] as? String ?? "", "deviceId": old["deviceId"] as? String ?? ""])
+    settings["pendingUnregistrations"] = pending
+  }
+  private func retryUnregistrations() {
+    unregisterRetry?.cancel(); unregisterRetry = nil
+    for entry in pendingUnregistrations {
+      guard let id = entry["id"], unregistering[id] == nil,
+            !Self.sameRegistration(entry, configuration),
+            pendingConfiguration.map({ !Self.sameRegistration(entry, $0.next) }) ?? true else { continue }
+      unregistering[id] = entry
+      request(config: entry, path: "/api/mobile/register", method: "DELETE", body: ["device_id": entry["deviceId"] ?? ""], timeout: 4) { [weak self] result in
+        guard let self else { return }
+        self.unregistering.removeValue(forKey: id)
+        if case .success(let value) = result, value["ok"] as? Bool == true {
+          var next = self.configuration
+          next["pendingUnregistrations"] = self.pendingUnregistrations.filter { $0["id"] != id }
+          do { try self.settingsWriter(next); self.configuration = next } catch { /* Keep the persisted task for retry. */ }
+        }
+        if !self.pendingUnregistrations.isEmpty {
+          self.unregisterRetry?.cancel()
+          let work = DispatchWorkItem { [weak self] in self?.retryUnregistrations() }
+          self.unregisterRetry = work
+          DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+        }
+      }
+    }
+  }
   private func register(config: [String: Any], timeout: TimeInterval = 15, completion: @escaping (Result<[String: Any], Error>) -> Void) {
     request(config: config, path: "/api/mobile/register", method: "POST", body: [
       "device_id": config["deviceId"] ?? deviceID, "environment": environment,
@@ -356,21 +413,56 @@ class JochenClient {
     var next = configuration; next["accountSessions"] = sessions
     try settingsWriter(next); configuration = next
   }
-  func acquireAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    sessionRequest("acquire", account: account, sessionID: sessionID, expected: "local", completion: completion)
+  var accountLoginBlocks: [String: [String: String]] { configuration["accountLoginBlocks"] as? [String: [String: String]] ?? [:] }
+  func saveAccountLoginBlocks(_ blocks: [String: [String: String]]) throws {
+    var next = configuration; next["accountLoginBlocks"] = blocks
+    configuration = next; try settingsWriter(next)
   }
-  func releaseAccount(_ account: String, sessionID: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    sessionRequest("release", account: account, sessionID: sessionID, expected: "server", completion: completion)
+  func acquireAccount(_ account: String, sessionID: String, userInitiated: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
+    sessionRequest("acquire", account: account, sessionID: sessionID, expected: "local", explicit: userInitiated, completion: completion)
   }
-  private func sessionRequest(_ action: String, account: String, sessionID: String, expected: String, completion: @escaping (Result<Void, Error>) -> Void) {
-    request(config: configuration, path: "/api/mobile/session/\(action)", method: "POST",
-            body: ["device_id": deviceID, "account": account, "session_id": sessionID], timeout: 20) { result in
+  func releaseAccount(_ account: String, sessionID: String, explicitRestore: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
+    sessionRequest("release", account: account, sessionID: sessionID, expected: "server", explicit: explicitRestore, completion: completion)
+  }
+  func invalidateAccount(_ account: String, sessionID: String, reason: String, credentialRevision: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    request(config: configuration, path: "/api/mobile/session/invalidate", method: "POST",
+            body: ["device_id": deviceID, "account": account, "session_id": sessionID, "reason": reason, "credential_revision": credentialRevision], timeout: 15) { result in
+      switch result {
+      case .failure(let error): completion(.failure(error))
+      case .success(let value):
+        guard value["ok"] as? Bool == true else { completion(.failure(Self.error("invalid_response"))); return }
+        completion(.success(()))
+      }
+    }
+  }
+  func reportAccountActivity(_ account: String, sessionID: String, active: Bool, readyID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+    // Older servers ignore the opt-in field on acquire. Do not send them a
+    // new endpoint they do not implement, or assume they can expire ownership.
+    guard leasedSessions[account] == sessionID else { completion(.success(())); return }
+    var body: [String: Any] = ["device_id": deviceID, "account": account, "session_id": sessionID, "active": active]
+    if let readyID { body["ready_id"] = readyID }
+    request(config: configuration, path: "/api/mobile/session/activity", method: "POST", body: body, timeout: 10) { result in
+      switch result {
+      case .failure(let error): completion(.failure(error))
+      case .success(let value):
+        guard value["ok"] as? Bool == true else { completion(.failure(Self.error("invalid_response"))); return }
+        completion(.success(()))
+      }
+    }
+  }
+  private func sessionRequest(_ action: String, account: String, sessionID: String, expected: String, explicit: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
+    var body: [String: Any] = ["device_id": deviceID, "account": account, "session_id": sessionID]
+    if explicit { body[action == "acquire" ? "user_initiated" : "explicit_restore"] = true }
+    if action == "acquire", accountSessions[account]?["purpose"] as? String == "outgoing" { body["lease_seconds"] = 180 }
+    request(config: configuration, path: "/api/mobile/session/\(action)", method: "POST", body: body, timeout: 20) { [weak self] result in
       switch result {
       case .failure(let error): completion(.failure(error))
       case .success(let value):
         guard value["ok"] as? Bool == true, value["state"] as? String == expected else {
           completion(.failure(Self.error("invalid_response"))); return
         }
+        if action == "acquire", value["lease_seconds"] as? Int == 180 { self?.leasedSessions[account] = sessionID }
+        if action == "release" { self?.leasedSessions.removeValue(forKey: account) }
         completion(.success(()))
       }
     }
@@ -426,7 +518,7 @@ class JochenClient {
         }
         let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let serverCode = payload?["code"] as? String ?? ""
-        let known = ["account_busy", "session_owned", "session_mismatch", "monitor_unavailable", "handoff_pending"]
+        let known = ["account_busy", "session_owned", "session_mismatch", "monitor_unavailable", "handoff_pending", "credentials_changed", "authentication_expired", "session_replaced", "credential_check_failed"]
         completion(.failure(Self.error(known.contains(serverCode) ? serverCode : code))); return
       }
       guard let value = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) else { completion(.failure(Self.error("invalid_response"))); return }
@@ -475,7 +567,6 @@ private final class ConfigurationAttempt {
   let previous: [String: Any]
   let completion: (Result<Void, Error>) -> Void
   let canCommit: () -> Bool
-  var didRegister = false
   var socket: URLSessionWebSocketTask?
   var timeout: DispatchWorkItem?
   var socketTimeout: DispatchWorkItem?

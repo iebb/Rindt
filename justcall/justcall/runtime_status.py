@@ -8,14 +8,16 @@ from .accounts import account_key
 
 
 CONNECTION_STATES = {"connecting", "reconnecting", "online", "failed", "offline", "paused"}
-CONNECTION_ERRORS = {"connection_failed", "configuration_required", "bridge_stopped", "local_ownership", "session_replaced"}
+CONNECTION_ERRORS = {"connection_failed", "configuration_required", "bridge_stopped", "local_ownership", "session_replaced", "authentication_expired"}
 
 
 def initial_account_state(account: dict, index: int) -> dict[str, Any]:
     return {
         "account": account_key(account), "account_index": index,
-        "state": "offline", "auth_expired": account.get("login_expired") is True,
-        "error_code": "",
+        "state": "paused" if account.get("login_expired") is True else "offline",
+        "auth_expired": account.get("login_expired") is True,
+        "error_code": "authentication_expired" if account.get("login_expired") is True else "",
+        **({"blocked_reason": "authentication_expired"} if account.get("login_expired") is True else {}),
     }
 
 
@@ -27,9 +29,15 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
     if kind == "account_control" and event.get("state") == "rejected":
         return None
     if kind == "auth":
-        # A failed check is not evidence that an expired login became valid.
-        if event.get("state") in {"valid", "expired"}:
-            account["auth_expired"] = event["state"] == "expired"
+        if event.get("state") == "expired":
+            account.pop("auth_validated", None)
+            account.update(auth_expired=True, blocked_reason="authentication_expired", state="paused", error_code="authentication_expired")
+        elif event.get("state") == "valid":
+            if account.get("blocked_reason"):
+                # Credential validation arrives before the resume ACK.
+                account["auth_validated"] = True
+            else:
+                account["auth_expired"] = False
         return account
     if kind == "balance":
         for key in ("remaining_minutes", "total_minutes"):
@@ -37,6 +45,18 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
                 account[key] = event[key]
         return account
     state = "online" if kind == "ready" else event.get("state")
+    if kind == "account_control" and state == "paused" and event.get("error_code") in {"authentication_expired", "session_replaced"}:
+        account["blocked_reason"] = event["error_code"]
+        if event["error_code"] == "authentication_expired":
+            account.pop("auth_validated", None)
+            account["auth_expired"] = True
+    elif kind == "account_control" and state == "resuming":
+        account.pop("blocked_reason", None)
+        if account.pop("auth_validated", False):
+            account["auth_expired"] = False
+    if account.get("blocked_reason"):
+        account.update(state="paused", error_code=account["blocked_reason"])
+        return account
     if state == "resuming":
         state = "connecting"
     if state not in CONNECTION_STATES:
@@ -57,7 +77,9 @@ def merge_account_event(accounts: dict[str, dict], event: dict) -> dict | None:
 def connection_hint(account: dict) -> str:
     code = account.get("error_code")
     if code == "session_replaced":
-        return "另一端已接管此号码，需要时可恢复服务器接听"
+        return "另一端已登录，此号码已暂停。需要时可主动恢复服务器接听"
+    if code == "authentication_expired":
+        return "登录已失效，请在 Rindt 重新登录并同步到 Jochen"
     if code == "configuration_required":
         return "请检查服务配置"
     if code == "bridge_stopped":

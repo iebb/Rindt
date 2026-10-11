@@ -15,6 +15,7 @@ class Sink:
 
     async def sms(self, event):
         self.messages.append(dict(event))
+        return True
 
 
 def test_additive_migration_and_natural_replay_enrich_old_row_without_delivery(tmp_path):

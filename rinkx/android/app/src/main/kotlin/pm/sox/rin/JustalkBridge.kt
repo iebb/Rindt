@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.telephony.TelephonyManager
 import android.util.Log
@@ -68,6 +69,9 @@ class JustalkBridge(
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var muted = false
     private var speaker = false
+    private val keypadAudio by lazy {
+        Handler(HandlerThread("RindtDialTone").apply { start() }.looper)
+    }
     private var keypadTone: ToneGenerator? = null
     private val releaseKeypadTone = Runnable {
         keypadTone?.release()
@@ -128,7 +132,7 @@ class JustalkBridge(
             "setMuted" -> main.post { setMuted(call, result) }
             "setSpeaker" -> main.post { setSpeaker(call, result) }
             "sendDtmf" -> main.post { sendDtmf(call, result) }
-            "playDialTone" -> main.post { playDialTone(call, result) }
+            "playDialTone" -> keypadAudio.post { playDialTone(call, result) }
             "deviceInfo" -> result.success(deviceInfo())
             else -> result.notImplemented()
         }
@@ -836,10 +840,11 @@ class JustalkBridge(
             else -> { result.success(null); return }
         }
         try {
-            main.removeCallbacks(releaseKeypadTone)
+            keypadAudio.removeCallbacks(releaseKeypadTone)
             val generator = keypadTone ?: ToneGenerator(AudioManager.STREAM_DTMF, 70).also { keypadTone = it }
-            generator.startTone(tone, 120)
-            main.postDelayed(releaseKeypadTone, 200)
+            generator.stopTone()
+            generator.startTone(tone, 70)
+            keypadAudio.postDelayed(releaseKeypadTone, 5_000)
             result.success(null)
         } catch (_: RuntimeException) {
             releaseKeypadTone.run()

@@ -107,6 +107,8 @@
   "relogin": "重新登录",
   "loginExpired": "登录已失效",
   "routerOnline": "语音已连接",
+  "connectionConnected": "已连接",
+  "connectionDisconnected": "未连接",
   "routerConnecting": "语音未连接，正在连接…",
   "routerOffline": "语音未连接",
   "callAvailable": "可通话",
@@ -219,5 +221,39 @@
   "exportCallDiagnostics": "导出诊断",
   "callDiagnosticsLoadFailed": "无法读取诊断状态，请重试",
   "callDiagnosticsChangeFailed": "诊断设置未保存，请重试",
-  "callDiagnosticsExportFailed": "无法导出诊断，请重试"
+  "callDiagnosticsExportFailed": "无法导出诊断，请重试",
+  "smsSelect": "选择",
+  "smsSelectAll": "全选",
+  "smsDeselectAll": "取消全选",
+  "smsDelete": "删除",
+  "smsCopy": "复制",
+  "smsSelectedCount": "已选 {count} 条",
+  "@smsSelectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smsDeleteCount": "删除 {count} 条短信？",
+  "@smsDeleteCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smsDeleteLocalOnly": "这些短信将从本机删除。",
+  "smsDeleteFailed": "删除失败，请重试。",
+  "dialAreaCodeReminder": "记得加当地区号哦！",
+  "prepareOutgoingCall": "接管通话",
+  "preparingOutgoingCall": "正在接管通话…",
+  "outgoingReadyCountdown": "可直接拨号，{time} 后恢复服务器",
+  "@outgoingReadyCountdown": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }

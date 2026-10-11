@@ -57,6 +57,9 @@ class RouterSession {
   int _recordingRequest = 0;
   bool muted = false;
   bool speaker = false;
+  bool speakerChanging = false;
+  bool? speakerTarget;
+  int _speakerRequest = 0;
   final _callClock = Stopwatch();
   final Map<String, RouterAccountStatus> accountStatuses = {};
   String _activeAccountKey = '';
@@ -194,6 +197,9 @@ class RouterSession {
         lastError = error.isEmpty ? null : error;
       }
       if (callState == 'ended') {
+        _speakerRequest++;
+        speakerChanging = false;
+        speakerTarget = null;
         _callClock.stop();
         callId = null;
       }
@@ -306,6 +312,7 @@ class RouterSession {
     bool forceReconnect = false,
     String? takeoverPurpose,
     String? outgoingAccount,
+    String? httpCredentialRevision,
   }) async {
     final generation = ++_loginGeneration;
     _activeAccountKey = accountKey;
@@ -331,6 +338,7 @@ class RouterSession {
           'forceReconnect': forceReconnect,
           'purpose': ?takeoverPurpose,
           'outgoingAccount': ?outgoingAccount,
+          'httpCredentialRevision': ?httpCredentialRevision,
         },
       );
       if (generation != _loginGeneration) return false;
@@ -392,6 +400,15 @@ class RouterSession {
   Future<void> setBackgroundStatus(String state) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     await _native.invokeMethod<void>('backgroundStatus', {'state': state});
+  }
+
+  Future<void> invalidateAccount(String e164, String revision) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    await _native.invokeMethod<void>('invalidateAccount', {
+      'e164': e164,
+      'reason': 'authentication_expired',
+      'httpCredentialRevision': revision,
+    });
   }
 
   Future<void> syncSmsAccounts(List<Map<String, dynamic>> accounts) async {
@@ -594,15 +611,31 @@ class RouterSession {
   }
 
   Future<void> setSpeaker(bool value) async {
+    final ios = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    if (ios && speakerChanging) return;
+    final request = ++_speakerRequest;
+    final revision = _callRevision;
+    if (ios) {
+      speakerChanging = true;
+      speakerTarget = value;
+      _changes.add(null);
+    }
     try {
-      final revision = _callRevision;
       final actual =
           await _native.invokeMethod<bool>('setSpeaker', {'speaker': value}) ??
           value;
-      if (_callRevision == revision) speaker = actual;
-      _changes.add(null);
+      if (_callRevision == revision && (!ios || _speakerRequest == request)) {
+        speaker = actual;
+      }
     } on PlatformException catch (error) {
-      lastError = error.message ?? error.code;
+      if (!ios || _speakerRequest == request) {
+        lastError = error.message ?? error.code;
+      }
+    } finally {
+      if (_speakerRequest == request) {
+        speakerChanging = false;
+        speakerTarget = null;
+      }
       _changes.add(null);
     }
   }
@@ -650,6 +683,9 @@ class RouterSession {
     _resetRecordingScope();
     muted = false;
     speaker = false;
+    _speakerRequest++;
+    speakerChanging = false;
+    speakerTarget = null;
     _activeAccountKey = '';
     _historyAccountKey = '';
     if (accountKey.isNotEmpty) updateAccountStatus(accountKey, 'offline');

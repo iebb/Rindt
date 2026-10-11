@@ -339,6 +339,44 @@ void main() {
   );
 
   test(
+    'migration picks up later Android writes and newly resolved accounts',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'rinkx.accounts': accountsJson([hongKong]),
+        'rinkx.messages.hk-id': jsonEncode([
+          {'messageId': 'first', 'time': 1},
+        ]),
+        'rinkx.calls.mo-id': jsonEncode([
+          {'id': 'waiting-for-account', 'time': 1},
+        ]),
+      });
+      final vault = Vault();
+      expect((await vault.loadMessages(hongKong.e164)).length, 1);
+      expect(await vault.loadCalls(macau.e164), isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'rinkx.messages.hk-id',
+        jsonEncode([
+          {'messageId': 'first', 'time': 1},
+          {'messageId': 'later', 'time': 2},
+        ]),
+      );
+      expect(
+        (await vault.loadMessages(hongKong.e164)).map((r) => r['messageId']),
+        ['later', 'first'],
+      );
+      await vault.upsert(macau);
+      expect(
+        (await vault.loadCalls(macau.e164)).single['id'],
+        'waiting-for-account',
+      );
+      await vault.saveMessage(hongKong.e164, {'messageId': 'live', 'time': 3});
+      expect((await vault.loadMessages(hongKong.e164)).length, 3);
+      expect((await Vault().loadMessages(hongKong.e164)).length, 3);
+    },
+  );
+
+  test(
     'migration and later incoming messages retain histories beyond old limit',
     () async {
       SharedPreferences.setMockInitialValues({

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import pathlib
 import re
@@ -59,12 +60,21 @@ def account_key(account: dict) -> str:
     return f"+{country}{mobile}"
 
 
+def credential_revision(account: dict) -> str:
+    token = str(account.get("http_token") or "")
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+
 def merge_account_document(document: dict, incoming: list[dict], *, preserve_display_metadata: bool = False) -> dict:
     merged = {account_key(account): dict(account) for account in document["accounts"]}
     for account in incoming:
         key = account_key(account)
         previous = merged.get(key, {})
         updated = {**previous, **account}
+        if account.get("http_token") and credential_revision(account) != credential_revision(previous):
+            # A new login replaces the old expiry marker even if an older
+            # exporter does not include this local-state field.
+            updated["login_expired"] = account.get("login_expired") is True
         # Account exports from a new phone contain empty display fields. Keep
         # the server's names and images when renewing that phone's credentials.
         for field in ("label", "avatar_url", "icon", "accountid", "accountId", "cs_forward", "authentication_code", "device_id", "phone_uuid"):

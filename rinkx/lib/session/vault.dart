@@ -10,6 +10,8 @@ import '../voice/recordings.dart';
 
 class Vault {
   Future<void> _dataWork = Future<void>.value();
+  final _migratedHistory = <String, String?>{};
+  String? _historyOwnership;
   static const _accountsKey = 'rinkx.accounts';
   static const _activeKey = 'rinkx.active';
   static const _defaultOutgoingKey = 'rinkx.default_outgoing_e164';
@@ -21,6 +23,8 @@ class Vault {
 
   String _messagesKey(String accountKey) => 'rinkx.messages.$accountKey';
   String _callsKey(String accountKey) => 'rinkx.calls.$accountKey';
+  String _deletedMessagesKey(String accountKey) =>
+      'rinkx.deleted_messages.$accountKey';
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
@@ -232,11 +236,26 @@ class Vault {
     SharedPreferences p,
     _VaultIdentity identity,
   ) async {
+    final ownership = jsonEncode([
+      identity.accounts.map((account) => account.accountKey).toList()..sort(),
+      _encodeAliases(identity),
+    ]);
+    if (_historyOwnership != ownership) {
+      _migratedHistory.clear();
+      _historyOwnership = ownership;
+    }
+    final sources = <String, String?>{};
+    final keys = p.getKeys();
     for (final prefix in ['rinkx.messages.', 'rinkx.calls.']) {
       final legacy = <String, List<Map<String, dynamic>>>{};
-      for (final key in p.getKeys().where((key) => key.startsWith(prefix))) {
+      for (final key in keys.where((key) => key.startsWith(prefix))) {
         final alias = key.substring(prefix.length);
         if (alias.startsWith('+')) continue;
+        final raw = p.getString(key);
+        if (_migratedHistory.containsKey(key) && _migratedHistory[key] == raw) {
+          continue;
+        }
+        sources[key] = raw;
         final fallback = _resolve(alias, identity, archived: true);
         for (final row in _readRows(p, key)) {
           final owner = _explicitRowOwner(row, identity) ?? fallback;
@@ -252,12 +271,21 @@ class Vault {
         // Canonical records are newer than their legacy copies. Keep their
         // edits/read state, while preserving answered calls and recordings.
         final merged = prefix == 'rinkx.messages.'
-            ? _mergeMessages(entry.value, existing)
+            ? _filterDeletedMessages(
+                p,
+                entry.key,
+                _mergeMessages(entry.value, existing),
+              )
             : _mergeCalls(entry.value, existing);
         final encoded = jsonEncode(merged);
-        if (p.getString(key) != encoded) await p.setString(key, encoded);
+        if (p.getString(key) != encoded && !await p.setString(key, encoded)) {
+          throw StateError('Could not migrate history');
+        }
       }
     }
+    // Android can append to legacy keys after startup. Cache only successful
+    // migrations, and revisit sources when their contents or ownership change.
+    _migratedHistory.addAll(sources);
   }
 
   Future<List<SavedAccount>> loadAll() =>
@@ -366,9 +394,13 @@ class Vault {
       _withIdentity(
         (p, identity) async => _ambiguous(accountKey, identity)
             ? []
-            : _readRows(
+            : _filterDeletedMessages(
                 p,
-                _messagesKey(_historyAccountKey(accountKey, identity)),
+                _historyAccountKey(accountKey, identity),
+                _readRows(
+                  p,
+                  _messagesKey(_historyAccountKey(accountKey, identity)),
+                ),
               ),
       );
 
@@ -381,13 +413,76 @@ class Vault {
     String accountKey,
     List<Map<String, dynamic>> incoming,
   ) => _withIdentity((p, identity) async {
-    final key = _messagesKey(_historyAccountKey(accountKey, identity));
-    final messages = _mergeMessages(
+    final owner = _historyAccountKey(accountKey, identity);
+    final key = _messagesKey(owner);
+    final merged = _mergeMessages(
       _readRows(p, key),
       incoming.where((row) => '${row['messageId'] ?? ''}'.isNotEmpty).toList(),
     );
+    final deleted = (p.getStringList(_deletedMessagesKey(owner)) ?? []).toSet();
+    var messages = merged;
+    if (deleted.isNotEmpty) {
+      final previousCount = deleted.length;
+      for (final row in merged) {
+        final identities = _messageIdentities(row);
+        if (identities.any(deleted.contains)) deleted.addAll(identities);
+      }
+      if (deleted.length != previousCount) {
+        await p.setStringList(_deletedMessagesKey(owner), deleted.toList());
+      }
+      messages = _filterDeletedMessages(p, owner, merged);
+    }
     await p.setString(key, jsonEncode(messages));
     return _ambiguous(accountKey, identity) ? [] : messages;
+  });
+
+  Set<String> _messageIdentities(Map<String, dynamic> row) => {
+    if ('${row['messageId'] ?? ''}'.isNotEmpty) 'id:${row['messageId']}',
+    for (final alias in (row['messageAliases'] as List? ?? const []))
+      if (alias is String && alias.isNotEmpty) 'id:$alias',
+    if ('${row['messageKey'] ?? ''}'.isNotEmpty) 'key:${row['messageKey']}',
+  };
+
+  List<Map<String, dynamic>> _filterDeletedMessages(
+    SharedPreferences p,
+    String accountKey,
+    List<Map<String, dynamic>> rows,
+  ) {
+    final deleted = (p.getStringList(_deletedMessagesKey(accountKey)) ?? [])
+        .toSet();
+    if (deleted.isEmpty) return rows;
+    return rows
+        .where((row) => !_messageIdentities(row).any(deleted.contains))
+        .toList();
+  }
+
+  /// Deletion stays on this device. Remember all known delivery identities so
+  /// history import and Jochen replay cannot restore a message the user removed.
+  Future<List<Map<String, dynamic>>> deleteMessages(
+    String accountKey,
+    Iterable<String> messageIds,
+  ) => _withIdentity((p, identity) async {
+    if (_ambiguous(accountKey, identity)) return [];
+    final owner = _historyAccountKey(accountKey, identity);
+    final selected = messageIds.where((id) => id.isNotEmpty).toSet();
+    final deleted = (p.getStringList(_deletedMessagesKey(owner)) ?? []).toSet();
+    final rows = _readRows(p, _messagesKey(owner));
+    for (final row in rows) {
+      if (selected.contains('${row['messageId']}') ||
+          (row['messageAliases'] as List? ?? const []).any(selected.contains)) {
+        deleted.addAll(_messageIdentities(row));
+      }
+    }
+    deleted.addAll(selected.map((id) => 'id:$id'));
+    // Persist tombstones first; a failed second write must not resurrect rows.
+    if (!await p.setStringList(_deletedMessagesKey(owner), deleted.toList())) {
+      throw StateError('Could not save message deletion');
+    }
+    final remaining = _filterDeletedMessages(p, owner, rows);
+    if (!await p.setString(_messagesKey(owner), jsonEncode(remaining))) {
+      throw StateError('Could not save messages');
+    }
+    return remaining;
   });
 
   List<Map<String, dynamic>> _mergeMessages(

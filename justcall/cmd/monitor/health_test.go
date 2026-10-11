@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -109,5 +110,39 @@ func TestAccountAliveStartupRejectsInvalidatedSessionImmediately(t *testing.T) {
 	defer cancel()
 	if err := waitForAccountAlive(ctx, client, failures, time.Minute); !errors.Is(err, arcl.ErrAccountAliveDisconnected) {
 		t.Fatalf("startup ignored invalidated account session: %v", err)
+	}
+}
+
+func TestExpiredRefreshCannotFallBackToCachedCredentialsDuringThrottle(t *testing.T) {
+	start := time.Now()
+	account := arcl.Account{PhoneLoginToken: "cached"}
+	calls := 0
+	credentials := routerCredentials{fetch: func(context.Context, arcl.Account) (string, error) {
+		calls++
+		return "", arcl.ErrCloudAuthenticationExpired
+	}}
+	for _, now := range []time.Time{start, start.Add(time.Second), start.Add(20 * time.Second)} {
+		_, err := credentials.refresh(context.Background(), &account, now)
+		if !errors.Is(err, arcl.ErrCloudAuthenticationExpired) {
+			t.Fatalf("expired authentication became retryable: %v", err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("throttled expiry made %d requests", calls)
+	}
+}
+
+func TestTerminalAccountLoginCodesDoNotClassifyNetworkOrUnknownRPCFailures(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("provider: %w", arcl.ErrAccountAliveDisconnected), "session_replaced"},
+		{fmt.Errorf("cloud: %w", arcl.ErrCloudAuthenticationExpired), "authentication_expired"},
+		{errors.New("socket EOF"), ""}, {errors.New("inner RPC status 393216"), ""}, {nil, ""},
+	} {
+		if actual := terminalAccountLoginCode(test.err); actual != test.code {
+			t.Fatalf("%v classified as %q", test.err, actual)
+		}
 	}
 }

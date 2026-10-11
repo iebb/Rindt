@@ -107,6 +107,8 @@
   "relogin": "Sign in again",
   "loginExpired": "Login expired",
   "routerOnline": "Voice connected",
+  "connectionConnected": "Connected",
+  "connectionDisconnected": "Disconnected",
   "routerConnecting": "Voice disconnected, connecting…",
   "routerOffline": "Voice disconnected",
   "callAvailable": "Calls available",
@@ -219,5 +221,39 @@
   "exportCallDiagnostics": "Export diagnostics",
   "callDiagnosticsLoadFailed": "Could not load diagnostics. Try again.",
   "callDiagnosticsChangeFailed": "Could not save the diagnostic setting. Try again.",
-  "callDiagnosticsExportFailed": "Could not export diagnostics. Try again."
+  "callDiagnosticsExportFailed": "Could not export diagnostics. Try again.",
+  "smsSelect": "Select",
+  "smsSelectAll": "Select All",
+  "smsDeselectAll": "Deselect All",
+  "smsDelete": "Delete",
+  "smsCopy": "Copy",
+  "smsSelectedCount": "{count} selected",
+  "@smsSelectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smsDeleteCount": "Delete {count} messages?",
+  "@smsDeleteCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smsDeleteLocalOnly": "These messages will be removed from this device.",
+  "smsDeleteFailed": "Could not delete messages. Please try again.",
+  "dialAreaCodeReminder": "Remember to include the local area code.",
+  "prepareOutgoingCall": "Prepare calls",
+  "preparingOutgoingCall": "Preparing calls…",
+  "outgoingReadyCountdown": "Ready to call. Return to server in {time}",
+  "@outgoingReadyCountdown": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }

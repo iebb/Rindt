@@ -161,9 +161,10 @@ class TelegramSink:
         with contextlib.suppress(Exception):
             await self.client.disconnect()
 
-    async def sms(self, event: dict[str, Any]) -> None:
+    async def sms(self, event: dict[str, Any]) -> bool:
         if not self.ready:
-            return
+            return False
+        delivered = True
         account = html.escape(str(event.get("account") or event.get("account_index", "Unknown account")))
         sender = html.escape(str(event.get("sender") or "Unknown sender"))
         text = html.escape(str(event.get("text") or ""))
@@ -173,6 +174,7 @@ class TelegramSink:
                     f"<b>Incoming SMS</b>\nAccount: <code>{account}</code>\nFrom: <code>{sender}</code>\n\n{text}",
                 )
             except RuntimeError:
+                delivered = False
                 log.warning("Telegram bot SMS notification failed")
         if self.config.notifications.message_telegram_user:
             try:
@@ -181,7 +183,9 @@ class TelegramSink:
                     f"收到短信\n账户：{html.unescape(account)}\n来自：{html.unescape(sender)}\n\n{html.unescape(text)}",
                 )
             except Exception:
+                delivered = False
                 log.warning("Telegram user SMS notification failed")
+        return delivered
 
     async def incoming_call(self, event: dict[str, Any]) -> None:
         if not self.ready:

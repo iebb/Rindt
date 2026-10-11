@@ -1,7 +1,7 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:rinkx/l10n/app_localizations.dart';
@@ -19,6 +19,9 @@ import 'theme_picker.dart';
 import 'jochen_settings_page.dart';
 import 'motion.dart';
 import 'server_reception.dart';
+import 'outgoing_preparation.dart';
+import '../voice/dial_number.dart';
+import 'sms_actions.dart';
 
 SavedAccount? _callAccount(AppState state) => state.voice.callAccountKey.isEmpty
     ? state.current
@@ -68,6 +71,7 @@ class _HomePageState extends State<HomePage> {
         CupertinoTabScaffold(
           controller: _tabs,
           tabBar: CupertinoTabBar(
+            border: null,
             backgroundColor: CupertinoColors.systemBackground.resolveFrom(
               context,
             ),
@@ -349,6 +353,9 @@ class _InboxTab extends StatefulWidget {
 class _InboxTabState extends State<_InboxTab> {
   final _search = TextEditingController();
   String? _accountKey;
+  bool _selecting = false;
+  bool _deleting = false;
+  final _selected = <String>{};
 
   @override
   void initState() {
@@ -365,12 +372,17 @@ class _InboxTabState extends State<_InboxTab> {
 
   void _accountChanged() {
     final accountKey = _currentAccountKey();
-    if (_accountKey == accountKey) return;
+    if (_accountKey == accountKey) {
+      _selected.retainAll(smsIds(widget.state.records));
+      return;
+    }
     _accountKey = accountKey;
+    _selecting = false;
+    _selected.clear();
     _search.clear();
   }
 
-  void _searchChanged() => setState(() {});
+  void _searchChanged() => setState(_selected.clear);
 
   @override
   void dispose() {
@@ -397,6 +409,79 @@ class _InboxTabState extends State<_InboxTab> {
     );
   }
 
+  void _toggleSelection(Set<String> ids) => setState(() {
+    if (ids.every(_selected.contains)) {
+      _selected.removeAll(ids);
+    } else {
+      _selected.addAll(ids);
+    }
+  });
+
+  Future<void> _delete(Set<String> ids, {bool confirm = false}) async {
+    final owner = _accountKey;
+    if (owner == null || ids.isEmpty || _deleting) return;
+    setState(() => _deleting = true);
+    try {
+      if ((confirm || ids.length > 1) &&
+          !await confirmSmsDeletion(context, ids.length)) {
+        return;
+      }
+      if (!mounted || _accountKey != owner) return;
+      await widget.state.deleteMessages(owner, ids);
+      if (mounted && _accountKey == owner) {
+        setState(() => _selected.removeAll(ids));
+      }
+    } catch (_) {
+      if (mounted) widget.state.flash(L10n.of(context).smsDeleteFailed);
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  Future<void> _showMessageActions(
+    Set<String> ids,
+    Map<String, dynamic>? message,
+  ) async {
+    final l10n = L10n.of(context);
+    final owner = _accountKey;
+    final action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (context) => CupertinoActionSheet(
+        actions: [
+          if (message != null)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(context, 'copy'),
+              child: Text(l10n.smsCopy),
+            ),
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(context, 'select'),
+            child: Text(l10n.smsSelect),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(context, 'delete'),
+            child: Text(l10n.smsDelete),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.cancel),
+        ),
+      ),
+    );
+    if (!mounted || owner != _accountKey) return;
+    if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text: '${message?['text'] ?? ''}'));
+    } else if (action == 'select') {
+      setState(() {
+        _selecting = true;
+        _selected.addAll(ids.intersection(smsIds(widget.state.records)));
+      });
+    } else if (action == 'delete') {
+      await _delete(ids);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
@@ -414,6 +499,7 @@ class _InboxTabState extends State<_InboxTab> {
                         .toList()
               ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
         final itemCount = query.isEmpty ? threads.length : matches.length;
+        final visibleIds = smsIds(query.isEmpty ? state.records : matches);
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
             backgroundColor: CupertinoColors.systemBackground.resolveFrom(
@@ -421,155 +507,278 @@ class _InboxTabState extends State<_InboxTab> {
             ),
             automaticBackgroundVisibility: false,
             transitionBetweenRoutes: false,
-            leading: _AccountSwitcher(state: state),
+            leading: _selecting
+                ? CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: () => setState(() {
+                      _selecting = false;
+                      _selected.clear();
+                    }),
+                    child: Text(l10n.cancel),
+                  )
+                : _AccountSwitcher(state: state),
             middle: Text(l10n.messages),
-            trailing: _SyncBadge(state: state),
+            trailing: supportsIosBackend
+                ? _selecting
+                      ? CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: visibleIds.isEmpty
+                              ? null
+                              : () => _toggleSelection(visibleIds),
+                          child: Text(
+                            visibleIds.isNotEmpty &&
+                                    visibleIds.every(_selected.contains)
+                                ? l10n.smsDeselectAll
+                                : l10n.smsSelectAll,
+                          ),
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _SyncBadge(state: state),
+                            CupertinoButton(
+                              padding: const EdgeInsets.only(left: 8),
+                              onPressed: itemCount == 0
+                                  ? null
+                                  : () => setState(() => _selecting = true),
+                              child: Text(l10n.smsSelect),
+                            ),
+                          ],
+                        )
+                : _SyncBadge(state: state),
           ),
           child: SafeArea(
             top: false,
             bottom: false,
             child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: CupertinoSearchTextField(
-                    controller: _search,
-                    placeholder: l10n.searchMessages,
-                    onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                  ),
-                ),
                 Expanded(
-                  child: itemCount == 0
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  query.isEmpty
-                                      ? CupertinoIcons.chat_bubble_2
-                                      : CupertinoIcons.search,
-                                  size: 36,
-                                  color: CupertinoColors.systemGrey.resolveFrom(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: itemCount == 0
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(32),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        query.isEmpty
+                                            ? CupertinoIcons.chat_bubble_2
+                                            : CupertinoIcons.search,
+                                        size: 36,
+                                        color: CupertinoColors.systemGrey
+                                            .resolveFrom(context),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        query.isEmpty
+                                            ? l10n.noMessages
+                                            : l10n.noSearchResults,
+                                      ),
+                                      if (query.isEmpty) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          l10n.noMessagesHint,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: CupertinoColors
+                                                .secondaryLabel
+                                                .resolveFrom(context),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                padding: const EdgeInsets.only(
+                                  top: 72,
+                                  bottom: 8,
+                                ),
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                itemCount: itemCount,
+                                separatorBuilder: (_, _) => Container(
+                                  height: 0.5,
+                                  color: CupertinoColors.separator.resolveFrom(
                                     context,
                                   ),
+                                  margin: const EdgeInsets.only(left: 76),
                                 ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  query.isEmpty
-                                      ? l10n.noMessages
-                                      : l10n.noSearchResults,
-                                ),
-                                if (query.isEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    l10n.noMessagesHint,
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: CupertinoColors.secondaryLabel
-                                          .resolveFrom(context),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        )
-                      : ListView.separated(
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
-                          itemCount: itemCount,
-                          separatorBuilder: (_, _) => Container(
-                            height: 0.5,
-                            color: CupertinoColors.separator.resolveFrom(
-                              context,
-                            ),
-                            margin: const EdgeInsets.only(left: 76),
-                          ),
-                          itemBuilder: (context, i) {
-                            final message = query.isEmpty ? null : matches[i];
-                            final thread = message == null
-                                ? threads[i]
-                                : _threadForMessage(message);
-                            return CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              onPressed: () => _openThread(
-                                thread,
-                                messageId: message == null
-                                    ? null
-                                    : '${message['messageId'] ?? ''}',
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  12,
-                                  16,
-                                  12,
-                                ),
-                                child: Row(
-                                  children: [
-                                    _PhoneAvatar(label: thread.title),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
+                                itemBuilder: (context, i) {
+                                  final message = query.isEmpty
+                                      ? null
+                                      : matches[i];
+                                  final thread = message == null
+                                      ? threads[i]
+                                      : _threadForMessage(message);
+                                  final ids = smsIds(
+                                    message == null
+                                        ? state.records.where(
+                                            (row) =>
+                                                '${row['userId']}' ==
+                                                thread.userId,
+                                          )
+                                        : [message],
+                                  );
+                                  final row = CupertinoButton(
+                                    padding: EdgeInsets.zero,
+                                    onPressed: _selecting
+                                        ? () => _toggleSelection(ids)
+                                        : () => _openThread(
+                                            thread,
+                                            messageId: message == null
+                                                ? null
+                                                : '${message['messageId'] ?? ''}',
+                                          ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        12,
+                                        16,
+                                        12,
+                                      ),
+                                      child: Row(
                                         children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  thread.title,
-                                                  maxLines: 1,
+                                          if (_selecting)
+                                            SmsSelectionMark(
+                                              selected:
+                                                  ids.isNotEmpty &&
+                                                  ids.every(_selected.contains),
+                                            ),
+                                          _PhoneAvatar(label: thread.title),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Row(
+                                                  children: [
+                                                    Expanded(
+                                                      child: Text(
+                                                        thread.title,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: CupertinoColors
+                                                              .label
+                                                              .resolveFrom(
+                                                                context,
+                                                              ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Text(
+                                                      _shortTime(
+                                                        context,
+                                                        thread.time,
+                                                      ),
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        color: CupertinoColors
+                                                            .secondaryLabel
+                                                            .resolveFrom(
+                                                              context,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  _messagePreview(
+                                                    thread.preview,
+                                                    query,
+                                                  ),
+                                                  maxLines: query.isEmpty
+                                                      ? 1
+                                                      : 2,
                                                   overflow:
                                                       TextOverflow.ellipsis,
                                                   style: TextStyle(
-                                                    fontWeight: FontWeight.w600,
-                                                    color: CupertinoColors.label
+                                                    color: CupertinoColors
+                                                        .secondaryLabel
                                                         .resolveFrom(context),
                                                   ),
                                                 ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Text(
-                                                _shortTime(
-                                                  context,
-                                                  thread.time,
-                                                ),
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: CupertinoColors
-                                                      .secondaryLabel
-                                                      .resolveFrom(context),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            _messagePreview(
-                                              thread.preview,
-                                              query,
-                                            ),
-                                            maxLines: query.isEmpty ? 1 : 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: CupertinoColors
-                                                  .secondaryLabel
-                                                  .resolveFrom(context),
+                                              ],
                                             ),
                                           ),
                                         ],
                                       ),
                                     ),
-                                  ],
+                                  );
+                                  if (!supportsIosBackend) return row;
+                                  return SmsSwipeDelete(
+                                    identity:
+                                        '$_accountKey:${message == null ? 'thread:${thread.userId}' : 'message:${message['messageId']}'}',
+                                    enabled: !_selecting && !_deleting,
+                                    onDelete: () => _delete(ids),
+                                    child: GestureDetector(
+                                      onLongPress: _selecting || _deleting
+                                          ? null
+                                          : () => _showMessageActions(
+                                              ids,
+                                              message,
+                                            ),
+                                      child: row,
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                      Positioned(
+                        top: 12,
+                        left: 16,
+                        right: 16,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(24),
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                            child: CupertinoSearchTextField(
+                              controller: _search,
+                              placeholder: l10n.searchMessages,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 13,
+                              ),
+                              prefixInsets: const EdgeInsets.only(left: 16),
+                              suffixInsets: const EdgeInsets.only(right: 12),
+                              decoration: BoxDecoration(
+                                color: CupertinoColors.systemGrey6
+                                    .resolveFrom(context)
+                                    .withValues(alpha: 0.65),
+                                borderRadius: BorderRadius.circular(24),
+                                border: Border.all(
+                                  color: CupertinoColors.separator
+                                      .resolveFrom(context)
+                                      .withValues(alpha: 0.12),
+                                  width: 0.5,
                                 ),
                               ),
-                            );
-                          },
+                              onSubmitted: (_) =>
+                                  FocusScope.of(context).unfocus(),
+                            ),
+                          ),
                         ),
+                      ),
+                    ],
+                  ),
                 ),
+                if (_selecting)
+                  SmsDeleteBar(
+                    count: _selected.length,
+                    busy: _deleting,
+                    onDelete: () => _delete(Set.of(_selected), confirm: true),
+                  ),
               ],
             ),
           ),
@@ -624,6 +833,9 @@ class _ThreadPage extends StatefulWidget {
 
 class _ThreadPageState extends State<_ThreadPage> {
   bool _closing = false;
+  bool _selecting = false;
+  bool _deleting = false;
+  final _selected = <String>{};
   final _messageAnchor = GlobalKey();
 
   @override
@@ -642,7 +854,7 @@ class _ThreadPageState extends State<_ThreadPage> {
         if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
       });
     } else if (mounted) {
-      setState(() {});
+      setState(() => _selected.retainAll(smsIds(widget.state.records)));
     }
   }
 
@@ -652,36 +864,117 @@ class _ThreadPageState extends State<_ThreadPage> {
     super.dispose();
   }
 
-  Widget _messageBubble(BuildContext context, Map<String, dynamic> row) =>
-      Align(
-        key: ValueKey(row['messageId']),
-        alignment: Alignment.centerLeft,
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.78,
+  Future<void> _delete(Set<String> ids, {bool confirm = false}) async {
+    if (ids.isEmpty || _deleting || _closing) return;
+    setState(() => _deleting = true);
+    try {
+      if (confirm && !await confirmSmsDeletion(context, ids.length)) return;
+      if (!mounted || _closing) return;
+      await widget.state.deleteMessages(widget.accountKey, ids);
+      if (mounted) setState(() => _selected.removeAll(ids));
+    } catch (_) {
+      if (mounted) widget.state.flash(L10n.of(context).smsDeleteFailed);
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  void _toggleMessage(String id) => setState(() {
+    if (!_selected.remove(id)) _selected.add(id);
+  });
+
+  Future<void> _messageActions(Map<String, dynamic> row) async {
+    final text = '${row['text'] ?? ''}';
+    unawaited(HapticFeedback.selectionClick());
+    if (!supportsIosBackend) {
+      await Clipboard.setData(ClipboardData(text: text));
+      return;
+    }
+    final l10n = L10n.of(context);
+    final action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (context) => CupertinoActionSheet(
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(context, 'copy'),
+            child: Text(l10n.smsCopy),
           ),
-          decoration: BoxDecoration(
-            color: CupertinoColors.systemGrey5.resolveFrom(context),
-            borderRadius: BorderRadius.circular(18),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(context, 'delete'),
+            child: Text(l10n.smsDelete),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SelectableText('${row['text'] ?? ''}'),
-              const SizedBox(height: 4),
-              Text(
-                _shortTime(context, _messageTime(row)),
-                style: TextStyle(
-                  fontSize: 11,
-                  color: CupertinoColors.secondaryLabel.resolveFrom(context),
-                ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.cancel),
+        ),
+      ),
+    );
+    if (!mounted || _closing) return;
+    if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text: text));
+    } else if (action == 'delete') {
+      await _delete({'${row['messageId'] ?? ''}'});
+    }
+  }
+
+  Widget _messageBubble(BuildContext context, Map<String, dynamic> row) {
+    final id = '${row['messageId'] ?? ''}';
+    final bubble = Align(
+      key: ValueKey(id),
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        constraints: BoxConstraints(
+          maxWidth:
+              MediaQuery.of(context).size.width * (_selecting ? 0.7 : 0.78),
+        ),
+        decoration: BoxDecoration(
+          color: CupertinoColors.systemGrey5.resolveFrom(context),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${row['text'] ?? ''}'),
+            const SizedBox(height: 4),
+            Text(
+              _shortTime(context, _messageTime(row)),
+              style: TextStyle(
+                fontSize: 11,
+                color: CupertinoColors.secondaryLabel.resolveFrom(context),
               ),
-            ],
-          ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (_selecting) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _toggleMessage(id),
+        child: Row(
+          children: [
+            SmsSelectionMark(selected: _selected.contains(id)),
+            Expanded(child: bubble),
+          ],
         ),
       );
+    }
+    final interactiveBubble = GestureDetector(
+      onLongPress: _deleting || _closing ? null : () => _messageActions(row),
+      child: bubble,
+    );
+    if (!supportsIosBackend) return interactiveBubble;
+    return SmsSwipeDelete(
+      identity: '${widget.accountKey}:$id',
+      enabled: !_deleting && !_closing,
+      onDelete: () => _delete({id}),
+      child: interactiveBubble,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -708,29 +1001,77 @@ class _ThreadPageState extends State<_ThreadPage> {
         backgroundColor: CupertinoColors.systemBackground.resolveFrom(context),
         automaticBackgroundVisibility: false,
         transitionBetweenRoutes: false,
+        leading: _selecting
+            ? CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: () => setState(() {
+                  _selecting = false;
+                  _selected.clear();
+                }),
+                child: Text(L10n.of(context).cancel),
+              )
+            : null,
         middle: Text(thread.title),
+        trailing: supportsIosBackend
+            ? CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: rows.isEmpty
+                    ? null
+                    : () => setState(() {
+                        if (!_selecting) {
+                          _selecting = true;
+                        } else {
+                          final ids = smsIds(rows);
+                          if (ids.every(_selected.contains)) {
+                            _selected.clear();
+                          } else {
+                            _selected.addAll(ids);
+                          }
+                        }
+                      }),
+                child: Text(
+                  !_selecting
+                      ? L10n.of(context).smsSelect
+                      : _selected.length == rows.length
+                      ? L10n.of(context).smsDeselectAll
+                      : L10n.of(context).smsSelectAll,
+                ),
+              )
+            : null,
       ),
-      child: CustomScrollView(
-        center: _messageAnchor,
-        slivers: [
-          if (anchorIndex > 0)
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverList.builder(
-                itemCount: anchorIndex,
-                itemBuilder: (context, i) =>
-                    _messageBubble(context, rows[anchorIndex - i - 1]),
-              ),
-            ),
-          SliverPadding(
-            key: _messageAnchor,
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-            sliver: SliverList.builder(
-              itemCount: rows.length - anchorIndex,
-              itemBuilder: (context, i) =>
-                  _messageBubble(context, rows[anchorIndex + i]),
+      child: Column(
+        children: [
+          Expanded(
+            child: CustomScrollView(
+              center: _messageAnchor,
+              slivers: [
+                if (anchorIndex > 0)
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverList.builder(
+                      itemCount: anchorIndex,
+                      itemBuilder: (context, i) =>
+                          _messageBubble(context, rows[anchorIndex - i - 1]),
+                    ),
+                  ),
+                SliverPadding(
+                  key: _messageAnchor,
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                  sliver: SliverList.builder(
+                    itemCount: rows.length - anchorIndex,
+                    itemBuilder: (context, i) =>
+                        _messageBubble(context, rows[anchorIndex + i]),
+                  ),
+                ),
+              ],
             ),
           ),
+          if (_selecting)
+            SmsDeleteBar(
+              count: _selected.length,
+              busy: _deleting,
+              onDelete: () => _delete(Set.of(_selected), confirm: true),
+            ),
         ],
       ),
     );
@@ -747,6 +1088,7 @@ class _VoiceTab extends StatefulWidget {
 
 class _VoiceTabState extends State<_VoiceTab> {
   final number = TextEditingController();
+  final _numberFocus = FocusNode();
 
   @override
   void initState() {
@@ -760,6 +1102,7 @@ class _VoiceTabState extends State<_VoiceTab> {
   void dispose() {
     number.removeListener(_numberChanged);
     number.dispose();
+    _numberFocus.dispose();
     super.dispose();
   }
 
@@ -773,9 +1116,19 @@ class _VoiceTabState extends State<_VoiceTab> {
     final selection = number.selection;
     final start = selection.isValid ? selection.start : number.text.length;
     final end = selection.isValid ? selection.end : number.text.length;
-    number.value = TextEditingValue(
-      text: number.text.replaceRange(start, end, digit),
-      selection: TextSelection.collapsed(offset: start + digit.length),
+    _editNumber(start, end, digit);
+  }
+
+  void _editNumber(int start, int end, String text) {
+    _numberFocus.requestFocus();
+    Actions.invoke(
+      _numberFocus.context!,
+      ReplaceTextIntent(
+        number.value,
+        text,
+        TextRange(start: start, end: end),
+        SelectionChangedCause.keyboard,
+      ),
     );
   }
 
@@ -785,24 +1138,15 @@ class _VoiceTabState extends State<_VoiceTab> {
     final start = selection.isValid ? selection.start : number.text.length;
     final end = selection.isValid ? selection.end : number.text.length;
     if (start != end) {
-      number.value = TextEditingValue(
-        text: number.text.replaceRange(start, end, ''),
-        selection: TextSelection.collapsed(offset: start),
-      );
+      _editNumber(start, end, '');
       return;
     }
     if (start <= 0) return;
-    number.value = TextEditingValue(
-      text: number.text.replaceRange(start - 1, start, ''),
-      selection: TextSelection.collapsed(offset: start - 1),
-    );
+    _editNumber(start - 1, start, '');
   }
 
   void _useHistory(String value) {
-    number.value = TextEditingValue(
-      text: value,
-      selection: TextSelection.collapsed(offset: value.length),
-    );
+    _editNumber(0, number.text.length, value);
   }
 
   void _showHistory() {
@@ -850,13 +1194,25 @@ class _VoiceTabState extends State<_VoiceTab> {
                 ? OutgoingAccountButton(state: state)
                 : _AccountSwitcher(state: state),
             middle: Text(l10n.voice),
-            trailing: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: _showHistory,
-              child: Icon(
-                CupertinoIcons.clock,
-                semanticLabel: l10n.callHistory,
-              ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _DialConnectionStatus(
+                  state: state,
+                  status: router,
+                  canCall: canCall,
+                  compact: true,
+                ),
+                const SizedBox(width: 12),
+                CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: _showHistory,
+                  child: Icon(
+                    CupertinoIcons.clock,
+                    semanticLabel: l10n.callHistory,
+                  ),
+                ),
+              ],
             ),
           ),
           child: SafeArea(
@@ -878,27 +1234,65 @@ class _VoiceTabState extends State<_VoiceTab> {
                       ),
                     )
                   else
-                    CupertinoTextField(
-                      controller: number,
-                      placeholder: l10n.enterNumber,
-                      readOnly: !supportsIosBackend,
-                      keyboardType: supportsIosBackend
-                          ? TextInputType.none
-                          : null,
-                      showCursor: true,
+                    Row(
+                      children: [
+                        const SizedBox(width: 44),
+                        Expanded(
+                          child: ShaderMask(
+                            blendMode: BlendMode.dstIn,
+                            shaderCallback: (bounds) => const LinearGradient(
+                              colors: [
+                                Color(0x00FFFFFF),
+                                Color(0xFFFFFFFF),
+                                Color(0xFFFFFFFF),
+                                Color(0x00FFFFFF),
+                              ],
+                              stops: [0, 0.04, 0.96, 1],
+                            ).createShader(bounds),
+                            child: CupertinoTextField(
+                              controller: number,
+                              focusNode: _numberFocus,
+                              placeholder: l10n.enterNumber,
+                              readOnly: !supportsIosBackend,
+                              keyboardType: TextInputType.none,
+                              showCursor: true,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 30,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              decoration: null,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 44,
+                          child: Semantics(
+                            label: l10n.deleteDigit,
+                            button: true,
+                            child: CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: voice.inCall ? null : _backspace,
+                              onLongPress: voice.inCall ? null : number.clear,
+                              child: const Icon(CupertinoIcons.delete_left),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (supportsIosBackend &&
+                      !voice.inCall &&
+                      needsMainlandAreaCode(
+                        number.text,
+                        countryCode: account?.countryCode ?? '86',
+                      ))
+                    Text(
+                      l10n.dialAreaCodeReminder,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      decoration: null,
-                      suffix: Semantics(
-                        label: l10n.deleteDigit,
-                        button: true,
-                        child: CupertinoButton(
-                          padding: EdgeInsets.zero,
-                          onPressed: voice.inCall ? null : _backspace,
-                          child: const Icon(CupertinoIcons.delete_left),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: CupertinoColors.destructiveRed.resolveFrom(
+                          context,
                         ),
                       ),
                     ),
@@ -917,7 +1311,7 @@ class _VoiceTabState extends State<_VoiceTab> {
                         ),
                       ),
                     )
-                  else
+                  else if (supportsIosBackend)
                     _DialConnectionStatus(
                       state: state,
                       status: router,
@@ -1165,11 +1559,13 @@ class _DialConnectionStatus extends StatelessWidget {
     required this.state,
     required this.status,
     required this.canCall,
+    this.compact = false,
   });
 
   final AppState state;
   final RouterAccountStatus status;
   final bool canCall;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1183,6 +1579,65 @@ class _DialConnectionStatus extends StatelessWidget {
     final account = state.outgoingAccount;
     final needsRestore =
         account != null && state.accountNeedsServerRestore(account);
+    if (compact) {
+      final connected = state.usesIosBackend
+          ? state.iosBackend.connected
+          : status.online && state.voice.loggedIn;
+      return CupertinoButton(
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(0, 44),
+        onPressed:
+            state.usesIosBackend ||
+                account == null ||
+                (connected && !expired && !needsSync) ||
+                state.accountActionsBlocked ||
+                (status.connecting && !expired && !needsSync)
+            ? null
+            : expired
+            ? () => state.beginRelogin(account)
+            : needsSync
+            ? () => Navigator.of(context).push(
+                CupertinoPageRoute<void>(
+                  builder: (_) => JochenSettingsPage(state: state),
+                ),
+              )
+            : () => state.connectVoice(account),
+        child: Text(
+          connected ? l10n.connectionConnected : l10n.connectionDisconnected,
+          style: TextStyle(
+            fontSize: 13,
+            color: connected
+                ? CupertinoColors.activeGreen.resolveFrom(context)
+                : CupertinoColors.secondaryLabel.resolveFrom(context),
+          ),
+        ),
+      );
+    }
+    if (state.usesIosBackend && account != null && !expired && !needsSync) {
+      if (state.preparingOutgoing(account)) {
+        return Row(
+          children: [
+            const CupertinoActivityIndicator(radius: 7),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.preparingOutgoingCall,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        );
+      }
+      final deadline = state.iosBackend.outgoingReadyUntil(account.e164);
+      if (deadline != null) {
+        return OutgoingReadyStatus(
+          state: state,
+          account: account,
+          deadline: deadline,
+        );
+      }
+    }
+
     final checkServer =
         state.usesIosBackend &&
         !state.iosBackend.connected &&
@@ -1234,7 +1689,7 @@ class _DialConnectionStatus extends StatelessWidget {
                 color: CupertinoColors.secondaryLabel.resolveFrom(context),
               ),
             ),
-          if (needsRestore || !connected)
+          if (needsRestore || !connected || state.canPrepareOutgoing)
             Wrap(
               spacing: 16,
               children: [
@@ -1255,9 +1710,19 @@ class _DialConnectionStatus extends StatelessWidget {
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
+                if (state.canPrepareOutgoing)
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: state.prepareOutgoing,
+                    child: Text(
+                      l10n.prepareOutgoingCall,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
                 if (needsRestore && connected)
                   ServerReceptionButton(state: state, account: account)
                 else if (!needsRestore &&
+                    !state.canPrepareOutgoing &&
                     state.canTakeOverAccountLocally(account))
                   CupertinoButton(
                     padding: EdgeInsets.zero,
@@ -1355,44 +1820,45 @@ class _DialRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Row(
-    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
     children: [
       for (final key in keys)
-        GestureDetector(
-          onLongPress: key.$1 == '0' ? onLongPressZero : null,
+        Expanded(
           child: CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => onPressed(key.$1),
-            child: Container(
-              width: keySize,
-              height: keySize,
-              decoration: BoxDecoration(
-                color: CupertinoColors.systemGrey5.resolveFrom(context),
-                shape: BoxShape.circle,
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    key.$1,
-                    style: TextStyle(
-                      fontSize: 30,
-                      height: 1,
-                      color: CupertinoColors.label.resolveFrom(context),
-                    ),
-                  ),
-                  if (key.$2.isNotEmpty)
+            onLongPress: key.$1 == '0' ? onLongPressZero : null,
+            child: Center(
+              child: Container(
+                width: keySize,
+                height: keySize,
+                decoration: BoxDecoration(
+                  color: CupertinoColors.systemGrey5.resolveFrom(context),
+                  shape: BoxShape.circle,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
                     Text(
-                      key.$2,
+                      key.$1,
                       style: TextStyle(
-                        fontSize: 10,
-                        letterSpacing: 1.5,
-                        color: CupertinoColors.secondaryLabel.resolveFrom(
-                          context,
-                        ),
+                        fontSize: 30,
+                        height: 1,
+                        color: CupertinoColors.label.resolveFrom(context),
                       ),
                     ),
-                ],
+                    if (key.$2.isNotEmpty)
+                      Text(
+                        key.$2,
+                        style: TextStyle(
+                          fontSize: 10,
+                          letterSpacing: 1.5,
+                          color: CupertinoColors.secondaryLabel.resolveFrom(
+                            context,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1481,6 +1947,12 @@ class _AccountsTab extends StatelessWidget {
                     children: [
                       for (final account in s.accounts)
                         CupertinoListTile(
+                          padding: const EdgeInsetsDirectional.fromSTEB(
+                            20,
+                            10,
+                            14,
+                            10,
+                          ),
                           leading: _AccountAvatar(account: account, size: 36),
                           title: Text(
                             account.display,
@@ -1811,7 +2283,7 @@ Future<void> _setParking(
   L10n l10n,
 ) async {
   final manualRoaming = on && state.requiresManualRoaming;
-  if (on && (manualRoaming || !account.trusted)) {
+  if (on && !account.trusted) {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
@@ -1903,6 +2375,17 @@ class _PhoneAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (supportsIosBackend) {
+      return ClipOval(
+        child: Image.asset(
+          'assets/images/default_call_avatar.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+        ),
+      );
+    }
     final text = label.replaceAll(RegExp(r'\D'), '');
     final initials = text.length >= 2
         ? text.substring(text.length - 2)

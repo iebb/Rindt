@@ -56,7 +56,7 @@ func main() {
 	heartbeatInterval := flag.Duration("keepalive-interval", 30*time.Second, "account session heartbeat interval")
 	heartbeatTimeout := flag.Duration("keepalive-timeout", 15*time.Second, "heartbeat and AccountAlive outage timeout before reconnecting")
 	ownershipPath := flag.String("ownership-state", "", "persisted mobile account ownership JSON")
-	yieldOnDisconnect := flag.Bool("yield-on-disconnect", false, "pause when provider explicitly replaces the account session")
+	yieldOnDisconnect := flag.Bool("yield-on-disconnect", true, "pause when provider explicitly replaces the account session")
 	flag.Parse()
 	if *heartbeatInterval < time.Second || *heartbeatTimeout < time.Second {
 		fatal(errors.New("keepalive interval and timeout must be at least one second"))
@@ -85,6 +85,7 @@ func main() {
 			log.Printf("encode event: %v", err)
 		}
 	}
+	initialAuthExpired := make(map[int]bool)
 	for index := range accounts {
 		if *accountIndex >= 0 && index != *accountIndex {
 			continue
@@ -94,12 +95,15 @@ func main() {
 		authRefreshErr := arcl.RefreshHTTPTokenSession(ctx, accounts[index].HTTPToken)
 		cancel()
 		emit(authenticationEvent(index, authRefreshErr))
+		initialAuthExpired[index] = errors.Is(authRefreshErr, arcl.ErrCloudAuthenticationExpired)
 		if authRefreshErr != nil {
 			log.Printf("account %d: JegoTrip authentication refresh failed: %v", index, publicError(authRefreshErr))
 		} else {
 			log.Printf("account %d: JegoTrip authentication refreshed", index)
 		}
-		go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil, emit)
+		if !errors.Is(authRefreshErr, arcl.ErrCloudAuthenticationExpired) {
+			go maintainHTTPTokenSession(index, accounts[index].HTTPToken, authRefreshErr == nil, emit)
+		}
 
 	}
 	commands := make([]chan monitorCommand, len(accounts))
@@ -120,9 +124,14 @@ func main() {
 		_, initiallyPaused := pausedAccounts[accountNumber(account)]
 		credentials := routerCredentials{fetch: arcl.RefreshPhoneLoginToken}
 		reconnecting := false
+		startupAuthenticationExpired := initialAuthExpired[index]
 		run := func(ctx context.Context, commands chan monitorCommand, onReady func()) error {
 			emit(connectionAttemptEvent(index, reconnecting))
 			reconnecting = true
+			if startupAuthenticationExpired {
+				startupAuthenticationExpired = false
+				return arcl.ErrCloudAuthenticationExpired
+			}
 			refreshCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			refreshed, err := credentials.refresh(refreshCtx, &account, time.Now())
 			cancel()
@@ -134,6 +143,9 @@ func main() {
 			}
 			if err != nil {
 				log.Printf("account %d: Router token refresh failed: %v", index, publicError(err))
+				if errors.Is(err, arcl.ErrCloudAuthenticationExpired) {
+					return err
+				}
 			}
 			return monitorAccountContext(ctx, true, index, account, *caPath, *endpoint, uint32(*routerID), *heartbeatInterval, *heartbeatTimeout, commands, func() {
 				onReady()
@@ -152,7 +164,14 @@ func main() {
 				}
 			}, emit)
 		}
-		go runAccountOwnership(context.Background(), index, initiallyPaused, *yieldOnDisconnect, commands[index], run, emit)
+		verify := func(ctx context.Context) error {
+			startupAuthenticationExpired = false
+			credentials.nextRefresh = time.Time{}
+			_, err := credentials.refresh(ctx, &account, time.Now())
+			emit(authenticationEvent(index, err))
+			return err
+		}
+		go runAccountOwnership(context.Background(), index, initiallyPaused, *yieldOnDisconnect, commands[index], run, emit, verify)
 	}
 	select {}
 }
@@ -203,8 +222,7 @@ func maintainHTTPTokenSession(index int, token string, initialSucceeded bool, em
 		}
 		log.Printf("account %d: JegoTrip authentication refresh failed: %v", index, publicError(err))
 		if errors.Is(err, arcl.ErrCloudAuthenticationExpired) {
-			delay = 6 * time.Hour
-			continue
+			return
 		}
 		delay = retryDelays[min(retry, len(retryDelays)-1)]
 		retry++

@@ -248,32 +248,54 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     return l.routerOffline;
   }
 
-  Widget _accountSubtitle(SavedAccount account) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(account.e164),
-      Text(
-        _accountStatus(account),
-        style: TextStyle(
-          color: widget.state.accountNeedsRelogin(account)
-              ? CupertinoColors.destructiveRed.resolveFrom(context)
-              : CupertinoColors.secondaryLabel.resolveFrom(context),
+  Widget _statusLabel(String text, {required bool ready, TextStyle? style}) {
+    if (!ready) return Text(text, style: style);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          CupertinoIcons.check_mark_circled_solid,
+          size: 15,
+          color: CupertinoColors.systemGreen.resolveFrom(context),
         ),
-      ),
-      if (serverReceptionHint(
-        widget.state,
-        account,
-        L10n.of(context),
-      ).isNotEmpty)
-        Text(
-          serverReceptionHint(widget.state, account, L10n.of(context)),
+        const SizedBox(width: 5),
+        Flexible(child: Text(text, style: style)),
+      ],
+    );
+  }
+
+  Widget _accountSubtitle(SavedAccount account) {
+    final status = _accountStatus(account);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(account.e164),
+        _statusLabel(
+          status,
+          ready:
+              widget.state.iosBackend.connected &&
+              status == L10n.of(context).serverReceptionReady,
           style: TextStyle(
-            fontSize: 12,
-            color: CupertinoColors.secondaryLabel.resolveFrom(context),
+            color: widget.state.accountNeedsRelogin(account)
+                ? CupertinoColors.destructiveRed.resolveFrom(context)
+                : CupertinoColors.secondaryLabel.resolveFrom(context),
           ),
         ),
-    ],
-  );
+        if (serverReceptionHint(
+          widget.state,
+          account,
+          L10n.of(context),
+        ).isNotEmpty)
+          Text(
+            serverReceptionHint(widget.state, account, L10n.of(context)),
+            style: TextStyle(
+              fontSize: 12,
+              color: CupertinoColors.secondaryLabel.resolveFrom(context),
+            ),
+          ),
+      ],
+    );
+  }
 
   @override
   void dispose() {
@@ -300,6 +322,9 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
         url != backend.url ||
         _token.text.trim() != backend.token ||
         _callkit != backend.callkitEnabled;
+    final uploadIsPrimary = canUpload && backend.configured && !changed;
+    final showPrimary =
+        !backend.configured || widget.signIn || changed || uploadIsPrimary;
     final status = switch (backend.connectionState) {
       'connected' => l.jochenConnected,
       'connecting' || 'reconnecting' => l.jochenConnecting,
@@ -362,7 +387,12 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                             }.contains(backend.errorCode)
                         ? Text(_errorText(backend.errorCode))
                         : null,
-                    additionalInfo: Text(status),
+                    additionalInfo: _statusLabel(
+                      status,
+                      ready:
+                          backend.connected &&
+                          backend.connectionState == 'connected',
+                    ),
                     trailing:
                         !backend.connected &&
                             !{
@@ -446,31 +476,50 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                   ),
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: CupertinoButton.filled(
+            if (showPrimary)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: CupertinoButton.filled(
+                  onPressed: actionBlocked
+                      ? null
+                      : () => _connect(
+                          upload: uploadIsPrimary,
+                          saveSettings:
+                              backend.configured && changed && !widget.signIn,
+                        ),
+                  child: _busy
+                      ? const CupertinoActivityIndicator(
+                          color: CupertinoColors.white,
+                        )
+                      : Text(
+                          !backend.configured || widget.signIn
+                              ? l.jochenLogin
+                              : changed
+                              ? l.jochenSave
+                              : l.jochenUpload,
+                        ),
+                ),
+              ),
+            if (backend.configured && !widget.signIn && !changed)
+              CupertinoButton(
                 onPressed: actionBlocked
                     ? null
-                    : () => _connect(
-                        syncAccounts:
-                            backend.configured && !changed && !widget.signIn,
-                        saveSettings:
-                            backend.configured && changed && !widget.signIn,
-                      ),
-                child: _busy
-                    ? const CupertinoActivityIndicator(
-                        color: CupertinoColors.white,
-                      )
-                    : Text(
-                        !backend.configured || widget.signIn
-                            ? l.jochenLogin
-                            : changed
-                            ? l.jochenSave
-                            : l.jochenSyncServerAccounts,
-                      ),
+                    : () => _connect(syncAccounts: true),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_busy && !showPrimary) ...[
+                      const CupertinoActivityIndicator(radius: 7),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      l.jochenSyncServerAccounts,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            if (canUpload)
+            if (canUpload && !uploadIsPrimary)
               CupertinoButton(
                 onPressed: actionBlocked ? null : () => _connect(upload: true),
                 child: Text(
