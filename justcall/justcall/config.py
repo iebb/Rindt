@@ -7,6 +7,11 @@ import pathlib
 import secrets
 import tempfile
 import tomllib
+from datetime import datetime, timezone
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import NameOID
 
 from .accounts import load_configured_account_document
 
@@ -53,8 +58,16 @@ class APNsConfig:
     enabled: bool = False
     team_id: str = ""
     key_id: str = ""
-    bundle_id: str = "pm.sox.rin"
+    bundle_id: str = "eu.badasstemple.juice"
     key_path: pathlib.Path = pathlib.Path("certs/apns/AuthKey.p8")
+    authentication: str = "auto"
+    certificate_path: pathlib.Path = pathlib.Path("certs/apns/juice.pem")
+
+    @property
+    def authentication_method(self) -> str:
+        if self.authentication != "auto":
+            return self.authentication
+        return "token" if self.team_id or self.key_id else "certificate"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -131,8 +144,11 @@ def load_config(path: str | pathlib.Path) -> Config:
             enabled=bool(apns.get("enabled", False)),
             team_id=str(apns.get("team_id", "")).strip(),
             key_id=str(apns.get("key_id", "")).strip(),
-            bundle_id=str(apns.get("bundle_id", "pm.sox.rin")).strip(),
+            # Preserve the original app default for existing token configurations.
+            bundle_id=str(apns.get("bundle_id", "pm.sox.rin" if apns.get("team_id") or apns.get("key_id") else "eu.badasstemple.juice")).strip(),
             key_path=_resolved(base, str(apns.get("key_path", "certs/apns/AuthKey.p8"))),
+            authentication=str(apns.get("authentication", "auto")).strip(),
+            certificate_path=_resolved(base, str(apns.get("certificate_path", "certs/apns/juice.pem"))),
         ),
         web=WebConfig(
             enabled=bool(web.get("enabled", True)),
@@ -249,14 +265,37 @@ def validate_mobile(config: Config) -> None:
         return
     if not config.web.enabled:
         raise ValueError("mobile backend requires web.enabled")
-    if len(config.mobile.api_token) < 24:
+    if config.mobile.api_token and len(config.mobile.api_token) < 24:
         raise ValueError("mobile api_token must contain at least 24 characters")
 
 
 def validate_apns(config: APNsConfig) -> None:
     if not config.enabled:
         return
-    if not config.team_id or not config.key_id or not config.bundle_id:
+    if not config.bundle_id:
+        raise ValueError("apns bundle_id is required")
+    if config.authentication_method not in {"token", "certificate"}:
+        raise ValueError("apns authentication must be auto, certificate, or token")
+    if config.authentication_method == "certificate":
+        if not config.certificate_path.is_file():
+            raise ValueError("apns certificate file not found")
+        material = config.certificate_path.read_bytes()
+        try:
+            certificate = x509.load_pem_x509_certificate(material)
+            key = serialization.load_pem_private_key(material, password=None)
+        except (TypeError, ValueError):
+            raise ValueError("apns certificate must contain a PEM certificate and unencrypted private key") from None
+        now = datetime.now(timezone.utc)
+        if not certificate.not_valid_before_utc <= now < certificate.not_valid_after_utc:
+            raise ValueError("apns certificate is expired or not yet valid")
+        topics = certificate.subject.get_attributes_for_oid(NameOID.USER_ID)
+        if not topics or all(topic.value != config.bundle_id for topic in topics):
+            raise ValueError("apns certificate does not match bundle_id")
+        public_format = (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        if certificate.public_key().public_bytes(*public_format) != key.public_key().public_bytes(*public_format):
+            raise ValueError("apns certificate and private key do not match")
+        return
+    if not config.team_id or not config.key_id:
         raise ValueError("apns team_id, key_id, and bundle_id are required")
     if not config.key_path.is_file():
         raise ValueError("apns signing key file not found")
@@ -321,6 +360,8 @@ devices = {_toml_string(_config_path(base, config.mobile.devices))}
 
 [apns]
 enabled = {str(config.apns.enabled).lower()}
+authentication = {_toml_string(config.apns.authentication)}
+certificate_path = {_toml_string(_config_path(base, config.apns.certificate_path))}
 team_id = {_toml_string(config.apns.team_id)}
 key_id = {_toml_string(config.apns.key_id)}
 bundle_id = {_toml_string(config.apns.bundle_id)}

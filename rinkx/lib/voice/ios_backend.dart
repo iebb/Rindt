@@ -207,6 +207,60 @@ class IosBackend extends ChangeNotifier {
   Future<List<SavedAccount>> fetchAccounts(String url, String token) =>
       _accountsRequest(url, token, 'GET', '/api/mobile/bootstrap');
 
+  Future<String> provisionDevice(String url) async {
+    final normalized = normalizeUrl(url);
+    if (normalized == null) throw PlatformException(code: 'invalid_url');
+    final pairing = await _channel.invokeMapMethod<String, dynamic>(
+      'prepareBackendPairing',
+      {'url': normalized},
+    );
+    if (pairing == null ||
+        pairing['token'] is! String ||
+        pairing['deviceId'] is! String) {
+      throw PlatformException(code: 'invalid_configuration');
+    }
+    final key = pairing['token'] as String;
+    try {
+      final request =
+          http.Request('POST', Uri.parse('$normalized/api/mobile/device-token'))
+            ..followRedirects = false
+            ..headers.addAll({
+              'Authorization': 'Bearer $key',
+              'Content-Type': 'application/json',
+            })
+            ..body = jsonEncode({
+              'device_id': pairing['deviceId'],
+              'name': 'iPhone',
+              'environment': pairing['environment'],
+              'apns_token': pairing['apnsToken'],
+              'voip_token': pairing['voipToken'],
+            });
+      final response = await (() async => http.Response.fromStream(
+        await _client.send(request),
+      ))().timeout(const Duration(seconds: 15));
+      if (response.statusCode == 404) {
+        throw PlatformException(code: 'server_update_required');
+      }
+      if (response.statusCode == 429) {
+        throw PlatformException(code: 'registration_limit');
+      }
+      if (response.statusCode != 200) {
+        throw PlatformException(code: 'connection_failed');
+      }
+      final value = jsonDecode(utf8.decode(response.bodyBytes));
+      if (value is! Map ||
+          value['device_key'] != key ||
+          value['device_id'] != pairing['deviceId']) {
+        throw PlatformException(code: 'invalid_response');
+      }
+      return key;
+    } on PlatformException {
+      rethrow;
+    } catch (_) {
+      throw PlatformException(code: 'connection_failed');
+    }
+  }
+
   Future<List<SavedAccount>> uploadAccounts(
     String url,
     String token,

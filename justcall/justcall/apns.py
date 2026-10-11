@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import base64
 import json
+import ssl
 import time
 from typing import Any
 
+import certifi
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from .config import APNsConfig
+from .config import APNsConfig, validate_apns
 
 
 def _base64url(value: bytes) -> str:
@@ -25,7 +27,7 @@ class APNsError(RuntimeError):
 
 
 class APNsProvider:
-    """One signing key, separate HTTP/2 connections for each device environment."""
+    """App-scoped TLS certificate or signing key, with separate APNs environments."""
 
     def __init__(self, config: APNsConfig) -> None:
         self.config = config
@@ -33,9 +35,16 @@ class APNsProvider:
         self._token = ""
         self._issued_at = 0
         self._clients: dict[str, httpx.AsyncClient] = {}
+        self._tls: ssl.SSLContext | None = None
 
     def start(self) -> None:
         if not self.config.enabled:
+            return
+        validate_apns(self.config)
+        if self.config.authentication_method == "certificate":
+            context = ssl.create_default_context(cafile=certifi.where())
+            context.load_cert_chain(str(self.config.certificate_path))
+            self._tls = context
             return
         key = serialization.load_pem_private_key(self.config.key_path.read_bytes(), password=None)
         if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
@@ -61,19 +70,24 @@ class APNsProvider:
             return
         if environment not in {"sandbox", "production"}:
             raise ValueError("unknown APNs environment")
+        certificate_auth = self.config.authentication_method == "certificate"
+        if certificate_auth and self._tls is None:
+            raise RuntimeError("APNs client certificate is unavailable")
         client = self._clients.get(environment)
         if client is None:
             host = "api.sandbox.push.apple.com" if environment == "sandbox" else "api.push.apple.com"
-            client = httpx.AsyncClient(http2=True, base_url=f"https://{host}", timeout=10)
+            client = httpx.AsyncClient(http2=True, base_url=f"https://{host}", timeout=10,
+                                      verify=self._tls if certificate_auth else True)
             self._clients[environment] = client
         headers = {
-            "authorization": self._authorization(),
             "apns-push-type": "voip" if voip else "alert",
             "apns-topic": self.config.bundle_id + (".voip" if voip else ""),
             "apns-priority": "10",
             # Never wake the app later for a call that is no longer ringing.
             "apns-expiration": "0" if voip else str(int(time.time()) + 3600),
         }
+        if not certificate_auth:
+            headers["authorization"] = self._authorization()
         response = await client.post(f"/3/device/{token}", headers=headers, json=payload)
         if response.status_code != 200:
             try:

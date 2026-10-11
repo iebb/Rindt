@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import hmac
 import json
 import logging
@@ -105,6 +106,7 @@ class MobileBackend:
         self.pending_pushes: dict[tuple[str, str], asyncio.Task] = {}
         self.writer: asyncio.StreamWriter | None = None
         self.writer_lock = asyncio.Lock()
+        self.registration_attempts: dict[str, list[float]] = {}
         self.account_sessions = AccountSessions(
             config.session.parent / "account-ownership.json", _atomic_json,
             self._write, self.accounts, self._account_busy,
@@ -115,6 +117,7 @@ class MobileBackend:
         if self.config.mobile.enabled:
             app.middlewares.append(self._api_errors)
             app.add_routes([
+                web.post("/api/mobile/device-token", self.device_token),
                 web.get("/api/mobile/bootstrap", self.bootstrap),
                 web.post("/api/mobile/accounts/import", self.import_accounts),
                 web.post("/api/mobile/session/acquire", self.acquire_session),
@@ -169,6 +172,7 @@ class MobileBackend:
         try:
             value = await request.json()
             device_id, account, session_id = (str(value.get(field) or "") for field in ("device_id", "account", "session_id"))
+            self._authorize(request, device_id)
             if session_id or not optional_session:
                 uuid.UUID(session_id)
         except (ValueError, TypeError, AttributeError) as error:
@@ -221,15 +225,132 @@ class MobileBackend:
                     self._enqueue(target, {"type": "status", **public_account_state(self.accounts[account])})
         return web.json_response({"ok": True, "state": "paused", "account": account, "error_code": status.get("error_code", "")}, headers={"Cache-Control": "no-store"})
 
-    def _authorize(self, request: web.Request) -> None:
+    @staticmethod
+    def _key_hash(key: str) -> str:
+        return hashlib.sha256(key.encode()).hexdigest()
+
+    def _authorize(self, request: web.Request, device_id: str | None = None) -> str | None:
         supplied = request.headers.get("Authorization", "")
         expected = "Bearer " + self.config.mobile.api_token
-        if not self.config.mobile.enabled or not self.config.mobile.api_token or not hmac.compare_digest(supplied.encode(), expected.encode()):
-            raise web.HTTPUnauthorized(text="A valid mobile pairing token is required")
+        if self.config.mobile.enabled:
+            # Existing installations may keep their explicitly configured legacy
+            # token. New phones use a separate key bound to one device.
+            if self.config.mobile.api_token and hmac.compare_digest(supplied.encode(), expected.encode()):
+                return None
+            digest = self._key_hash(supplied.removeprefix("Bearer "))
+            for identifier, device in self.devices.items():
+                if device.get("key_hash") and hmac.compare_digest(digest, device["key_hash"]):
+                    if device_id is not None and identifier != device_id:
+                        raise web.HTTPForbidden(text="Device key belongs to another device")
+                    if not device.get("approved"):
+                        raise SessionError(403, "pairing_pending", "请在服务器的 iOS 接入页关联此设备")
+                    return identifier
+        raise web.HTTPUnauthorized(text="A valid device key is required")
+
+    async def device_token(self, request: web.Request) -> web.Response:
+        """Register an unprivileged phone, like Bark's device-key registration.
+
+        The client persists its random key in Keychain before sending it, so a
+        lost response can be retried without rotating credentials or creating
+        another device. Registration alone never grants access to accounts.
+        """
+        self._require_available()
+        key = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if not re.fullmatch(r"rindt_[A-Za-z0-9_-]{43}", key):
+            raise web.HTTPBadRequest(text="A random 256-bit device key is required")
+        try:
+            value = await request.json()
+            device_id = str(value.get("device_id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id):
+                raise ValueError("device_id is invalid")
+            environment = value.get("environment")
+            if environment not in {"sandbox", "production"}:
+                raise ValueError("environment must be sandbox or production")
+            tokens = self._push_tokens(value)
+        except (ValueError, TypeError, AttributeError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        previous = self.devices.get(device_id)
+        digest = self._key_hash(key)
+        if previous and not hmac.compare_digest(previous.get("key_hash", ""), digest):
+            raise web.HTTPForbidden(text="Device is already registered with a different key")
+        if not previous:
+            now = time.monotonic()
+            self.registration_attempts = {ip: [t for t in attempts if now - t < 3600]
+                                          for ip, attempts in self.registration_attempts.items()
+                                          if attempts and now - attempts[-1] < 3600}
+            attempts = self.registration_attempts.setdefault(request.remote or "", [])
+            if len(attempts) >= 10 or sum(not d.get("approved", True) for d in self.devices.values()) >= 100:
+                raise web.HTTPTooManyRequests(text="Too many pending device registrations")
+            attempts.append(now)
+        updated = {**(previous or {"accounts": [], "allowed_accounts": [], "incoming_accounts": [], "approved": False}),
+                   "key_hash": digest, "environment": environment, **tokens,
+                   "name": str(value.get("name") or "iPhone")[:80], "last_seen": int(time.time())}
+        self.devices[device_id] = updated
+        try:
+            self._save_devices()
+        except OSError:
+            if previous is None:
+                self.devices.pop(device_id, None)
+            else:
+                self.devices[device_id] = previous
+            raise
+        return web.json_response({"ok": True, "device_id": device_id, "device_key": key,
+                                  "approved": updated["approved"]}, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def _push_tokens(value: dict) -> dict[str, str]:
+        tokens = {}
+        for field in ("apns_token", "voip_token"):
+            token = str(value.get(field) or "").lower()
+            if token and not re.fullmatch(r"[0-9a-f]{32,256}", token):
+                raise ValueError(f"{field} is invalid")
+            tokens[field] = token
+        return tokens
+
+    def link_device(self, key: str, accounts: list[str]) -> str:
+        digest = self._key_hash(key)
+        identifier = next((i for i, d in self.devices.items() if d.get("key_hash") and hmac.compare_digest(digest, d["key_hash"])), None)
+        if identifier is None:
+            raise ValueError("设备令牌不存在，请先在 App 获取设备令牌")
+        if any(a not in self.accounts for a in accounts):
+            raise ValueError("只能关联服务器已有的号码")
+        if self._device_busy(identifier):
+            raise ValueError("请先结束设备通话并归还本地接管")
+        previous = self.devices[identifier]
+        selected = list(dict.fromkeys(accounts))
+        incoming = ([a for a in self._incoming_accounts(previous) if a in selected]
+                    + [a for a in selected if a not in previous.get("allowed_accounts", previous["accounts"])])
+        self.devices[identifier] = {**previous, "approved": True, "allowed_accounts": selected,
+                                   "accounts": selected, "incoming_accounts": incoming}
+        try:
+            self._save_devices()
+        except OSError:
+            self.devices[identifier] = previous
+            raise
+        self._enqueue(identifier, self._snapshot(identifier))
+        return identifier
+
+    def _device_busy(self, device_id: str) -> bool:
+        return (device_id in self.owners.values() or device_id in self.outgoing.values()
+                or any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values()))
+
+    async def revoke_device(self, device_id: str) -> None:
+        if self._device_busy(device_id):
+            raise ValueError("请先结束设备通话并归还本地接管")
+        previous = self.devices.pop(device_id, None)
+        try:
+            self._save_devices()
+        except OSError:
+            if previous is not None:
+                self.devices[device_id] = previous
+            raise
+        connection = self.connections.get(device_id)
+        if connection:
+            await connection[0].close(code=1000, message=b"revoked")
 
     def _device(self, request: web.Request) -> tuple[str, dict[str, Any]]:
-        self._authorize(request)
         device_id = request.query.get("device_id", "")
+        self._authorize(request, device_id)
         device = self.devices.get(device_id)
         if not device:
             raise web.HTTPForbidden(text="Register this device first")
@@ -297,6 +418,7 @@ class MobileBackend:
         try:
             value = await request.json()
             device_id = str(value.get("device_id") or "")
+            self._authorize(request, device_id)
             if device_id not in self.devices:
                 raise web.HTTPForbidden(text="Register this device first")
             self.set_incoming_accounts(device_id, value.get("incoming_accounts"))
@@ -312,17 +434,20 @@ class MobileBackend:
             raise web.HTTPServiceUnavailable(text="账户正在更新，请稍后重试")
 
     async def bootstrap(self, request: web.Request) -> web.Response:
-        self._authorize(request)
+        device_id = self._authorize(request)
         self._require_available()
         try:
             _, accounts = load_configured_account_document(self.config.accounts)
         except ValueError as error:
             raise web.HTTPBadRequest(text=str(error)) from error
+        if device_id is not None:
+            allowed = self.devices[device_id].get("allowed_accounts", [])
+            accounts = [account for account in accounts if account_key(account) in allowed]
         # Bootstrap does not register a device or alter its existing subscriptions.
         return web.json_response({"accounts": accounts}, headers={"Cache-Control": "no-store"})
 
     async def import_accounts(self, request: web.Request) -> web.Response:
-        self._authorize(request)
+        device_id = self._authorize(request)
         self._require_available()
         if self.on_accounts_saved is None:
             raise web.HTTPServiceUnavailable(text="服务器暂时无法更新账户")
@@ -333,6 +458,10 @@ class MobileBackend:
             _, incoming = load_account_document_from_value(json.loads(raw))
             validate_mobile_import(incoming)
             document, _ = load_configured_account_document(self.config.accounts)
+            if device_id is not None:
+                allowed = self.devices[device_id].get("allowed_accounts", [])
+                if any(account_key(account) in self.accounts and account_key(account) not in allowed for account in incoming):
+                    raise web.HTTPForbidden(text="Account is not linked to this device")
             document = merge_account_document(document, incoming, preserve_display_metadata=True)
         except (UnicodeDecodeError, ValueError, TypeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
@@ -344,13 +473,26 @@ class MobileBackend:
         if any(owner.get("device_id") for owner in self.account_sessions.owners.values()):
             raise SessionError(409, "session_owned", "请先结束本地接管，再同步账户")
         self.reloading = True
+        previous_device = self.devices.get(device_id) if device_id is not None else None
         try:
+            if device_id is not None:
+                self.devices[device_id] = {**previous_device, "allowed_accounts": list(dict.fromkeys(
+                    previous_device.get("allowed_accounts", []) + [account_key(account) for account in incoming]))}
+                self._save_devices()
             save_account_document(self.config.accounts, document)
             self.account_sessions.credentials_updated({account_key(account): credential_revision(account) for account in incoming})
         except OSError as error:
+            if previous_device is not None:
+                self.devices[device_id] = previous_device
+                with contextlib.suppress(OSError):
+                    self._save_devices()
             self.reloading = False
             raise web.HTTPInternalServerError(text="无法保存账户，请重试") from error
-        response = web.json_response({"accounts": document["accounts"]}, headers={"Cache-Control": "no-store"})
+        accounts = document["accounts"]
+        if device_id is not None:
+            allowed = self.devices[device_id]["allowed_accounts"]
+            accounts = [account for account in accounts if account_key(account) in allowed]
+        response = web.json_response({"accounts": accounts}, headers={"Cache-Control": "no-store"})
         try:
             await response.prepare(request)
             await response.write_eof()
@@ -366,6 +508,7 @@ class MobileBackend:
         try:
             value = await request.json()
             device_id = str(value.get("device_id") or "")
+            principal = self._authorize(request, device_id)
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id):
                 raise ValueError("device_id is invalid")
             environment = value.get("environment", "")
@@ -379,6 +522,8 @@ class MobileBackend:
             known_accounts = set(self.accounts)
             if previous:
                 known_accounts.update(previous["accounts"])
+            if principal is not None:
+                known_accounts &= set(previous.get("allowed_accounts", []))
             if not isinstance(accounts, list) or any(not isinstance(account, str) or account not in known_accounts for account in accounts):
                 raise ValueError("accounts must name imported Jochen accounts in E.164 format")
             incoming = value.get("incoming_accounts")
@@ -387,12 +532,7 @@ class MobileBackend:
                             + [number for number in accounts if number not in previous["accounts"]]) if previous and "incoming_accounts" in previous else list(accounts)
             if not isinstance(incoming, list) or any(not isinstance(number, str) or number not in accounts for number in incoming):
                 raise ValueError("incoming_accounts must be a subset of accounts")
-            tokens = {}
-            for field in ("apns_token", "voip_token"):
-                token = str(value.get(field) or "").lower()
-                if token and not re.fullmatch(r"[0-9a-f]{32,256}", token):
-                    raise ValueError(f"{field} is invalid")
-                tokens[field] = token
+            tokens = self._push_tokens(value)
             self._require_available()
             if previous and (set(previous["accounts"]) != set(accounts) or set(self._incoming_accounts(previous)) != set(incoming)) and (
                 device_id in self.owners.values() or device_id in self.outgoing.values()
@@ -400,11 +540,19 @@ class MobileBackend:
             ):
                 raise web.HTTPConflict(text="请在通话结束后修改关联号码")
             self.devices[device_id] = {
+                **{field: previous[field] for field in ("key_hash", "approved", "allowed_accounts") if previous and field in previous},
                 "accounts": list(dict.fromkeys(accounts)), "environment": environment,
                 "incoming_accounts": list(dict.fromkeys(incoming)),
                 "name": str(value.get("name") or "iPhone")[:80], "last_seen": int(time.time()), **tokens,
             }
-            self._save_devices()
+            try:
+                self._save_devices()
+            except OSError:
+                if previous is not None:
+                    self.devices[device_id] = previous
+                else:
+                    self.devices.pop(device_id, None)
+                raise
         except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
         return web.json_response({"ok": True, "accounts": self._visible_accounts(self.devices[device_id], device_id), "incoming_accounts": self._incoming_accounts(self.devices[device_id])})
@@ -414,6 +562,7 @@ class MobileBackend:
         try:
             value = await request.json()
             device_id = str(value.get("device_id") or "")
+            self._authorize(request, device_id)
         except (ValueError, AttributeError) as error:
             raise web.HTTPBadRequest(text="Invalid registration") from error
         if any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values()):

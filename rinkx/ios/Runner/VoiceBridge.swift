@@ -380,6 +380,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
           self.stopDirect(); self.configureSystemCalling(); result(self.backendState())
         }
       }
+    case "prepareBackendPairing":
+      guard current == nil, preparedOutgoing == nil, localSessions.isEmpty else { fail(result, "call_in_progress", "请先结束通话并恢复服务器接听"); return }
+      do { result(try backend.preparePairing(args["url"] as? String ?? "")) }
+      catch { fail(result, JochenClient.code(error), JochenClient.code(error)) }
     case "setIncomingAccounts":
       backend.setIncomingAccounts(args["accounts"] as? [String] ?? []) { [weak self] response in
         guard let self else { return }

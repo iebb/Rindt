@@ -345,3 +345,37 @@ password = "initial-password"
         assert admin._telegram_session_saved()
     finally:
         await client.close()
+
+
+def test_mobile_push_settings_validate_certificate_before_saving(tmp_path):
+    from test_apns import make_certificate
+    async def exercise():
+        make_certificate(tmp_path / 'push.pem')
+        path = tmp_path / 'config.toml'
+        path.write_text('[web]\npassword="synthetic-password"\n[apns]\ncertificate_path="push.pem"\n')
+        config = load_config(path)
+        admin = WebAdmin(config, lambda: None)
+        client = TestClient(TestServer(admin.application()))
+        await client.start_server()
+        try:
+            assert (await client.post('/mobile/save', data={}, allow_redirects=False)).status == 302
+            await client.post('/login', data={'password': 'synthetic-password'})
+            page = await (await client.get('/mobile')).text()
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+            form = {'csrf': csrf, 'apns_enabled': 'on', 'apns_bundle_id': 'com.example.wrong'}
+            before = path.read_text()
+            assert (await client.post('/mobile/save', data=form)).status == 400
+            assert path.read_text() == before
+            form['apns_bundle_id'] = 'eu.badasstemple.juice'
+            assert (await client.post('/mobile/save', data=form)).status == 200
+            assert load_config(path).apns.enabled
+            assert load_config(path).apns.authentication_method == 'certificate'
+            # Turning push off must remain possible even after the cert expires.
+            await asyncio.sleep(0.35)
+            (tmp_path / 'push.pem').unlink()
+            form.pop('apns_enabled')
+            assert (await client.post('/mobile/save', data=form)).status == 200
+            assert not load_config(path).apns.enabled
+        finally:
+            await client.close()
+    asyncio.run(exercise())

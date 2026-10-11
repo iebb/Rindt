@@ -125,7 +125,7 @@
   "jochenServer": "Jochen 服务器",
   "jochenDescription": "可选：让 Rindt 在后台也能收到来电和短信通知。未添加时继续使用手机直连。",
   "jochenUrl": "服务器地址",
-  "jochenToken": "接入令牌",
+  "jochenToken": "设备令牌",
   "jochenTokenHint": "从 Jochen 网页复制",
   "jochenSave": "保存",
   "jochenRemove": "退出 Jochen",
@@ -255,5 +255,12 @@
         "type": "String"
       }
     }
-  }
+  },
+  "jochenDeviceKey": "设备令牌",
+  "jochenDeviceKeyHelp": "在 App 获取独立令牌，再到服务器的 iOS 接入页关联号码。",
+  "jochenGetDeviceKey": "获取设备令牌",
+  "jochenCopyDeviceKey": "复制设备令牌",
+  "jochenDeviceKeyCopied": "设备令牌已复制",
+  "jochenPairingPending": "请复制设备令牌，到服务器的 iOS 接入页关联号码后再连接。",
+  "jochenRegistrationLimit": "设备注册次数过多，请稍后重试或联系管理员。"
 }

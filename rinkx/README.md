@@ -12,6 +12,9 @@ settings. When number parking is enabled, it tells the user how to turn on Data
 Roaming in iOS Settings and waits for explicit confirmation before continuing.
 See [iOS data roaming](docs/ios-data-roaming.md).
 
+The iOS build uses Nekoko LLC’s `eu.badasstemple.juice` and is distributed
+through TestFlight. See [iOS TestFlight, device pairing and the 3D orange icon](docs/testflight.md).
+
 ## Development
 
 ```bash

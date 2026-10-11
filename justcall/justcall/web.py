@@ -165,6 +165,8 @@ class WebAdmin:
                 web.get("/help", self.help_page),
                 web.post("/mobile/save", self.save_mobile),
                 web.post("/mobile/token", self.show_mobile_token),
+                web.post("/mobile/device/link", self.link_mobile_device),
+                web.post("/mobile/device/revoke", self.revoke_mobile_device),
                 web.get("/mobile/device", self.device_preferences_page),
                 web.post("/mobile/device", self.save_device_preferences),
                 web.get("/login", self.login_page),
@@ -244,7 +246,8 @@ class WebAdmin:
         ), "incoming_route": account.get("incoming_route", "default"), "effective_incoming_route": effective_incoming_route(self.config, account)}
 
     async def runtime_status(self, request: web.Request) -> web.Response:
-        if self._session(request) is None:
+        session = self._session(request)
+        if session is None:
             return web.json_response({"error": "网页登录已失效"}, status=401)
         accounts = _safe_accounts(self.config.accounts)
         return web.json_response({
@@ -254,7 +257,7 @@ class WebAdmin:
             ],
             "mobile": {
                 "summary": self._mobile_summary(),
-                "devices_html": self._mobile_devices(),
+                "devices_html": self._mobile_devices(session[1]),
             },
             "telegram": {"state": self.telegram_state, "html": self._telegram_runtime_html()},
         })
@@ -562,14 +565,13 @@ class WebAdmin:
             bundle_id = str(form.get("apns_bundle_id", self.config.apns.bundle_id)).strip()
             if not bundle_id:
                 raise ValueError("请填写 iOS 包名（Bundle ID）")
-            if enabled and not token:
-                token = secrets.token_urlsafe(32)
             candidate = dataclasses.replace(
                 self.config,
                 mobile=dataclasses.replace(self.config.mobile, enabled=enabled, api_token=token),
-                apns=dataclasses.replace(self.config.apns, bundle_id=bundle_id),
+                apns=dataclasses.replace(self.config.apns, bundle_id=bundle_id, enabled="apns_enabled" in form),
             )
             validate_mobile(candidate)
+            validate_apns(candidate.apns)
             changed = candidate != self.config
             if changed:
                 reload_started = self._begin_reload()
@@ -583,6 +585,34 @@ class WebAdmin:
         if changed:
             self._schedule_reload()
         return self._page("iOS 接入", self._mobile_view(session[1], notice="接入设置已保存"))
+
+    async def link_mobile_device(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        form = await request.post()
+        self._check_csrf(form, session[1])
+        try:
+            if self.mobile is None or self.mobile.reloading:
+                raise ValueError("手机接入正在更新，请稍后重试")
+            self.mobile.link_device(str(form.get("device_key", "")).strip(), form.getall("accounts", []))
+        except (ValueError, OSError) as error:
+            return self._page("iOS 接入", self._mobile_view(session[1], str(error)), status=400)
+        return self._page("iOS 接入", self._mobile_view(session[1], notice="设备已关联，可在 App 连接或同步号码"))
+
+    async def revoke_mobile_device(self, request: web.Request) -> web.Response:
+        session = self._session(request)
+        if session is None:
+            raise web.HTTPFound("/login")
+        form = await request.post()
+        self._check_csrf(form, session[1])
+        try:
+            if self.mobile is None or self.mobile.reloading:
+                raise ValueError("手机接入正在更新，请稍后重试")
+            await self.mobile.revoke_device(str(form.get("device_id", "")))
+        except (ValueError, OSError) as error:
+            return self._page("iOS 接入", self._mobile_view(session[1], str(error)), status=400)
+        return self._page("iOS 接入", self._mobile_view(session[1], notice="设备接入已撤销"))
 
     async def show_mobile_token(self, request: web.Request) -> web.Response:
         session = self._session(request)
@@ -607,12 +637,13 @@ class WebAdmin:
             if number not in self.mobile.accounts:
                 continue
             route = self.mobile.incoming_route(number)
+            display = _account_number(self.mobile.account_definitions.get(number, {"e164": number, "country_code": "86"}))
             if route == "ios":
                 editable.append(number)
-                choices.append(f'<input type="hidden" name="editable_accounts" value="{_h(number)}"><label class="inline-check"><input type="checkbox" name="incoming_accounts" value="{_h(number)}"{" checked" if number in incoming else ""}>{_h(number)}</label>')
+                choices.append(f'<input type="hidden" name="editable_accounts" value="{_h(number)}"><label class="inline-check"><input type="checkbox" name="incoming_accounts" value="{_h(number)}"{" checked" if number in incoming else ""}>{_h(display)}</label>')
             else:
                 destination = "由 Telegram 接听" if route == "telegram" else "不转接"
-                choices.append(f'<p>{_h(number)} <span class="muted">{destination}</span></p>')
+                choices.append(f'<p>{_h(display)} <span class="muted">{destination}</span></p>')
         choices = "".join(choices)
         save = '<button type="submit">保存</button>' if editable else ''
         return f'''{self._navigation("mobile", csrf)}{_error(error)}{_notice(notice)}
@@ -671,15 +702,20 @@ class WebAdmin:
         service = "已启用" if self.config.mobile.enabled else "未启用"
         return f"接入服务：{service}；APNs：{apns_status}"
 
-    def _mobile_devices(self) -> str:
+    def _mobile_devices(self, csrf: str = "") -> str:
         status = self.mobile.status() if self.mobile is not None else {"devices": []}
         rows = []
+        display_numbers = {_account_key(account): _account_number(account) for account in _safe_accounts(self.config.accounts)}
         for device in status.get("devices", []):
-            accounts = "、".join(str(account) for account in device.get("accounts", [])) or "尚未选择号码"
-            incoming = "、".join(number for number in device.get("incoming_accounts", device.get("accounts", [])) if self.mobile is not None and number in self.mobile.accounts and self.mobile.incoming_route(number) == "ios") or "不接听来电"
+            accounts = "、".join(display_numbers.get(account, account) for account in device.get("accounts", [])) or "尚未选择号码"
+            incoming = "、".join(display_numbers.get(number, number) for number in device.get("incoming_accounts", device.get("accounts", [])) if self.mobile is not None and number in self.mobile.accounts and self.mobile.incoming_route(number) == "ios") or "不接听来电"
             preference_link = "/mobile/device?" + urlencode({"device_id": device.get("device_id", "")})
             environment = "生产 / TestFlight" if device.get("environment") == "production" else "开发测试"
-            connected = "已连接" if device.get("connected") else "未连接"
+            record = self.mobile.devices.get(device.get("device_id", ""), {}) if self.mobile else {}
+            connected = ("等待关联" if record.get("key_hash") and not record.get("approved")
+                         else "已连接" if device.get("connected") else "未连接")
+            fingerprint = record.get("key_hash", "")[:10] or str(device.get("device_id", ""))[-8:]
+            revoke = (f'<form method="post" action="/mobile/device/revoke"><input type="hidden" name="csrf" value="{_h(csrf)}"><input type="hidden" name="device_id" value="{_h(device.get("device_id", ""))}"><button class="danger small" type="submit">撤销</button></form>' if csrf else "")
             apns = "已注册" if device.get("apns_registered") else "未注册"
             voip = "已注册" if device.get("voip_registered") else "未注册"
             media = {
@@ -689,7 +725,7 @@ class WebAdmin:
                 "local_session": "手机完整接管", "local_session_offline": "手机接管，等待归还",
             }.get(device.get("media_state"), "无通话")
             rows.append(f"""<tr><td data-label="设备"><div>{_h(str(device.get('name') or 'iPhone'))}<br><span class="muted">{_h(str(device.get('device_id', ''))[-8:])} {_h(environment)}</span></div></td>
-                <td data-label="关联号码"><div>{_h(accounts)}<br><span class="muted">接听：{_h(incoming)}</span> <a href="{_h(preference_link)}">修改</a></div></td><td data-label="App 连接"><div>{connected}</div></td><td data-label="推送令牌"><div>通知：{apns}<br>来电：{voip}</div></td><td data-label="通话音频"><div>{media}</div></td></tr>""")
+                <td data-label="关联号码"><div>{_h(accounts)}<br><span class="muted">接听：{_h(incoming)}</span> <a href="{_h(preference_link)}">修改</a></div></td><td data-label="App 连接"><div>{connected}<br><span class="muted">{_h(fingerprint)}</span>{revoke}</div></td><td data-label="推送令牌"><div>通知：{apns}<br>来电：{voip}</div></td><td data-label="通话音频"><div>{media}</div></td></tr>""")
         return (
             '<div class="table-scroll"><table class="device-table"><thead><tr><th>设备</th><th>关联号码</th><th>App 连接</th><th>推送令牌</th><th>通话音频</th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>"
@@ -699,12 +735,15 @@ class WebAdmin:
     def _mobile_view(self, csrf: str, error: str = "", *, reveal_token: bool = False, notice: str = "", form=None) -> str:
         config = self.config
         enabled = " checked" if ("mobile_enabled" in form if form is not None else config.mobile.enabled) else ""
+        apns_enabled = " checked" if ("apns_enabled" in form if form is not None else config.apns.enabled) else ""
         bundle_id = str(form.get("apns_bundle_id", config.apns.bundle_id)) if form is not None else config.apns.bundle_id
         new_token = str(form.get("mobile_api_token", "")) if form is not None else ""
         token = (
             f'<label>设备接入令牌<input readonly value="{_h(config.mobile.api_token)}" aria-label="设备接入令牌"></label>'
             if reveal_token and config.mobile.api_token else ""
         )
+        account_choices = "".join(f'<label class="inline-check"><input type="checkbox" name="accounts" value="{_h(number)}">{_h(_account_number(account))}</label>'
+                                  for account in _safe_accounts(config.accounts) for number in [_account_key(account)])
         return f"""{self._navigation("mobile", csrf)}{_error(error)}{_notice(notice)}
         <section class="page-intro"><h1>iOS 接入</h1></section>
         <div class="settings">
@@ -712,28 +751,30 @@ class WebAdmin:
             <form method="post" action="/mobile/save" class="import-form">
               <input type="hidden" name="csrf" value="{_h(csrf)}">
               <label class="inline-check"><input name="mobile_enabled" type="checkbox"{enabled}>允许 iOS Rindt 连接</label>
-              {_field("新的设备接入令牌", "mobile_api_token", new_token, "password", placeholder="留空保留；首次启用时自动生成")}
-              <p class="muted">更换令牌后，所有已连接手机需要重新填写。已有通话请先结束。</p>
-              {_field("iOS 包名（Bundle ID）", "apns_bundle_id", bundle_id, placeholder="pm.sox.rin", required=True)}
-              <p class="muted">填写当前 Rindt App 的包名；使用自定义版本时，向 App 提供者确认。</p>
+              <p class="muted">每台手机在 App 获取独立设备令牌，再在下方关联号码。</p>
+              <label class="inline-check"><input name="apns_enabled" type="checkbox"{apns_enabled}>启用 iOS 推送（短信、来电）</label>
+              {_field("iOS 包名（Bundle ID）", "apns_bundle_id", bundle_id, placeholder="eu.badasstemple.juice", required=True)}
+              <p class="muted">TestFlight 版本使用 eu.badasstemple.juice。启用推送前由管理员安装匹配此应用的推送证书。</p>
               <button type="submit">保存接入设置</button>
             </form>
-            <form method="post" action="/mobile/token" class="top-gap" data-token-form>
+            <form method="post" action="/mobile/device/link" class="import-form top-gap">
               <input type="hidden" name="csrf" value="{_h(csrf)}">
-              <button class="secondary" type="submit">显示设备接入令牌</button>
-            </form><div class="top-gap" data-token-output>{token}</div>
-            <p class="error" data-token-error role="alert" hidden></p>
+              {_field("App 的设备令牌", "device_key", "", "password", placeholder="粘贴 App 显示的 rindt_… 令牌", required=True)}
+              <div class="check-group">{account_choices or '<p class="muted">尚未导入号码；关联后可从手机上传账户。</p>'}</div>
+              <button class="secondary" type="submit">关联设备与号码</button>
+              <p class="muted">只有关联的号码可被这台手机读取、接听和同步。重新关联会替换本设备的号码范围。</p>
+            </form>
           </section>
           <section class="card"><h2>连接状态</h2>
             <p data-live-mobile-summary>{_h(self._mobile_summary())}</p>
             <p class="inline-feedback" data-live-status-feedback role="status" hidden></p>
-            <div data-live-devices>{self._mobile_devices()}</div><p class="muted">通知已注册不代表已允许通知，请同时检查 App 中的通知权限。手机进入后台后显示离线，不代表无法接收推送通知。</p>
+            <div data-live-devices>{self._mobile_devices(csrf)}</div><p class="muted">通知已注册不代表已允许通知，请同时检查 App 中的通知权限。手机进入后台后显示离线，不代表无法接收推送通知。</p>
           </section>
           <section class="card guide"><h2>在手机上连接</h2>
             <ol>
-              <li>启用上方设备接入并保存，再显示并复制设备接入令牌。</li>
+              <li>启用上方设备接入并保存。在 iOS Rindt 填写服务器地址，点击「获取设备令牌」。</li>
               <li>在手机填写服务提供者给出的服务器地址，例如 <code>https://jochen.example.com</code>。</li>
-              <li>服务器已有账户：在 iOS Rindt 选择「使用 Jochen 登录」，填写服务器地址和设备接入令牌。</li>
+              <li>复制 App 的设备令牌，粘贴到本页并勾选关联号码，然后返回 App 连接。</li>
               <li>手机已验证码登录：打开「Jochen 服务器」，填写地址和令牌，上传账户。也可继续在<a href="/accounts">账户</a>页手动导入导出文件。</li>
               <li>在<a href="/">设置</a>选择默认接听方式，也可在<a href="/accounts">账户</a>页按号码选择。此选择不影响 Rindt 主动拨号，短信通知和 Bark 来电提醒可独立使用。</li>
               <li>连接时允许系统通知权限。如需后台接听，启用「系统来电（CallKit）」。曾拒绝通知权限时，在 iPhone 系统设置中重新开启。</li>
@@ -1505,6 +1546,10 @@ def _localized_error(error: object) -> str:
         "Bark connection failed": "无法连接 Bark 服务器",
         "mobile backend requires web.enabled": "启用 iOS 接入需要开启网页服务",
         "mobile api_token must contain at least 24 characters": "设备接入令牌至少需要 24 个字符，留空可自动生成",
+        "apns certificate file not found": "缺少推送证书，请安装包含证书的完整 Jochen 发布包",
+        "apns certificate is expired or not yet valid": "推送证书已过期或尚未生效，请更新证书后重试",
+        "apns certificate does not match bundle_id": "推送证书与填写的 Bundle ID 不匹配",
+        "apns certificate and private key do not match": "推送证书与私钥不匹配，请重新安装完整证书",
         "Telegram calls and iOS Rindt calls are mutually exclusive": "Telegram 与 iOS Rindt 来电接听只能选择一个",
         "iOS Rindt calls require the mobile backend": "请先启用 iOS 接入；关闭接入前请将来电接听方式改为不转接或 Telegram",
     }

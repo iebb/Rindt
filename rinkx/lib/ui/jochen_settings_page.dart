@@ -80,6 +80,8 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
     return switch (code) {
       'invalid_url' || 'invalid_configuration' => l.jochenInvalidUrl,
       'invalid_token' || 'unauthorized' => l.jochenInvalidToken,
+      'pairing_pending' => l.jochenPairingPending,
+      'registration_limit' => l.jochenRegistrationLimit,
       'no_server_accounts' => l.jochenNoAccounts,
       'no_accounts_to_upload' => l.jochenNothingToUpload,
       'credentials_required' || 'invalid_accounts' => l.jochenVerifyAccount,
@@ -124,7 +126,7 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
       return;
     }
     if (_token.text.trim().isEmpty) {
-      setState(() => _error = L10n.of(context).jochenMissingToken);
+      await _getDeviceToken();
       return;
     }
     final savedSettings =
@@ -180,6 +182,20 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
               : L10n.of(context).jochenConnected,
         );
       }
+    });
+  }
+
+  Future<void> _getDeviceToken() async {
+    final normalized = IosBackend.normalizeUrl(_url.text);
+    if (normalized == null) {
+      setState(() => _error = L10n.of(context).jochenInvalidUrl);
+      return;
+    }
+    await _run(() async {
+      final key = await widget.state.iosBackend.provisionDevice(normalized);
+      if (!mounted) return;
+      _token.text = key;
+      _success = L10n.of(context).jochenPairingPending;
     });
   }
 
@@ -348,6 +364,31 @@ class _JochenSettingsPageState extends State<JochenSettingsPage>
                   autocorrect: false,
                   enabled: !_busy,
                 ),
+                CupertinoListTile(
+                  title: Text(l.jochenDeviceKey),
+                  subtitle: Text(l.jochenDeviceKeyHelp),
+                  trailing: CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: actionBlocked ? null : _getDeviceToken,
+                    child: Text(l.jochenGetDeviceKey),
+                  ),
+                ),
+                if (_token.text.startsWith('rindt_'))
+                  CupertinoListTile(
+                    title: Text(l.jochenCopyDeviceKey),
+                    trailing: CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: _token.text.trim()),
+                        );
+                        if (mounted) {
+                          setState(() => _success = l.jochenDeviceKeyCopied);
+                        }
+                      },
+                      child: const Icon(CupertinoIcons.doc_on_doc),
+                    ),
+                  ),
                 CupertinoTextFormFieldRow(
                   controller: _token,
                   prefix: Text(l.jochenToken),

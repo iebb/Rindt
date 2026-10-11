@@ -125,7 +125,7 @@
   "jochenServer": "Jochen server",
   "jochenDescription": "Optional: receive incoming calls and SMS while Rindt is in the background. Without Jochen, Rindt connects directly while running.",
   "jochenUrl": "Server address",
-  "jochenToken": "Access token",
+  "jochenToken": "Device key",
   "jochenTokenHint": "Copy from the Jochen web page",
   "jochenSave": "Save",
   "jochenRemove": "Sign out of Jochen",
@@ -255,5 +255,12 @@
         "type": "String"
       }
     }
-  }
+  },
+  "jochenDeviceKey": "Device key",
+  "jochenDeviceKeyHelp": "Get a key for this phone, then link its numbers on the server’s iOS page.",
+  "jochenGetDeviceKey": "Get device key",
+  "jochenCopyDeviceKey": "Copy device key",
+  "jochenDeviceKeyCopied": "Device key copied",
+  "jochenPairingPending": "Copy this device key and link its numbers on the server’s iOS page, then connect.",
+  "jochenRegistrationLimit": "Too many device registrations. Try later or contact the administrator."
 }

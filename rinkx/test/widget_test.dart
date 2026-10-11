@@ -51,7 +51,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Enter the access token'), findsOneWidget);
+      expect(find.text('Get device key'), findsOneWidget);
+      expect(
+        requests.where((call) => call.method == 'prepareBackendPairing'),
+        hasLength(1),
+      );
       expect(
         requests.where((call) => call.method == 'configureBackend'),
         isEmpty,

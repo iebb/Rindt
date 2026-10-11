@@ -3,6 +3,23 @@ import XCTest
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+  func testDevicePairingSurvivesRestartAndDoesNotChangeActiveServer() throws {
+    let original: [String: Any] = ["url": "https://old.example", "token": "old-token", "deviceId": "phone"]
+    var saved: [String: Any] = [:]
+    let client = JochenClient(configuration: original, settingsWriter: { saved = $0 })
+    let first = try client.preparePairing("https://new.example")
+    let key = try XCTUnwrap(first["token"] as? String)
+    XCTAssertNotNil(key.range(of: "^rindt_[A-Za-z0-9_-]{43}$", options: .regularExpression))
+    XCTAssertEqual(client.configuration["url"] as? String, "https://old.example")
+    XCTAssertEqual(client.configuration["token"] as? String, "old-token")
+    XCTAssertNil(client.state()["devicePairings"])
+    let restored = JochenClient(configuration: saved, settingsWriter: { saved = $0 })
+    XCTAssertEqual(try restored.preparePairing("https://new.example")["token"] as? String, key)
+    XCTAssertNotEqual(try restored.preparePairing("https://different.example")["token"] as? String, key)
+    XCTAssertThrowsError(try restored.preparePairing("http://untrusted.example"))
+    XCTAssertThrowsError(try restored.preparePairing("https://new.example/path"))
+  }
+
   func testLogoutPersistsFailedUnregistrationAndRetriesAfterRestart() {
     let urlConfig = URLSessionConfiguration.ephemeral
     urlConfig.protocolClasses = [UnregistrationProtocol.self]

@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Render the editable orange icon with librsvg's rsvg-convert (no resizing loss)."""
+"""Resize the opaque 3D orange master to each platform's required icon size."""
 import json
 from pathlib import Path
 import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'assets/branding/orange-half.svg'
-RENDERER = shutil.which('rsvg-convert')
+SOURCE = ROOT / 'assets/branding/orange-half-3d.png'
+RENDERER = shutil.which('magick')
 if not RENDERER:
-    raise SystemExit('Install librsvg to provide rsvg-convert, then rerun this script.')
+    raise SystemExit('Install ImageMagick to provide magick, then rerun this script.')
 
 
 def render(target, size):
-    subprocess.run([RENDERER, '--width', str(size), '--height', str(size), '--output', str(target), str(SOURCE)], check=True)
+    subprocess.run([RENDERER, str(SOURCE), '-colorspace', 'sRGB', '-filter', 'Lanczos',
+                    '-resize', f'{size}x{size}', '-alpha', 'off', f'PNG24:{target}'], check=True)
 
 
 for platform in ['ios', 'macos']:

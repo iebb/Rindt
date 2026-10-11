@@ -374,7 +374,7 @@ class L10nEn extends L10n {
   String get jochenUrl => 'Server address';
 
   @override
-  String get jochenToken => 'Access token';
+  String get jochenToken => 'Device key';
 
   @override
   String get jochenTokenHint => 'Copy from the Jochen web page';
@@ -722,4 +722,28 @@ class L10nEn extends L10n {
   String outgoingReadyCountdown(String time) {
     return 'Ready to call. Return to server in $time';
   }
+
+  @override
+  String get jochenDeviceKey => 'Device key';
+
+  @override
+  String get jochenDeviceKeyHelp =>
+      'Get a key for this phone, then link its numbers on the server’s iOS page.';
+
+  @override
+  String get jochenGetDeviceKey => 'Get device key';
+
+  @override
+  String get jochenCopyDeviceKey => 'Copy device key';
+
+  @override
+  String get jochenDeviceKeyCopied => 'Device key copied';
+
+  @override
+  String get jochenPairingPending =>
+      'Copy this device key and link its numbers on the server’s iOS page, then connect.';
+
+  @override
+  String get jochenRegistrationLimit =>
+      'Too many device registrations. Try later or contact the administrator.';
 }

@@ -367,7 +367,7 @@ class L10nZh extends L10n {
   String get jochenUrl => '服务器地址';
 
   @override
-  String get jochenToken => '接入令牌';
+  String get jochenToken => '设备令牌';
 
   @override
   String get jochenTokenHint => '从 Jochen 网页复制';
@@ -702,4 +702,25 @@ class L10nZh extends L10n {
   String outgoingReadyCountdown(String time) {
     return '可直接拨号，$time 后恢复服务器';
   }
+
+  @override
+  String get jochenDeviceKey => '设备令牌';
+
+  @override
+  String get jochenDeviceKeyHelp => '在 App 获取独立令牌，再到服务器的 iOS 接入页关联号码。';
+
+  @override
+  String get jochenGetDeviceKey => '获取设备令牌';
+
+  @override
+  String get jochenCopyDeviceKey => '复制设备令牌';
+
+  @override
+  String get jochenDeviceKeyCopied => '设备令牌已复制';
+
+  @override
+  String get jochenPairingPending => '请复制设备令牌，到服务器的 iOS 接入页关联号码后再连接。';
+
+  @override
+  String get jochenRegistrationLimit => '设备注册次数过多，请稍后重试或联系管理员。';
 }

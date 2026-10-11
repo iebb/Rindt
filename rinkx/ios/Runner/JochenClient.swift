@@ -87,6 +87,7 @@ class JochenClient {
     value.removeValue(forKey: "accountSessions")
     value.removeValue(forKey: "accountLoginBlocks")
     value.removeValue(forKey: "pendingUnregistrations")
+    value.removeValue(forKey: "devicePairings")
     value["incomingAccounts"] = incomingAccounts ?? (configured ? accounts : [])
     value["incomingAccountsConfigured"] = configured || incomingAccounts != nil
     value["configured"] = configured; value["connected"] = connected
@@ -99,9 +100,37 @@ class JochenClient {
     // These settings correspond to Xcode's Debug vs Archive provisioning.
     Bundle.main.object(forInfoDictionaryKey: "RindtAPNSEnvironment") as? String ?? "production"
   }
+  func preparePairing(_ address: String) throws -> [String: Any] {
+    guard let url = URL(string: address), let host = url.host,
+          url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+          url.path.isEmpty,
+          url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)) else {
+      throw Self.error("invalid_url")
+    }
+    var pairings = configuration["devicePairings"] as? [String: String] ?? [:]
+    let key: String
+    if let existing = pairings[address] {
+      key = existing
+    } else if configuration["url"] as? String == address,
+              let existing = configuration["token"] as? String, existing.hasPrefix("rindt_") {
+      key = existing
+    } else {
+      var bytes = [UInt8](repeating: 0, count: 32)
+      guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { throw Self.error("keychain_error") }
+      key = "rindt_" + Data(bytes).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    pairings[address] = key
+    var next = configuration; next["devicePairings"] = pairings
+    // Save before contacting the server, making registration retries idempotent.
+    try settingsWriter(next); configuration = next
+    return ["token": key, "deviceId": deviceID, "environment": environment,
+            "apnsToken": apnsToken, "voipToken": callkitEnabled ? voipToken : ""]
+  }
   func configure(_ proposed: [String: Any], canCommit: @escaping () -> Bool = { true }, completion: @escaping (Result<Void, Error>) -> Void) {
     guard pendingConfiguration == nil else { completion(.failure(Self.error("configuration_in_progress"))); return }
     var next = proposed
+    next["devicePairings"] = configuration["devicePairings"]
     next["localIncomingAccounts"] = configuration["localIncomingAccounts"]
     next["accountLoginBlocks"] = configuration["accountLoginBlocks"]
     next["deviceId"] = (proposed["deviceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? deviceID
@@ -113,6 +142,7 @@ class JochenClient {
       cleared["localIncomingAccounts"] = configuration["localIncomingAccounts"]
       cleared["accountLoginBlocks"] = configuration["accountLoginBlocks"]
       cleared["pendingUnregistrations"] = configuration["pendingUnregistrations"]
+      cleared["devicePairings"] = configuration["devicePairings"]
       queueUnregistration(old, in: &cleared)
       do { try settingsWriter(cleared) } catch { completion(.failure(error)); return }
       disconnect(); configuration = cleared; setState("disconnected")

@@ -42,15 +42,17 @@ record_after_seconds = 20
 # Optional iOS backend. Use HTTPS via your reverse proxy.
 [mobile]
 enabled = false
-api_token = "" # A separate shared pairing token, at least 24 characters.
+api_token = "" # Optional legacy shared token. New phones use independent device keys.
 devices = ".local/mobile-devices.json"
 
-# Server-only configuration; never ship the .p8 key with the iOS app.
-# Choose an Apple signing key authorized for this app's sandbox AND production.
+# An app-scoped TLS identity lets self-hosted servers push to juice.
 # Device registration selects the endpoint; TestFlight uses production.
+# For a custom app, use authentication = "token" and your own .p8 credentials.
 [apns]
-enabled = false
+enabled = false # Enable after installing the app's matching push certificate.
+authentication = "auto"
+certificate_path = "certs/apns/juice.pem"
 team_id = ""
 key_id = ""
-bundle_id = "pm.sox.rin" # Customize to match the iOS app's Bundle Identifier; no .voip suffix.
+bundle_id = "eu.badasstemple.juice" # App Bundle Identifier; no .voip suffix.
 key_path = "certs/apns/AuthKey.p8"

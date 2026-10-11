@@ -82,6 +82,28 @@ timing, automatic reconnects, and account health verification.
 See [Call session renewal](docs/call-keepalive.md) for the separate 30-second
 CallEx timer, original-client protocol evidence, and 90-second disconnect checks.
 
+## iOS push
+
+Enable iOS access in the web UI. In Rindt, enter your server's HTTPS address and
+tap “Get device key”. The phone saves a separate random key for that server in
+Keychain. Paste it into the web UI's iOS page, select the numbers to link, then
+connect in the app. The server stores only its hash; an unlinked key cannot read
+accounts or messages. Each key is bound to its device, including WebSocket and
+account-session requests. Revoke a phone from the web UI without changing other
+phones' keys. The optional `mobile.api_token` setting remains for old clients;
+leave it empty for new deployments.
+
+Keep the admin UI on loopback when exposing the mobile API through HTTPS. See
+[Apache mobile gateway](deploy/apache-mobile.conf.example) for an example that
+exposes `/api/mobile/` and `/healthz` while keeping the admin UI behind SSH.
+
+The TestFlight app uses `eu.badasstemple.juice`. Install its app-scoped APNs TLS
+identity at `certs/apns/juice.pem` to send SMS notifications and VoIP call pushes
+directly to Apple. Release packaging includes that identity when present in the
+source tree. Enable push in the web UI’s iOS settings after installing it.
+See [certificate setup, renewal and custom apps](certs/apns/README.md). Existing
+`.p8` configurations remain supported.
+
 ## Install
 
 Linux x86-64 or arm64 and Python 3.11 or newer are required when installing

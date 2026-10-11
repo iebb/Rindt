@@ -7,15 +7,15 @@ USAGE_GUIDE = """
   <section class="card"><h2>服务器已有账户：用 Jochen 登录</h2>
     <ol>
       <li>在<a href="/accounts">账户</a>页确认已有自己的号码。</li>
-      <li>打开<a href="/mobile">iOS 接入</a>，勾选「允许 iOS Rindt 连接」并保存。点击「显示设备接入令牌」，复制令牌。</li>
-      <li>在 iOS Rindt 登录页选择「使用 Jochen 登录」，填写服务器地址和接入令牌，再点登录。服务器地址由服务提供者提供，例如 <code>https://jochen.example.com</code>。</li>
+      <li>打开<a href="/mobile">iOS 接入</a>，勾选「允许 iOS Rindt 连接」并保存。</li>
+      <li>在 iOS Rindt 登录页选择「使用 Jochen 登录」，填写 HTTPS 服务器地址，点击「获取设备令牌」。复制 App 令牌到网页的 iOS 接入页，勾选关联号码，再回到 App 连接。</li>
       <li>允许通知权限。账户会自动载入，无需再次用验证码登录。</li>
     </ol>
-    <p>网页密码用于登录本网页；接入令牌用于连接 App，两者不能混用。</p>
+    <p>网页密码用于登录本网页；每台手机有独立的设备令牌，只能访问关联的号码。可在 iOS 接入页撤销单台设备。</p>
   </section>
   <section class="card"><h2>手机已有账户：同步到 Jochen</h2>
     <ol>
-      <li>在 Rindt 的账户页打开「Jochen 服务器」，填写服务器地址和接入令牌。</li>
+      <li>在 Rindt 的账户页打开「Jochen 服务器」，填写地址并获取设备令牌，在网页关联设备后连接。</li>
       <li>确认「待同步账户」中的号码，点击「上传账户并连接」。已连接的手机点击「同步到 Jochen」。</li>
       <li>完成后在网页<a href="/accounts">账户</a>页查看号码。</li>
     </ol>
@@ -54,7 +54,8 @@ USAGE_GUIDE = """
       <thead><tr><th>情况</th><th>操作</th></tr></thead>
       <tbody>
         <tr><td>服务器暂无账户</td><td>可以先连接服务器，再用手机号登录并在「Jochen 服务器」中上传账户；也可在网页账户页导入已有账户。</td></tr>
-        <tr><td>接入令牌不正确</td><td>在网页 iOS 接入页重新显示并复制令牌。令牌被更换后，已连接的手机也需要更新。</td></tr>
+        <tr><td>设备尚未关联</td><td>复制 App 的设备令牌到网页 iOS 接入页，勾选号码并关联，再返回 App 连接。</td></tr>
+        <tr><td>设备令牌不正确</td><td>在 App 获取本设备的令牌，确认已在此服务器关联。设备被撤销后需要重新关联。</td></tr>
         <tr><td>号码登录已过期</td><td>在 Rindt 重新验证该号码，然后同步到 Jochen。</td></tr>
         <tr><td>手机未连接</td><td>检查网络、服务器地址和接入令牌，在 App 中重试。</td></tr>
         <tr><td>前台能接听，后台没有来电</td><td>检查通话方式是否为 iOS Rindt，以及 App 是否开启系统来电。网页显示推送服务未就绪时，联系服务提供者。</td></tr>

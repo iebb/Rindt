@@ -808,7 +808,7 @@ abstract class L10n {
   /// No description provided for @jochenToken.
   ///
   /// In en, this message translates to:
-  /// **'Access token'**
+  /// **'Device key'**
   String get jochenToken;
 
   /// No description provided for @jochenTokenHint.
@@ -1464,6 +1464,48 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Ready to call. Return to server in {time}'**
   String outgoingReadyCountdown(String time);
+
+  /// No description provided for @jochenDeviceKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Device key'**
+  String get jochenDeviceKey;
+
+  /// No description provided for @jochenDeviceKeyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Get a key for this phone, then link its numbers on the server’s iOS page.'**
+  String get jochenDeviceKeyHelp;
+
+  /// No description provided for @jochenGetDeviceKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Get device key'**
+  String get jochenGetDeviceKey;
+
+  /// No description provided for @jochenCopyDeviceKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy device key'**
+  String get jochenCopyDeviceKey;
+
+  /// No description provided for @jochenDeviceKeyCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Device key copied'**
+  String get jochenDeviceKeyCopied;
+
+  /// No description provided for @jochenPairingPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy this device key and link its numbers on the server’s iOS page, then connect.'**
+  String get jochenPairingPending;
+
+  /// No description provided for @jochenRegistrationLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many device registrations. Try later or contact the administrator.'**
+  String get jochenRegistrationLimit;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

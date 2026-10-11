@@ -1,0 +1,39 @@
+# Replace jochen.example.com with your hostname and issue its TLS certificate.
+# Enable Apache modules: ssl proxy proxy_http headers rewrite.
+# Keep Jochen's web.host at 127.0.0.1 and web.port at 8080.
+<VirtualHost *:80>
+    ServerName jochen.example.com
+    Alias /.well-known/acme-challenge/ /var/lib/jochen-acme/.well-known/acme-challenge/
+    <Directory /var/lib/jochen-acme/.well-known/acme-challenge>
+        Require all granted
+    </Directory>
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+    RewriteRule ^ https://jochen.example.com%{REQUEST_URI} [R=308,L]
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName jochen.example.com
+    SSLEngine On
+    SSLCertificateFile /etc/letsencrypt/live/jochen.example.com/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/jochen.example.com/privkey.pem
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+    DocumentRoot /var/lib/jochen-acme
+    <Directory /var/lib/jochen-acme>
+        Require all granted
+        Options -Indexes
+    </Directory>
+    ProxyRequests Off
+    ProxyPreserveHost On
+    RequestHeader unset X-Forwarded-For
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass /api/mobile/ http://127.0.0.1:8080/api/mobile/ upgrade=websocket timeout=120
+    ProxyPassReverse /api/mobile/ http://127.0.0.1:8080/api/mobile/
+    ProxyPass /healthz http://127.0.0.1:8080/healthz
+    ProxyPassReverse /healthz http://127.0.0.1:8080/healthz
+    <LocationMatch "^/(login|accounts|messages|mobile|providers|api/admin)(/|$)">
+        Require all denied
+    </LocationMatch>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "no-referrer"
+</VirtualHost>

@@ -82,3 +82,24 @@ call_ios=true
     assert reloaded.apns.key_path == tmp_path / "keys/key.p8"
     assert reloaded.notifications.call_ios
     assert not reloaded.notifications.call_telegram_user
+
+
+def test_bundled_certificate_settings_round_trip(tmp_path):
+    path = tmp_path / 'config.toml'
+    path.write_text('[web]\npassword="synthetic-password"\n[apns]\nenabled=true\ncertificate_path="certs/app.pem"\n')
+    config = load_config(path)
+    assert config.apns.authentication_method == 'certificate'
+    assert config.apns.bundle_id == 'eu.badasstemple.juice'
+    assert config.apns.certificate_path == tmp_path / 'certs/app.pem'
+    save_config(config)
+    assert load_config(path).apns == config.apns
+
+
+def test_existing_token_config_keeps_original_bundle_default(tmp_path):
+    path = tmp_path / 'config.toml'
+    path.write_text('[web]\npassword="synthetic-password"\n[apns]\nenabled=true\nteam_id="TEAM"\nkey_id="KEY"\n')
+    config = load_config(path)
+    assert config.apns.authentication_method == 'token'
+    assert config.apns.bundle_id == 'pm.sox.rin'
+    save_config(config)
+    assert load_config(path).apns == config.apns

@@ -166,7 +166,10 @@ jobs:
           cp justcall/README.md "release/$NAME/README.md"
           cp justcall/THIRD_PARTY_NOTICES.md "release/$NAME/THIRD_PARTY_NOTICES.md"
           cp justcall/certs/juphoon-ca.pem "release/$NAME/certs/juphoon-ca.pem"
-          cp justcall/certs/apns/.gitkeep "release/$NAME/certs/apns/.gitkeep"
+          cp justcall/certs/apns/README.md "release/$NAME/certs/apns/"
+          if test -f justcall/certs/apns/juice.pem; then
+            cp justcall/certs/apns/juice.pem "release/$NAME/certs/apns/"
+          fi
           chmod 0755 "release/$NAME/jochen" "release/$NAME/bin/jochen-monitor"
           tar -C release -czf "release/$NAME.tar.gz" "$NAME"
           cd release
