@@ -255,3 +255,50 @@ def test_pending_code_and_two_step_password_survive_unauthorized_bridge_retries(
             service.cancel()
             await asyncio.gather(service, return_exceptions=True)
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("stage", ["send_code_request", "sign_in", "code_challenge"])
+def test_logout_during_telegram_rpc_cannot_save_a_pending_or_authorized_session(tmp_path, monkeypatch, stage):
+    async def exercise():
+        clients = protocol_client(monkeypatch, errors.SessionPasswordNeededError if stage == "sign_in" else None)
+        admin, browser, csrf, target, reloads = await setup_admin(tmp_path)
+        original = target.read_bytes()
+        started, release = asyncio.Event(), asyncio.Event()
+        pending = None
+        # Delay the response after the Telegram RPC has already succeeded.
+        client_type = web_module.TelegramClient
+        method_name = "send_code_request" if stage == "send_code_request" else "sign_in"
+        method = getattr(client_type, method_name)
+        async def delayed(client, *args, **kwargs):
+            try:
+                return await method(client, *args, **kwargs)
+            finally:
+                started.set()
+                await release.wait()
+        try:
+            if stage != "send_code_request":
+                response = await browser.post("/providers/telegram-user/send-code", data={
+                    "csrf": csrf, "phone": "+8613800000000"})
+                assert response.status == 200
+                endpoint = "verify"
+                form = {"csrf": csrf, **({"password": PASSWORD} if stage == "sign_in" else {"code": "12345"})}
+            else:
+                endpoint, form = "send-code", {"csrf": csrf, "phone": "+8613800000000"}
+            monkeypatch.setattr(client_type, method_name, delayed)
+            pending = asyncio.create_task(browser.post("/providers/telegram-user/" + endpoint, data=form))
+            await asyncio.wait_for(started.wait(), 1)
+            response = await browser.post("/logout", data={"csrf": csrf}, allow_redirects=False)
+            assert response.status == 303
+            release.set()
+            response = await asyncio.wait_for(pending, 1)
+            assert response.status == 403
+            assert target.read_bytes() == original
+            assert not admin.telegram_logins and not reloads
+            assert clients[0].disconnected and not clients[0].path.exists()
+        finally:
+            release.set()
+            if pending is not None:
+                await asyncio.gather(pending, return_exceptions=True)
+            await browser.close()
+            await admin.close()
+    asyncio.run(exercise())

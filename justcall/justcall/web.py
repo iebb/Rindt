@@ -825,6 +825,7 @@ class WebAdmin:
                 "Telegram web login code request failed: %s", type(error).__name__
             )
             return self._telegram_login_error(session[1], "无法发送 Telegram 登录验证码")
+        await self._check_telegram_login(request, form, session[1], token, login)
         return self._page(
             "Telegram 用户登录",
             self._telegram_user_view(session[1], login, "请输入两步验证密码。" if login.needs_password else "验证码已发送。"),
@@ -861,29 +862,39 @@ class WebAdmin:
                 )
             login.authenticated = True
         except (SessionPasswordNeededError, PhonePasswordProtectedError):
+            await self._check_telegram_login(request, form, session[1], token, login)
             login.needs_password = True
             return self._page(
                 "Telegram 用户登录",
                 self._telegram_user_view(session[1], login, "请输入两步验证密码。"),
             )
         except PhoneCodeExpiredError as error:
+            await self._check_telegram_login(request, form, session[1], token, login)
             log.warning("Telegram web login code verification failed: %s", type(error).__name__)
             self.telegram_logins.pop(token, None)
             await self._discard_telegram_login(login)
             return self._telegram_login_error(session[1], "验证码已过期，请重新发送")
         except PhoneCodeInvalidError as error:
+            await self._check_telegram_login(request, form, session[1], token, login)
             log.warning("Telegram web login code verification failed: %s", type(error).__name__)
             return self._telegram_login_error(session[1], "验证码不正确，请重试", login)
         except PasswordHashInvalidError:
+            await self._check_telegram_login(request, form, session[1], token, login)
             return self._telegram_login_error(session[1], "两步验证密码不正确", login)
         except FloodWaitError:
+            await self._check_telegram_login(request, form, session[1], token, login)
             return self._telegram_login_error(session[1], "请求过于频繁，请稍后重试", login)
         except Exception as error:
+            await self._check_telegram_login(request, form, session[1], token, login)
             log.warning(
                 "Telegram web login verification failed: %s", type(error).__name__
             )
             return self._telegram_login_error(session[1], "Telegram 登录失败", login)
         await login.client.disconnect()
+        # Telegram RPCs and disconnect can outlive the admin's authorization or
+        # be superseded by another login. Recheck immediately before replacing
+        # the saved account, with no await between that check and the rename.
+        await self._check_telegram_login(request, form, session[1], token, login)
         source = pathlib.Path(f"{login.session_base}.session")
         target = pathlib.Path(f"{self.config.session}.session")
         if not source.is_file():
@@ -901,6 +912,17 @@ class WebAdmin:
         self._remove_telegram_login_files(login.session_base)
         self._schedule_reload()
         return self._page("设置", self._configuration_form(session[1], "", notice="Telegram 用户已登录"))
+
+    async def _check_telegram_login(self, request, form, csrf, token, login) -> None:
+        try:
+            self._check_csrf(request, form, csrf)
+            if self.telegram_logins.get(token) is not login or login.expires_at <= time.monotonic():
+                raise web.HTTPForbidden(text="Telegram 登录流程已失效，请重新登录。")
+        except web.HTTPForbidden:
+            if self.telegram_logins.get(token) is login:
+                self.telegram_logins.pop(token, None)
+            await self._discard_telegram_login(login)
+            raise
 
     def _telegram_login_error(
         self, csrf: str, message: str, login: TelegramLogin | None = None
@@ -994,6 +1016,9 @@ class WebAdmin:
             self._check_csrf(request, form, session[1])
             token = request.cookies.get(COOKIE_NAME, "")
             self.sessions.forget(token)
+            login = self.telegram_logins.pop(token, None)
+            if login is not None:
+                await self._discard_telegram_login(login)
         response = web.Response(status=303, headers={"Location": "/login"})
         response.del_cookie(COOKIE_NAME)
         return response
