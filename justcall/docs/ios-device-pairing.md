@@ -23,6 +23,8 @@ Jochen 使用类似 Bark 的设备注册方式。每台手机为每个服务器�
 
 对公网只开放 `/api/mobile/` 和 `/healthz`，并通过有效 HTTPS 证书转发至 Jochen 的本地监听端口。WebSocket 与 HTTP 接口使用相同的设备授权。[Apache 配置示例](../deploy/apache-mobile.conf.example) 适用于 Apache 2.4.47 或更新版本。
 
+设备注册按客户端 IP 限制每小时 10 台新设备，已有设备重试不占额度。使用本地反向代理时，代理必须清除客户端传入的 `X-Forwarded-For`，然后写入单个真实客户端 IP；上述 Apache 示例已包含此设置。Jochen 只接受回环地址代理提供的单个 IP，其他来源和多级地址头均忽略。
+
 管理网页保持监听 `127.0.0.1:8080`，通过 SSH 转发访问：
 
 ```sh

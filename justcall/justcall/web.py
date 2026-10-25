@@ -278,7 +278,7 @@ class WebAdmin:
                 return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         try:
             self._begin_reload()
         except ValueError as error:
@@ -347,7 +347,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         reload_started = False
         try:
             raw = str(form.get("account_json", "")).strip()
@@ -429,7 +429,7 @@ class WebAdmin:
                 return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         reload_started = False
         route_changed = False
         try:
@@ -557,7 +557,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         reload_started = False
         try:
             enabled = "mobile_enabled" in form
@@ -591,7 +591,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         try:
             if self.mobile is None or self.mobile.reloading:
                 raise ValueError("手机接入正在更新，请稍后重试")
@@ -605,7 +605,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         try:
             if self.mobile is None or self.mobile.reloading:
                 raise ValueError("手机接入正在更新，请稍后重试")
@@ -621,7 +621,7 @@ class WebAdmin:
                 return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         if _wants_json(request):
             return web.json_response({"token": self.config.mobile.api_token})
         return self._page("iOS 接入", self._mobile_view(session[1], reveal_token=True))
@@ -667,7 +667,7 @@ class WebAdmin:
                 return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         device_id = str(form.get("device_id", ""))
         try:
             if self.mobile is None or self.mobile.reloading:
@@ -790,7 +790,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         phone = re.sub(r"[\s()-]", "", str(form.get("phone", "")).strip())
         if not re.fullmatch(r"\+[1-9]\d{6,14}", phone):
             return self._telegram_login_error(session[1], "请输入带国家区号的电话号码，例如 +8613800000000")
@@ -835,7 +835,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         token = request.cookies.get(COOKIE_NAME, "")
         login = await self._active_telegram_login(token)
         if login is None:
@@ -934,7 +934,7 @@ class WebAdmin:
         if session is None:
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         reload_started = False
         try:
             candidate = self._candidate(form)
@@ -966,7 +966,7 @@ class WebAdmin:
                 return web.json_response({"error": "请重新登录"}, status=401)
             raise web.HTTPFound("/login")
         form = await request.post()
-        self._check_csrf(form, session[1])
+        self._check_csrf(request, form, session[1])
         try:
             bark = self._bark_candidate(form)
             validate_bark(bark, require_key=True)
@@ -991,15 +991,22 @@ class WebAdmin:
         session = self._session(request)
         if session is not None:
             form = await request.post()
-            self._check_csrf(form, session[1])
+            self._check_csrf(request, form, session[1])
             token = request.cookies.get(COOKIE_NAME, "")
             self.sessions.forget(token)
         response = web.Response(status=303, headers={"Location": "/login"})
         response.del_cookie(COOKIE_NAME)
         return response
 
-    def _check_csrf(self, form, expected: str) -> None:
-        if not secrets.compare_digest(str(form.get("csrf", "")), expected):
+    def _check_csrf(self, request: web.Request, form, expected: str) -> None:
+        # Reading a slow body can yield after the initial session lookup. A
+        # logout or password change during that read must revoke this request,
+        # too, before it changes settings or starts a provider operation.
+        session = self._session(request)
+        if session is None or not secrets.compare_digest(session[1].encode(), expected.encode()):
+            request.pop("admin_session_token", None)
+            raise web.HTTPForbidden(text="会话已失效，请重新登录。")
+        if not secrets.compare_digest(str(form.get("csrf", "")).encode(), expected.encode()):
             raise web.HTTPForbidden(text="表单已失效，请刷新页面后重试。")
 
     def _schedule_reload(self) -> None:

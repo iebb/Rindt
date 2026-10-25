@@ -61,6 +61,9 @@ async def _exercise_browser_restart(tmp_path) -> None:
         assert response.cookies[COOKIE_NAME]["max-age"] == str(SESSION_SECONDS)
         body = await response.text()
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        # Arbitrary form input must reject cleanly, including non-ASCII tokens.
+        malformed = await restarted.post("/logout", data={"csrf": "无效令牌"}, allow_redirects=False)
+        assert malformed.status == 403
         response = await restarted.post("/logout", data={"csrf": csrf}, allow_redirects=False)
         assert response.status == 303
         assert response.cookies[COOKIE_NAME]["max-age"] == "0"

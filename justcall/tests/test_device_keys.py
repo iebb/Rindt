@@ -2,11 +2,14 @@ import asyncio
 import dataclasses
 import json
 import re
+from types import SimpleNamespace
+
+import pytest
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from justcall.mobile import MobileBackend
+from justcall.mobile import MobileBackend, _registration_origin
 from justcall.web import WebAdmin
 from test_mobile import configuration, ACCOUNT, TOKEN
 
@@ -138,3 +141,41 @@ def test_approved_phone_upload_only_returns_its_accounts_and_keeps_the_grant(tmp
             await client.close()
             await backend.close()
     asyncio.run(exercise())
+
+
+def test_registration_quota_is_per_forwarded_client_at_local_gateway(tmp_path):
+    async def exercise():
+        backend = MobileBackend(configuration(tmp_path))
+        app = web.Application()
+        backend.add_routes(app)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        async def provision(identifier, address):
+            return await client.post("/api/mobile/device-token", headers={
+                "Authorization": "Bearer " + KEY, "X-Forwarded-For": address,
+            }, json={"device_id": identifier, "environment": "production"})
+        try:
+            for address in ("192.0.2.10", "2001:db8::10"):
+                for index in range(10):
+                    assert (await provision(f"phone-{len(backend.devices)}", address)).status == 200
+                assert (await provision("excess", address)).status == 429
+            # A lost registration response may still be retried after the quota.
+            assert (await provision("phone-0", "192.0.2.10")).status == 200
+            assert len(backend.devices) == 20
+        finally:
+            await client.close()
+            await backend.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("peer,forwarded,expected", [
+    ("192.0.2.1", "198.51.100.10", "192.0.2.1"),
+    ("2001:db8::1", "198.51.100.10", "2001:db8::1"),
+    ("127.0.0.1", "198.51.100.10, 192.0.2.1", "127.0.0.1"),
+    ("127.0.0.1", "invalid", "127.0.0.1"),
+    ("::1", "2001:0db8::10", "2001:db8::10"),
+    ("127.0.0.1", "", "127.0.0.1"),
+])
+def test_forwarded_registration_address_requires_one_ip_and_loopback_peer(peer, forwarded, expected):
+    request = SimpleNamespace(remote=peer, headers={"X-Forwarded-For": forwarded})
+    assert _registration_origin(request) == expected

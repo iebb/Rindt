@@ -1,0 +1,117 @@
+name: Validate Rindt and Jochen
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jochen:
+    name: Jochen Python and Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: justcall
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: justcall/pyproject.toml
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: justcall/go.mod
+          cache-dependency-path: justcall/go.sum
+      - name: Test server and monitor
+        run: |
+          python -m pip install . pytest
+          python -m pytest -q
+          go test -race ./...
+          go vet ./...
+
+  rindt:
+    name: Rindt Flutter and Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Flutter 3.44.2
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/flutter.tar.xz" \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz
+          echo "b0de1d19754688ec6769c9a067db3b0594479d3d767f971bfecfc132904c8d5e  $RUNNER_TEMP/flutter.tar.xz" | sha256sum --check
+          tar -xf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Analyze, test and compile Android
+        working-directory: rinkx
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          flutter analyze
+          flutter test
+          flutter build apk --debug --target-platform android-arm64
+
+  rindt-ios:
+    name: Rindt iOS native tests
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: justcall/go.mod
+          cache-dependency-path: justcall/go.sum
+      - name: Install Flutter 3.44.2 arm64
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/flutter.zip" \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.44.2-stable.zip
+          echo "57fbfdc7032678ab30ad577872bbfc4114a25d3cba94fbfa14a050ec61381a23  $RUNNER_TEMP/flutter.zip" | shasum -a 256 --check
+          unzip -q "$RUNNER_TEMP/flutter.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Build simulator app without signing
+        working-directory: rinkx
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          flutter build ios --simulator --no-codesign --debug
+      - name: Run native device-pairing tests
+        working-directory: rinkx
+        shell: bash
+        run: |
+          RINDT_SIMULATOR="$(python3 - <<'PYTHON'
+          import json
+          import subprocess
+          value = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          phones = [device["udid"] for runtime, devices in value["devices"].items()
+                    if ".iOS-" in runtime for device in devices if device["name"].startswith("iPhone")]
+          if not phones:
+              raise SystemExit("No available iPhone simulator")
+          print(phones[0])
+          PYTHON
+          )"
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
+            -configuration Debug -destination "platform=iOS Simulator,id=$RINDT_SIMULATOR" \
+            -resultBundlePath build/native-tests.xcresult CODE_SIGNING_ALLOWED=NO
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: rindt-ios-test-results
+          path: rinkx/build/native-tests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

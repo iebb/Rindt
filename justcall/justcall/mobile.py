@@ -5,6 +5,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -45,6 +46,20 @@ def _account_number(account: dict[str, Any]) -> str:
     if explicit:
         return "+" + explicit.lstrip("+")
     return "+" + str(account.get("country_code", "")).strip().lstrip("+") + str(account.get("mobile", "")).strip()
+
+
+def _registration_origin(request: web.Request) -> str:
+    peer = request.remote or ""
+    try:
+        address = ipaddress.ip_address(peer)
+        # The local HTTPS gateway must discard incoming X-Forwarded-For and
+        # supply one client address (see deploy/apache-mobile.conf.example).
+        # Remote clients and untrusted proxy chains cannot choose their bucket.
+        if address.is_loopback and request.headers.get("X-Forwarded-For"):
+            return ipaddress.ip_address(request.headers["X-Forwarded-For"].strip()).compressed
+        return address.compressed
+    except ValueError:
+        return peer
 
 
 def _atomic_json(path: pathlib.Path, value: object) -> None:
@@ -173,6 +188,7 @@ class MobileBackend:
             value = await request.json()
             device_id, account, session_id = (str(value.get(field) or "") for field in ("device_id", "account", "session_id"))
             self._authorize(request, device_id)
+            self._require_available()
             if session_id or not optional_session:
                 uuid.UUID(session_id)
         except (ValueError, TypeError, AttributeError) as error:
@@ -269,6 +285,8 @@ class MobileBackend:
             tokens = self._push_tokens(value)
         except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
+        # A configuration reload may start while the request body arrives.
+        self._require_available()
         previous = self.devices.get(device_id)
         digest = self._key_hash(key)
         if previous and not hmac.compare_digest(previous.get("key_hash", ""), digest):
@@ -278,7 +296,7 @@ class MobileBackend:
             self.registration_attempts = {ip: [t for t in attempts if now - t < 3600]
                                           for ip, attempts in self.registration_attempts.items()
                                           if attempts and now - attempts[-1] < 3600}
-            attempts = self.registration_attempts.setdefault(request.remote or "", [])
+            attempts = self.registration_attempts.setdefault(_registration_origin(request), [])
             if len(attempts) >= 10 or sum(not d.get("approved", True) for d in self.devices.values()) >= 100:
                 raise web.HTTPTooManyRequests(text="Too many pending device registrations")
             attempts.append(now)
@@ -419,6 +437,7 @@ class MobileBackend:
             value = await request.json()
             device_id = str(value.get("device_id") or "")
             self._authorize(request, device_id)
+            self._require_available()
             if device_id not in self.devices:
                 raise web.HTTPForbidden(text="Register this device first")
             self.set_incoming_accounts(device_id, value.get("incoming_accounts"))
@@ -453,6 +472,9 @@ class MobileBackend:
             raise web.HTTPServiceUnavailable(text="服务器暂时无法更新账户")
         try:
             raw = await request.read()
+            # The device may have been revoked while uploading the body.
+            device_id = self._authorize(request)
+            self._require_available()
             if len(raw) > MAX_ACCOUNT_IMPORT_BYTES:
                 raise ValueError("账户文件不能超过 512 KB")
             _, incoming = load_account_document_from_value(json.loads(raw))
