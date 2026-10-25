@@ -49,9 +49,9 @@ devices = ".local/mobile-devices.json"
 # Device registration selects the endpoint; TestFlight uses production.
 # For a custom app, use authentication = "token" and your own .p8 credentials.
 [apns]
-enabled = false # Enable after installing the app's matching push certificate.
+enabled = true
 authentication = "auto"
-certificate_path = "certs/apns/juice.pem"
+certificate_path = "" # Uses the built-in juice identity; a path overrides it.
 team_id = ""
 key_id = ""
 bundle_id = "eu.badasstemple.juice" # App Bundle Identifier; no .voip suffix.

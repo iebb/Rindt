@@ -103,3 +103,14 @@ def test_existing_token_config_keeps_original_bundle_default(tmp_path):
     assert config.apns.bundle_id == 'pm.sox.rin'
     save_config(config)
     assert load_config(path).apns == config.apns
+
+
+def test_default_push_identity_is_embedded_and_round_trips(tmp_path):
+    path = tmp_path / 'config.toml'
+    path.write_text('[web]\npassword="synthetic-password"\n[apns]\nenabled=true\n')
+    config = load_config(path)
+    assert config.apns.certificate_path is None
+    assert config.apns.authentication_method == 'certificate'
+    save_config(config)
+    assert 'certificate_path = ""' in path.read_text()
+    assert load_config(path).apns == config.apns

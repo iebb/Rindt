@@ -97,10 +97,12 @@ Keep the admin UI on loopback when exposing the mobile API through HTTPS. See
 [Apache mobile gateway](deploy/apache-mobile.conf.example) for an example that
 exposes `/api/mobile/` and `/healthz` while keeping the admin UI behind SSH.
 
-The TestFlight app uses `eu.badasstemple.juice`. Install its app-scoped APNs TLS
-identity at `certs/apns/juice.pem` to send SMS notifications and VoIP call pushes
-directly to Apple. Release packaging includes that identity when present in the
-source tree. Enable push in the web UI’s iOS settings after installing it.
+The TestFlight app uses `eu.badasstemple.juice`. Its intentionally public,
+app-scoped APNs TLS identity is embedded in the server executable, allowing SMS
+notifications and VoIP call pushes directly to Apple without an external key
+file. The repository and release archive also provide `certs/apns/juice.pem`.
+Enable push in the web UI’s iOS settings. An empty `certificate_path` uses the
+embedded identity; an explicit path overrides it and must be valid.
 See [certificate setup, renewal and custom apps](certs/apns/README.md). Existing
 `.p8` configurations remain supported.
 

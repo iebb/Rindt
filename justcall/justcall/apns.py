@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import ssl
+import tempfile
 import time
 from typing import Any
 
@@ -12,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from .config import APNsConfig, validate_apns
+from .config import APNsConfig, apns_certificate_material, validate_apns
 
 
 def _base64url(value: bytes) -> str:
@@ -43,7 +44,13 @@ class APNsProvider:
         validate_apns(self.config)
         if self.config.authentication_method == "certificate":
             context = ssl.create_default_context(cafile=certifi.where())
-            context.load_cert_chain(str(self.config.certificate_path))
+            # OpenSSL loads client identities from a filename. The default PEM
+            # lives inside the executable; this private temporary file exists
+            # only while the SSL context is initialized, then is removed.
+            with tempfile.NamedTemporaryFile() as identity:
+                identity.write(apns_certificate_material(self.config))
+                identity.flush()
+                context.load_cert_chain(identity.name)
             self._tls = context
             return
         key = serialization.load_pem_private_key(self.config.key_path.read_bytes(), password=None)

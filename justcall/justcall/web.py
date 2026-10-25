@@ -754,7 +754,7 @@ class WebAdmin:
               <p class="muted">每台手机在 App 获取独立设备令牌，再在下方关联号码。</p>
               <label class="inline-check"><input name="apns_enabled" type="checkbox"{apns_enabled}>启用 iOS 推送（短信、来电）</label>
               {_field("iOS 包名（Bundle ID）", "apns_bundle_id", bundle_id, placeholder="eu.badasstemple.juice", required=True)}
-              <p class="muted">TestFlight 版本使用 eu.badasstemple.juice。启用推送前由管理员安装匹配此应用的推送证书。</p>
+              <p class="muted">TestFlight 版本使用 eu.badasstemple.juice，默认使用内置推送证书，无需另外配置。</p>
               <button type="submit">保存接入设置</button>
             </form>
             <form method="post" action="/mobile/device/link" class="import-form top-gap">

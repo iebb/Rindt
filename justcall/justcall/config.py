@@ -61,7 +61,7 @@ class APNsConfig:
     bundle_id: str = "eu.badasstemple.juice"
     key_path: pathlib.Path = pathlib.Path("certs/apns/AuthKey.p8")
     authentication: str = "auto"
-    certificate_path: pathlib.Path = pathlib.Path("certs/apns/juice.pem")
+    certificate_path: pathlib.Path | None = None
 
     @property
     def authentication_method(self) -> str:
@@ -148,7 +148,7 @@ def load_config(path: str | pathlib.Path) -> Config:
             bundle_id=str(apns.get("bundle_id", "pm.sox.rin" if apns.get("team_id") or apns.get("key_id") else "eu.badasstemple.juice")).strip(),
             key_path=_resolved(base, str(apns.get("key_path", "certs/apns/AuthKey.p8"))),
             authentication=str(apns.get("authentication", "auto")).strip(),
-            certificate_path=_resolved(base, str(apns.get("certificate_path", "certs/apns/juice.pem"))),
+            certificate_path=_resolved(base, str(apns["certificate_path"])) if apns.get("certificate_path") else None,
         ),
         web=WebConfig(
             enabled=bool(web.get("enabled", True)),
@@ -269,6 +269,15 @@ def validate_mobile(config: Config) -> None:
         raise ValueError("mobile api_token must contain at least 24 characters")
 
 
+def apns_certificate_material(config: APNsConfig) -> bytes:
+    if config.certificate_path is None:
+        from .builtin_apns import JUICE_PEM
+        return JUICE_PEM
+    if not config.certificate_path.is_file():
+        raise ValueError("apns certificate file not found")
+    return config.certificate_path.read_bytes()
+
+
 def validate_apns(config: APNsConfig) -> None:
     if not config.enabled:
         return
@@ -277,9 +286,7 @@ def validate_apns(config: APNsConfig) -> None:
     if config.authentication_method not in {"token", "certificate"}:
         raise ValueError("apns authentication must be auto, certificate, or token")
     if config.authentication_method == "certificate":
-        if not config.certificate_path.is_file():
-            raise ValueError("apns certificate file not found")
-        material = config.certificate_path.read_bytes()
+        material = apns_certificate_material(config)
         try:
             certificate = x509.load_pem_x509_certificate(material)
             key = serialization.load_pem_private_key(material, password=None)
@@ -361,7 +368,7 @@ devices = {_toml_string(_config_path(base, config.mobile.devices))}
 [apns]
 enabled = {str(config.apns.enabled).lower()}
 authentication = {_toml_string(config.apns.authentication)}
-certificate_path = {_toml_string(_config_path(base, config.apns.certificate_path))}
+certificate_path = {_toml_string(_config_path(base, config.apns.certificate_path) if config.apns.certificate_path else "")}
 team_id = {_toml_string(config.apns.team_id)}
 key_id = {_toml_string(config.apns.key_id)}
 bundle_id = {_toml_string(config.apns.bundle_id)}

@@ -138,3 +138,53 @@ def test_certificate_rejects_wrong_app_expiry_and_mismatched_key(tmp_path, optio
     config = APNsConfig(enabled=True, certificate_path=make_certificate(tmp_path / "apns.pem", **options))
     with pytest.raises(ValueError, match=reason):
         validate_apns(config)
+
+
+def test_embedded_identity_needs_no_external_file_and_removes_temporary_pem(tmp_path, monkeypatch):
+    import pathlib
+    import ssl
+    import sys
+    from types import SimpleNamespace
+    from justcall.config import validate_apns
+
+    material = make_certificate(tmp_path / "source.pem").read_bytes()
+    (tmp_path / "source.pem").unlink()
+    monkeypatch.setitem(sys.modules, "justcall.builtin_apns", SimpleNamespace(JUICE_PEM=material))
+    paths = []
+    load = ssl.SSLContext.load_cert_chain
+    def capture(context, filename, *args, **kwargs):
+        path = pathlib.Path(filename)
+        assert path.read_bytes() == material
+        assert path.stat().st_mode & 0o777 == 0o600
+        paths.append(path)
+        return load(context, filename, *args, **kwargs)
+    monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", capture)
+    config = APNsConfig(enabled=True)
+    validate_apns(config)
+    provider = APNsProvider(config)
+    provider.start()
+    assert provider._tls.verify_mode == ssl.CERT_REQUIRED
+    assert provider._tls.check_hostname
+    assert paths and all(not path.exists() for path in paths)
+    # An explicit override must not fall back to the built-in identity.
+    with pytest.raises(ValueError, match="file not found"):
+        validate_apns(APNsConfig(enabled=True, certificate_path=tmp_path / "missing.pem"))
+
+
+def test_embedded_identity_cannot_push_for_another_app(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from justcall.config import validate_apns
+    material = make_certificate(tmp_path / "source.pem").read_bytes()
+    monkeypatch.setitem(sys.modules, "justcall.builtin_apns", SimpleNamespace(JUICE_PEM=material))
+    with pytest.raises(ValueError, match="does not match bundle_id"):
+        validate_apns(APNsConfig(enabled=True, bundle_id="com.example.other"))
+
+
+def test_distributed_identity_is_current_and_matches_embedded_material():
+    import pathlib
+    from justcall.config import apns_certificate_material, validate_apns
+    config = APNsConfig(enabled=True)
+    validate_apns(config)
+    distributed = pathlib.Path(__file__).resolve().parents[1] / "certs/apns/juice.pem"
+    assert apns_certificate_material(config) == distributed.read_bytes()

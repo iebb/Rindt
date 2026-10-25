@@ -8,6 +8,7 @@ if [[ "$(uname -s)" != "Linux" ]]; then
 fi
 
 JOCHEN_PYTHON="${JOCHEN_PYTHON:-python3}"
+"$JOCHEN_PYTHON" scripts/embed-apns.py
 "$JOCHEN_PYTHON" -m PyInstaller \
   --clean \
   --noconfirm \
