@@ -456,7 +456,14 @@ class WebAdmin:
                           <input type="hidden" name="confirm" value="resume">
                           <button type="submit">确认恢复</button>
                         </form></div></section>""")
-                await self.mobile.account_sessions.release(_account_key(accounts[index]), "", "", force=True)
+                mobile = self.mobile
+                def validate_restore():
+                    self._check_csrf(request, form, session[1])
+                    if self.reloading or self.mobile is not mobile or mobile.reloading:
+                        raise ValueError("服务正在更新，请稍后重试")
+                await mobile.account_sessions.release(
+                    _account_key(accounts[index]), "", "", force=True, validate=validate_restore,
+                )
                 if _wants_json(request):
                     return web.json_response({"message": "正在恢复服务器接听"})
                 return self._page("账户管理", self._accounts_view(session[1], accounts, "", notice="正在恢复服务器接听"))

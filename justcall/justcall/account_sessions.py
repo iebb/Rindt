@@ -94,8 +94,12 @@ class AccountSessions:
             return {"reception_owner": "other_device"}
         return {"reception_owner": "this_device", "restore_session_id": owner["session_id"]}
 
-    async def acquire(self, account: str, device_id: str, session_id: str, *, leased: bool = False, user_initiated: bool = False) -> None:
+    async def acquire(self, account: str, device_id: str, session_id: str, *, leased: bool = False, user_initiated: bool = False, validate: Callable[[], None] | None = None) -> None:
         async with self.locks.setdefault(account, asyncio.Lock()):
+            # A request can wait behind another handoff after its initial
+            # authorization. Check again before changing durable ownership.
+            if validate is not None:
+                validate()
             owner = self.owners.get(account)
             if owner and owner.get("blocked_reason") and not user_initiated:
                 raise SessionError(409, owner["blocked_reason"], "此号码已暂停，请重新登录或主动接管")
@@ -127,8 +131,12 @@ class AccountSessions:
                 self.activity[account] = (time.monotonic() + self.lease_seconds, None)
             await self._control(account, "account_suspend", record, previous=owner)
 
-    async def release(self, account: str, device_id: str, session_id: str, *, force: bool = False, explicit_restore: bool = False) -> None:
+    async def release(self, account: str, device_id: str, session_id: str, *, force: bool = False, explicit_restore: bool = False, validate: Callable[[], None] | None = None) -> None:
         async with self.locks.setdefault(account, asyncio.Lock()):
+            # A request can wait behind another handoff after its initial
+            # authorization. Check again before changing durable ownership.
+            if validate is not None:
+                validate()
             owner = self.owners.get(account)
             if owner is None:
                 # An offline phone may finish before it ever reported acquire.
@@ -169,8 +177,12 @@ class AccountSessions:
         self.ready_windows.pop(account, None)
         return record
 
-    async def invalidate(self, account: str, device_id: str, session_id: str, *, reason: str, revision: str) -> None:
+    async def invalidate(self, account: str, device_id: str, session_id: str, *, reason: str, revision: str, validate: Callable[[], None] | None = None) -> None:
         async with self.locks.setdefault(account, asyncio.Lock()):
+            # A request can wait behind another handoff after its initial
+            # authorization. Check again before changing durable ownership.
+            if validate is not None:
+                validate()
             if not isinstance(reason, str) or reason not in BLOCKED_REASONS:
                 raise SessionError(400, "invalid_reason", "暂停原因无效")
             if not revision or revision != self.credential_revision(account):

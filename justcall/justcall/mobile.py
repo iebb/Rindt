@@ -193,16 +193,24 @@ class MobileBackend:
                 uuid.UUID(session_id)
         except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text="A device, account and UUID session_id are required") from error
+        self._authorize_account_request(request, device_id, account)
+        return device_id, account, session_id
+
+    def _authorize_account_request(self, request: web.Request, device_id: str, account: str) -> None:
+        self._authorize(request, device_id)
+        self._require_available()
         device = self.devices.get(device_id)
         if device is None or account not in device.get("accounts", []) or account not in self.accounts:
             raise web.HTTPForbidden(text="Register this device for the account first")
-        return device_id, account, session_id
 
     async def acquire_session(self, request: web.Request) -> web.Response:
         device_id, account, session_id = await self._session_request(request)
         value = await request.json()
         leased = value.get("lease_seconds") == 180
-        await self.account_sessions.acquire(account, device_id, session_id, leased=leased, user_initiated=value.get("user_initiated") is True)
+        await self.account_sessions.acquire(
+            account, device_id, session_id, leased=leased, user_initiated=value.get("user_initiated") is True,
+            validate=lambda: self._authorize_account_request(request, device_id, account),
+        )
         owner = self.account_sessions.owners.get(account, {})
         return web.json_response({"ok": True, "state": "local", "account": account, "session_id": session_id, "lease_seconds": owner.get("lease_seconds", 0)}, headers={"Cache-Control": "no-store"})
 
@@ -223,7 +231,10 @@ class MobileBackend:
     async def release_session(self, request: web.Request) -> web.Response:
         device_id, account, session_id = await self._session_request(request)
         value = await request.json()
-        await self.account_sessions.release(account, device_id, session_id, explicit_restore=value.get("explicit_restore") is True)
+        await self.account_sessions.release(
+            account, device_id, session_id, explicit_restore=value.get("explicit_restore") is True,
+            validate=lambda: self._authorize_account_request(request, device_id, account),
+        )
         return web.json_response({"ok": True, "state": "server", "connection_state": "connecting", "account": account, "session_id": session_id}, headers={"Cache-Control": "no-store"})
 
     async def invalidate_session(self, request: web.Request) -> web.Response:
@@ -232,7 +243,10 @@ class MobileBackend:
         revision = value.get("credential_revision")
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
             raise web.HTTPBadRequest(text="A credential_revision is required")
-        await self.account_sessions.invalidate(account, device_id, session_id, reason=value.get("reason"), revision=revision)
+        await self.account_sessions.invalidate(
+            account, device_id, session_id, reason=value.get("reason"), revision=revision,
+            validate=lambda: self._authorize_account_request(request, device_id, account),
+        )
         status = self.account_sessions.status(account) or {}
         if status:
             self.accounts[account].update(status)
@@ -581,20 +595,33 @@ class MobileBackend:
 
     async def unregister(self, request: web.Request) -> web.Response:
         self._authorize(request)
+        self._require_available()
         try:
             value = await request.json()
             device_id = str(value.get("device_id") or "")
             self._authorize(request, device_id)
-        except (ValueError, AttributeError) as error:
+            self._require_available()
+        except (ValueError, TypeError, AttributeError) as error:
             raise web.HTTPBadRequest(text="Invalid registration") from error
         if any(owner.get("device_id") == device_id for owner in self.account_sessions.owners.values()):
             raise SessionError(409, "session_owned", "请先结束本地接管，再退出服务器")
-        await self._release_device_calls(device_id)
-        self.devices.pop(device_id, None)
-        self._save_devices()
         connection = self.connections.get(device_id)
-        if connection:
-            await connection[0].close(code=1000, message=b"unregistered")
+        previous = self.devices.pop(device_id, None)
+        try:
+            # Revoke before awaiting monitor I/O, so a concurrent request
+            # cannot acquire ownership while this phone is signing out.
+            self._save_devices()
+        except OSError:
+            if previous is not None:
+                self.devices[device_id] = previous
+            raise
+        try:
+            await self._release_device_calls(device_id)
+        finally:
+            # A re-registration can reuse the ID while hangup is pending.
+            # Only the connection belonging to this registration may close.
+            if connection:
+                await connection[0].close(code=1000, message=b"unregistered")
         return web.json_response({"ok": True})
 
     async def account_list(self, request: web.Request) -> web.Response:
@@ -626,31 +653,48 @@ class MobileBackend:
                     pass
         return web.json_response({"messages": rows})
 
+    async def _websocket_device(self, request: web.Request, ws: web.WebSocketResponse) -> dict | None:
+        try:
+            _, device = self._device(request)
+            self._require_available()
+            return device
+        except web.HTTPException as error:
+            await ws.close(code=1012 if error.status == 503 else 1008, message=b"authorization changed")
+            return None
+
     async def websocket(self, request: web.Request) -> web.WebSocketResponse:
-        device_id, device = self._device(request)
+        device_id, _ = self._device(request)
         self._require_available()
         # URLSession's compressed client frames can fail RSV validation on
         # current iOS. Keep the small signaling/PCM frames uncompressed.
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
         await ws.prepare(request)
+        if await self._websocket_device(request, ws) is None:
+            return ws
         previous = self.connections.get(device_id)
         queue: asyncio.Queue = asyncio.Queue(maxsize=128)
         self.connections[device_id] = (ws, queue)
-        if previous:
-            await previous[0].close(code=1000, message=b"replaced")
-        timeout = self.disconnects.pop(device_id, None)
-        if timeout:
-            timeout.cancel()
-        device["last_seen"] = int(time.time())
-        self._save_devices()
-        await ws.send_json(self._snapshot(device_id))
-        # Reconnects restore the current media decision only to its owner. A
-        # relay decision supersedes an offer and must never restart local media.
-        for key, event in self.media_routes.items():
-            if self.owners.get(key) == device_id and event.get("account") in device["accounts"]:
-                self._enqueue(device_id, event)
-        sender = asyncio.create_task(self._send_events(ws, queue))
+        sender = None
         try:
+            if previous:
+                await previous[0].close(code=1000, message=b"replaced")
+            if self.connections.get(device_id, (None,))[0] is not ws:
+                await ws.close(code=1000, message=b"replaced")
+                return ws
+            device = await self._websocket_device(request, ws)
+            if device is None:
+                return ws
+            timeout = self.disconnects.pop(device_id, None)
+            if timeout:
+                timeout.cancel()
+            device["last_seen"] = int(time.time())
+            self._save_devices()
+            await ws.send_json(self._snapshot(device_id))
+            # Reconnects restore the current media decision only to its owner.
+            for key, event in self.media_routes.items():
+                if self.owners.get(key) == device_id and event.get("account") in device["accounts"]:
+                    self._enqueue(device_id, event)
+            sender = asyncio.create_task(self._send_events(ws, queue))
             async for message in ws:
                 if message.type != WSMsgType.TEXT:
                     continue
@@ -665,11 +709,13 @@ class MobileBackend:
                 except (ValueError, TypeError, AttributeError, RuntimeError) as error:
                     await ws.send_json({"type": "error", "request_id": command.get("request_id", "") if isinstance(command, dict) else "", "error": str(error)})
         finally:
-            sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
+            if sender is not None:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
             if self.connections.get(device_id, (None,))[0] is ws:
                 self.connections.pop(device_id, None)
-                self.disconnects[device_id] = asyncio.create_task(self._disconnect_timeout(device_id))
+                if device_id in self.devices and not self.reloading:
+                    self.disconnects[device_id] = asyncio.create_task(self._disconnect_timeout(device_id))
         return ws
 
     async def _send_events(self, ws: web.WebSocketResponse, queue: asyncio.Queue) -> None:
@@ -685,11 +731,14 @@ class MobileBackend:
         self.disconnects.pop(device_id, None)
 
     async def _release_device_calls(self, device_id: str) -> None:
-        for (index, call_id), owner in list(self.owners.items()):
+        # Snapshot both sets before the first await. A new registration using
+        # the same ID must not lose calls started while old hangups drain.
+        owners, outgoing = list(self.owners.items()), list(self.outgoing.items())
+        for (index, call_id), owner in owners:
             if owner == device_id:
                 with contextlib.suppress(RuntimeError, ConnectionError):
                     await self._write({"type": "hangup_call", "account_index": index, "call_id": call_id})
-        for (index, request_id), owner in list(self.outgoing.items()):
+        for (index, request_id), owner in outgoing:
             if owner == device_id:
                 with contextlib.suppress(RuntimeError, ConnectionError):
                     await self._write({"type": "hangup_call", "account_index": index, "request_id": request_id})
@@ -843,11 +892,14 @@ class MobileBackend:
                     current_route["ready"] = True
 
     async def _write(self, command: dict) -> None:
-        if self.writer is None or self.writer.is_closing():
+        writer = self.writer
+        if writer is None or writer.is_closing():
             raise RuntimeError("The Jochen call bridge is offline")
         async with self.writer_lock:
-            self.writer.write(json.dumps(command, separators=(",", ":")).encode() + b"\n")
-            await self.writer.drain()
+            if writer is not self.writer or writer.is_closing():
+                raise RuntimeError("The Jochen call bridge connection changed; retry the request")
+            writer.write(json.dumps(command, separators=(",", ":")).encode() + b"\n")
+            await writer.drain()
 
     def _for_device(self, event: dict, device_id: str) -> dict:
         if event.get("type") in {"ready", "status", "auth", "account_control"}:
