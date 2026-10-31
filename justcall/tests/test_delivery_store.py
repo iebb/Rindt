@@ -59,12 +59,13 @@ def test_telegram_startup_replays_stored_sms_once_after_restart(tmp_path):
         sink = TelegramSink.__new__(TelegramSink)
         sink.ready = False
         sink.config = SimpleNamespace(notifications=SimpleNamespace(
-            message_telegram_bot=True, message_telegram_user=False))
+            message_telegram_bot=True, message_telegram_user=False), allowed_user_ids=(123,), target_user_id=123)
         sink.bot = SimpleNamespace(send_message=AsyncMock())
         sink.start = AsyncMock()
         event = {"type": "sms", "event_id": "startup", "account": "+10000000000", "text": "hello"}
         path = tmp_path / "events.sqlite3"
         store = DeliveryStore(path)
+        sink.deliveries = store
         notifications = SimpleNamespace(enqueue=Mock())
         await _dispatch(event, sink, store, notifications)
         await _dispatch(event, sink, store, notifications)
@@ -73,6 +74,7 @@ def test_telegram_startup_replays_stored_sms_once_after_restart(tmp_path):
         assert not sink.bot.send_message.called
         store.close()
         store = DeliveryStore(path)
+        sink.deliveries = store
         sink.ready = True
         config = SimpleNamespace(session=tmp_path / "telegram.session")
         try:
@@ -94,9 +96,10 @@ def test_failed_telegram_sms_remains_pending(tmp_path):
         sink = TelegramSink.__new__(TelegramSink)
         sink.ready = True
         sink.config = SimpleNamespace(notifications=SimpleNamespace(
-            message_telegram_bot=True, message_telegram_user=False))
+            message_telegram_bot=True, message_telegram_user=False), allowed_user_ids=(123,), target_user_id=123)
         sink.bot = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("offline")))
         store = DeliveryStore(tmp_path / "events.sqlite3")
+        sink.deliveries = store
         try:
             await _dispatch({"type": "sms", "event_id": "retry"}, sink, store)
             assert not store.contains("retry")

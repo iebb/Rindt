@@ -102,3 +102,19 @@ ssh -L 8080:127.0.0.1:8080 your-server
 Then open `http://127.0.0.1:8080` locally. If the listen address is changed to a
 LAN or public interface, put the service behind an HTTPS reverse proxy so the
 configuration password and service credentials are encrypted in transit.
+
+## SMS delivery and incoming-call deduplication
+
+Telegram SMS delivery runs in a separate task. Slow or unavailable notification
+services cannot block account status, call audio, or call signaling. Failed
+messages remain in the event database and are retried periodically without a
+service restart.
+
+Delivery receipts are stored separately for each Telegram Bot recipient and
+Telegram user target. Retries and restarts skip recipients with a recorded
+success and retry only unconfirmed deliveries. Preserve the event database
+(default: `.local/events.sqlite3`) when updating; the receipt table is created
+automatically.
+
+Incoming calls are deduplicated by account and call ID. A new call from the same
+caller within 60 seconds is still handled normally when it has a new call ID.

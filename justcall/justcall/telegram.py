@@ -165,26 +165,38 @@ class TelegramSink:
         if not self.ready:
             return False
         delivered = True
+        identifier = self.deliveries.add_message(event)
         account = html.escape(str(event.get("account") or event.get("account_index", "Unknown account")))
         sender = html.escape(str(event.get("sender") or "Unknown sender"))
         text = html.escape(str(event.get("text") or ""))
         if self.config.notifications.message_telegram_bot:
-            try:
-                await self.bot.send_message(
-                    f"<b>Incoming SMS</b>\nAccount: <code>{account}</code>\nFrom: <code>{sender}</code>\n\n{text}",
-                )
-            except RuntimeError:
-                delivered = False
-                log.warning("Telegram bot SMS notification failed")
+            for target in self.config.allowed_user_ids:
+                destination = f"telegram-bot:{target}"
+                if self.deliveries.delivered_to(identifier, destination):
+                    continue
+                try:
+                    await self.bot.send_message(
+                        f"<b>Incoming SMS</b>\nAccount: <code>{account}</code>\nFrom: <code>{sender}</code>\n\n{text}",
+                        chat_id=target,
+                    )
+                except RuntimeError:
+                    delivered = False
+                    log.warning("Telegram bot SMS notification failed")
+                else:
+                    self.deliveries.mark_delivered_to(identifier, destination)
         if self.config.notifications.message_telegram_user:
-            try:
-                await self.client.send_message(
-                    self.config.target_user_id,
-                    f"收到短信\n账户：{html.unescape(account)}\n来自：{html.unescape(sender)}\n\n{html.unescape(text)}",
-                )
-            except Exception:
-                delivered = False
-                log.warning("Telegram user SMS notification failed")
+            destination = f"telegram-user:{self.config.target_user_id}"
+            if not self.deliveries.delivered_to(identifier, destination):
+                try:
+                    await self.client.send_message(
+                        self.config.target_user_id,
+                        f"收到短信\n账户：{html.unescape(account)}\n来自：{html.unescape(sender)}\n\n{html.unescape(text)}",
+                    )
+                except Exception:
+                    delivered = False
+                    log.warning("Telegram user SMS notification failed")
+                else:
+                    self.deliveries.mark_delivered_to(identifier, destination)
         return delivered
 
     async def incoming_call(self, event: dict[str, Any]) -> None:
@@ -217,9 +229,10 @@ class TelegramSink:
             return
         if self.call_in_progress:
             return  # Never queue a stale second invitation behind an active call.
-        key = (account_index, peer)
+        key = (account_index, raw_id)
         now = time.monotonic()
-        if now - self._last_call.get(key, 0) < 60:
+        self._last_call = {identity: at for identity, at in self._last_call.items() if now - at < 60}
+        if key in self._last_call:
             return
         self._last_call[key] = now
         route = self._account_route(account_index, str(event.get("account") or ""))

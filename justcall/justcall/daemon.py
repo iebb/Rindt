@@ -8,6 +8,7 @@ import logging
 import os
 import pathlib
 import sqlite3
+import time
 from typing import Any
 
 from .accounts import load_configured_account_document
@@ -20,6 +21,7 @@ from .web import WebAdmin
 
 log = logging.getLogger(__name__)
 BRIDGE_RESTART_DELAY = 5.0
+SMS_RETRY_SECONDS = 30.0
 
 
 async def serve(config_path: pathlib.Path) -> None:
@@ -115,10 +117,18 @@ async def _reset_mobile_bridge(mobile: MobileBackend | None, admin: WebAdmin | N
 class DeliveryStore:
     def __init__(self, path) -> None:
         self.sms_lock = asyncio.Lock()
+        self.delivery_lock = asyncio.Lock()
+        self.sms_pending = asyncio.Event()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path)
         self.connection.execute(
             "CREATE TABLE IF NOT EXISTS delivered (event_id TEXT PRIMARY KEY, delivered_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
+        self.connection.execute(
+            """CREATE TABLE IF NOT EXISTS message_deliveries (
+                event_id TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                PRIMARY KEY (event_id, destination))"""
         )
         self.connection.execute(
             """CREATE TABLE IF NOT EXISTS messages (
@@ -229,6 +239,18 @@ class DeliveryStore:
         self.connection.commit()
         return stored_id
 
+    def delivered_to(self, event_id: str, destination: str) -> bool:
+        return self.connection.execute(
+            "SELECT 1 FROM message_deliveries WHERE event_id = ? AND destination = ?",
+            (event_id, destination),
+        ).fetchone() is not None
+
+    def mark_delivered_to(self, event_id: str, destination: str) -> None:
+        self.connection.execute(
+            "INSERT OR IGNORE INTO message_deliveries VALUES (?, ?)", (event_id, destination),
+        )
+        self.connection.commit()
+
     def recent_messages(self, selector: str, limit: int) -> list[dict[str, Any]]:
         try:
             account_index = int(selector)
@@ -309,6 +331,7 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
     process: asyncio.subprocess.Process | None = None
     stderr_task: asyncio.Task[None] | None = None
     telegram_task: asyncio.Task[None] | None = None
+    sms_task: asyncio.Task[None] | None = None
     try:
         await notifications.start()
         if mobile is not None:
@@ -317,6 +340,7 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
             if admin is not None:
                 admin.telegram_state = "connecting"
             telegram_task = asyncio.create_task(_start_telegram(sink, config, deliveries, notifications, admin), name="telegram-connect")
+            sms_task = asyncio.create_task(_sms_delivery_loop(sink, deliveries), name="telegram-sms")
         else:
             if admin is not None:
                 admin.telegram_state = "disabled"
@@ -361,12 +385,17 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         async for line in process.stdout:
             try:
                 event = json.loads(line)
-                await _dispatch(event, sink, deliveries, notifications, mobile, admin)
+                await _dispatch(event, sink, deliveries, notifications, mobile, admin,
+                                defer_sms=isinstance(sink, TelegramSink))
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
         raise RuntimeError(f"Jochen monitor exited with status {return_code}")
     finally:
+        if sms_task is not None:
+            sms_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sms_task
         if telegram_task is not None:
             telegram_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -414,15 +443,48 @@ async def _start_telegram(sink, config, deliveries, notifications, admin) -> Non
     await _deliver_pending_sms(sink, deliveries)
 
 
-async def _deliver_pending_sms(sink, deliveries: DeliveryStore) -> None:
-    # Stored messages survive a Telegram login failure and a bridge restart.
-    # Replay only this channel: iOS and Bark have already seen these events.
-    for event in deliveries.pending_messages():
-        async with deliveries.sms_lock:
+async def _sms_delivery_loop(sink, deliveries: DeliveryStore) -> None:
+    retry_at: dict[str, float] = {}
+    while True:
+        deliveries.sms_pending.clear()
+        try:
+            await _deliver_pending_sms(sink, deliveries, retry_at=retry_at)
+        except Exception as error:
+            log.warning("Telegram SMS retry failed: %s", type(error).__name__)
+        try:
+            await asyncio.wait_for(deliveries.sms_pending.wait(), SMS_RETRY_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _deliver_pending_sms(sink, deliveries: DeliveryStore, *, retry_at: dict[str, float] | None = None) -> None:
+    # Network delivery never holds the ingestion lock or the monitor reader.
+    if not getattr(sink, "ready", True):
+        return
+    pending = deliveries.pending_messages()
+    if retry_at is not None:
+        current = {event["event_id"] for event in pending}
+        for identifier in list(retry_at):
+            if identifier not in current:
+                retry_at.pop(identifier)
+    for event in pending:
+        identifier = event["event_id"]
+        async with deliveries.delivery_lock:
             if deliveries.contains_message(event):
                 continue
-            if await sink.sms(event):
-                deliveries.add(event["event_id"])
+            if retry_at is not None and retry_at.get(identifier, 0) > time.monotonic():
+                continue
+            try:
+                delivered = await sink.sms(event)
+            except Exception as error:
+                log.warning("Telegram SMS delivery failed: %s", type(error).__name__)
+                delivered = False
+            if delivered:
+                deliveries.add(identifier)
+                if retry_at is not None:
+                    retry_at.pop(identifier, None)
+            elif retry_at is not None:
+                retry_at[identifier] = time.monotonic() + SMS_RETRY_SECONDS
 
 
 async def _log_stderr(process: asyncio.subprocess.Process) -> None:
@@ -438,6 +500,8 @@ async def _dispatch(
     notifications: NotificationManager | None = None,
     mobile: MobileBackend | None = None,
     admin: WebAdmin | None = None,
+    *,
+    defer_sms: bool = False,
 ) -> None:
     event_type = event.get("type")
     if admin is not None:
@@ -455,7 +519,11 @@ async def _dispatch(
                     notifications.enqueue(event)
                 if mobile is not None:
                     await mobile.handle_event(event)
-            if await sink.sms(event) and stored_id:
+        if defer_sms:
+            deliveries.sms_pending.set()
+            return
+        async with deliveries.delivery_lock:
+            if not deliveries.contains_message(event) and await sink.sms(event) and stored_id:
                 deliveries.add(stored_id)
     elif event_type == "call":
         if notifications is not None:
