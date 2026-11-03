@@ -345,6 +345,9 @@ class JustalkBridge(
         when (name) {
             "MtcCliServerLoginOkNotification" -> {
                 routerReady = true
+                // These foreground services receive calls even when the UI is closed.
+                MtcCliJNI.Mtc_CliWakeup(true)
+                MtcCliJNI.Mtc_CliRefresh()
                 if (registerGateway) {
                     emitAccountStatus("registering")
                     registerIncoming()
