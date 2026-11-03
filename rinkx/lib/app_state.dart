@@ -784,12 +784,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   String _messageAccountKey(SavedAccount account) => account.e164;
 
-  // Keep Android's existing native protocol keys; storage uses full numbers.
-  String _nativeAccountKey(SavedAccount account) => supportsIosBackend
-      ? account.e164
-      : account.accountId.isNotEmpty
-      ? account.accountId
-      : account.mobile;
+  String _nativeAccountKey(SavedAccount account) => account.e164;
 
   String accountKey(SavedAccount account) => _messageAccountKey(account);
 
