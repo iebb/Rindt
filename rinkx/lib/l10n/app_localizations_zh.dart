@@ -86,6 +86,9 @@ class L10nZh extends L10n {
   String get messages => '短信';
 
   @override
+  String get allInboxes => '所有收件箱';
+
+  @override
   String get voice => '通话';
 
   @override

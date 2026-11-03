@@ -247,6 +247,12 @@ abstract class L10n {
   /// **'Messages'**
   String get messages;
 
+  /// No description provided for @allInboxes.
+  ///
+  /// In en, this message translates to:
+  /// **'All inboxes'**
+  String get allInboxes;
+
   /// No description provided for @voice.
   ///
   /// In en, this message translates to:
