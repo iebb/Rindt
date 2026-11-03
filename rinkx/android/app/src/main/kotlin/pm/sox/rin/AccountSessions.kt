@@ -238,6 +238,12 @@ internal class AccountSessions(
         if (id == callId && callState == "incoming") command(MethodCall("hangup", null), ignoredResult)
     }
 
+    fun queryMissedCalls() {
+        sessions.forEach { (key, session) ->
+            if (session.state == "online") send(key, session, MethodCall("queryMissedCalls", null), ignoredResult)
+        }
+    }
+
     companion object {
         private val services: List<Class<out Service>> = listOf(
             SmsRouter0Service::class.java, SmsRouter1Service::class.java,

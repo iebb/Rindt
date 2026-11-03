@@ -8,16 +8,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.Ringtone
 import android.media.RingtoneManager
-import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 
 class IncomingCallNotifier(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private val audioManager = context.getSystemService(AudioManager::class.java)
-    private var ringtone: Ringtone? = null
+    private var ringingNotification: Notification? = null
 
     fun show(callId: Int, number: String) {
         if (!manager.areNotificationsEnabled()) return
@@ -47,39 +44,28 @@ class IncomingCallNotifier(private val context: Context) {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(true)
-            .setSilent(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(0, context.getString(R.string.decline_call), declineIntent)
-            .addAction(0, context.getString(R.string.answer_call), answerIntent)
-        manager.notify(NOTIFICATION_ID, builder.build())
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(
+                Person.Builder().setName(number.ifEmpty { context.getString(R.string.incoming_call) }).build(),
+                declineIntent,
+                answerIntent,
+            ))
+        ringingNotification = builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
         startRinging()
     }
 
     fun startRinging() {
-        stopRinging()
-        if (audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL ||
-            manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
-        ) return
-        ringtone = RingtoneManager.getRingtone(
-            context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-        )?.apply {
-            audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isLooping = true
-            play()
-        }
+        ringingNotification?.let { manager.notify(NOTIFICATION_ID, it) }
     }
 
     fun stopRinging() {
-        ringtone?.stop()
-        ringtone = null
+        manager.cancel(NOTIFICATION_ID)
     }
 
     fun dismiss() {
         stopRinging()
-        manager.cancel(NOTIFICATION_ID)
+        ringingNotification = null
     }
 
     private fun activityIntent(callId: Int, answer: Boolean): PendingIntent = PendingIntent.getActivity(

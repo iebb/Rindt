@@ -2,8 +2,12 @@ package pm.sox.rin
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -12,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.util.Log
@@ -90,8 +95,11 @@ class JustalkBridge(
     private val registrationTimeout = Runnable {
         registrationFailed("sip_timeout", "Incoming call and SMS registration timed out")
     }
-    private val renewRegistration = Runnable {
-        if (routerReady && registerGateway) registerIncoming()
+    private var renewalOperation: PendingIntent? = null
+    private val renewalReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (routerReady && registerGateway) registerIncoming()
+        }
     }
 
     init {
@@ -147,6 +155,7 @@ class JustalkBridge(
             "sendDtmf" -> main.post { sendDtmf(call, result) }
             "playDialTone" -> keypadAudio.post { playDialTone(call, result) }
             "deviceInfo" -> result.success(deviceInfo())
+            "queryMissedCalls" -> { queryMissedCalls(); result.success(null) }
             else -> result.notImplemented()
         }
     }
@@ -357,8 +366,7 @@ class JustalkBridge(
             "MtcSmgwUpdateStatusOkNotification" -> {
                 main.removeCallbacks(registrationTimeout)
                 registered = true
-                main.removeCallbacks(renewRegistration)
-                main.postDelayed(renewRegistration, REGISTRATION_RENEW_INTERVAL)
+                scheduleRenewal()
                 Log.i(TAG, "Incoming call and SMS registration renewed")
                 emitAccountStatus("online")
                 finishSuccess(true)
@@ -382,6 +390,10 @@ class JustalkBridge(
     }
 
     fun queryMissedCalls() {
+        if (sessions != null) {
+            sessions.queryMissedCalls()
+            return
+        }
         if (!initialized || !routerReady || !registerGateway) return
         val code = MtcCallExt.Mtc_CallQueryMissed()
         if (code != 0) Log.w(TAG, "Missed call query failed to start: $code")
@@ -432,6 +444,34 @@ class JustalkBridge(
         main.postDelayed(registrationTimeout, 30_000)
     }
 
+    private fun scheduleRenewal() {
+        if (renewalOperation == null) {
+            val action = "${appContext.packageName}.RENEW.$profileDirectory"
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(renewalReceiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(renewalReceiver, IntentFilter(action))
+            }
+            renewalOperation = PendingIntent.getBroadcast(appContext, 0,
+                Intent(action).setPackage(appContext.packageName).addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+        appContext.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + REGISTRATION_RENEW_INTERVAL,
+            renewalOperation!!,
+        )
+    }
+
+    private fun cancelRenewal() {
+        renewalOperation?.let {
+            appContext.getSystemService(AlarmManager::class.java).cancel(it)
+            appContext.unregisterReceiver(renewalReceiver)
+            it.cancel()
+        }
+        renewalOperation = null
+    }
+
     private fun registrationFailed(code: String, message: String) {
         if (activeCallId == null) {
             finishError(code, message)
@@ -441,7 +481,7 @@ class JustalkBridge(
         // recovery loop waits for the call to finish before logging in again.
         main.removeCallbacks(loginTimeout)
         main.removeCallbacks(registrationTimeout)
-        main.removeCallbacks(renewRegistration)
+        cancelRenewal()
         registered = false
         Log.w(TAG, "Registration failed during call: $code")
         emitAccountStatus("failed", message)
@@ -531,7 +571,7 @@ class JustalkBridge(
         registrationCookie = 0
         main.removeCallbacks(loginTimeout)
         main.removeCallbacks(registrationTimeout)
-        main.removeCallbacks(renewRegistration)
+        cancelRenewal()
         incomingCalls?.dismiss()
         pendingAnswer?.second?.error("call_ended", "The call has ended", null)
         pendingAnswer = null
@@ -551,6 +591,7 @@ class JustalkBridge(
                 MtcCliJNI.Mtc_CliStop()
                 MtcCliJNI.Mtc_CliClose()
                 MtcCliJNI.Mtc_CliDestroy()
+                ZpandTimer.destroy()
             } catch (_: Throwable) {
             }
             try {
