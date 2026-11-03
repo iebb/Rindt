@@ -225,10 +225,10 @@ class JustalkBridge(
                     InboxSyncService.ensureStarted(appContext)
                 }
                 initialize()
-                val deviceId = call.argument<String>("deviceId").orEmpty().ifEmpty {
-                    val installation = Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
-                    UUID.nameUUIDFromBytes("$installation:$e164".toByteArray(Charsets.UTF_8)).toString()
+                val installation = call.argument<String>("deviceId").orEmpty().ifEmpty {
+                    Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
                 }
+                val deviceId = UUID.nameUUIDFromBytes("$installation:$e164".toByteArray(Charsets.UTF_8)).toString()
                 configureAndLogin(e164, password, rootDer, deviceId)
                 main.postDelayed(loginTimeout, 30_000)
             } catch (error: Throwable) {
@@ -266,7 +266,7 @@ class JustalkBridge(
         MtcCliCfgJNI.Mtc_CliCfgSetAppVer(appContext.packageManager
             .getPackageInfo(appContext.packageName, 0).longVersionCode.toString())
         MtcCliCfgJNI.Mtc_CliCfgSetContext(appContext)
-        ZpandTimer.init(appContext, appContext.packageName)
+        ZpandTimer.init(appContext, "${appContext.packageName}.$profileDirectory")
         check(MtcCliJNI.Mtc_CliInit(profiles.absolutePath, 0) == 0) {
             "Mtc_CliInit failed"
         }
