@@ -9,8 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 
 class IncomingCallNotifier(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -46,17 +46,21 @@ class IncomingCallNotifier(private val context: Context) {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(
-                Person.Builder().setName(number.ifEmpty { context.getString(R.string.incoming_call) }).build(),
-                declineIntent,
-                answerIntent,
-            ))
+            .addAction(0, context.getString(R.string.decline_call), declineIntent)
+            .addAction(0, context.getString(R.string.answer_call), answerIntent)
         ringingNotification = builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
         startRinging()
     }
 
     fun startRinging() {
-        ringingNotification?.let { manager.notify(NOTIFICATION_ID, it) }
+        ringingNotification?.let {
+            try {
+                manager.notify(NOTIFICATION_ID, it)
+            } catch (error: RuntimeException) {
+                // A rejected notification must not terminate the call connection.
+                Log.w("RindtNotification", "Could not post incoming call notification", error)
+            }
+        }
     }
 
     fun stopRinging() {
