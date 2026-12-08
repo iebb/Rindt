@@ -1,4 +1,4 @@
-# iOS TestFlight
+# iOS 构建与 TestFlight
 
 当前 iOS 构建对应 Nekoko LLC（Team ID `NG3BPUMQ4N`）的 `eu.badasstemple.juice`，仅分发到 TestFlight。Android 包名仍是 `pm.sox.rin`。
 
@@ -21,16 +21,14 @@ python3 scripts/render_icons.py
 3. 使用带有 production `aps-environment` 的 App Store Connect provisioning profile 归档。
 4. 导出 App Store Connect IPA，上传 TestFlight，等待 Apple 的构建处理完成。
 
+TestFlight 构建在上传 90 天后过期，过期前需要上传新构建。
+
 签名证书私钥、provisioning profile 和上传 API key 保存在本机或 CI 密钥存储中。不要放进 Git，也不要使用共享 APNs 证书给 App 签名。
 
 ## 推送
 
-Rindt 在「Jochen 服务器」中填写 HTTPS 地址后，点击「获取设备令牌」。每个服务器使用独立的随机设备令牌，并先存入 iOS Keychain；重试注册会沿用同一令牌。复制令牌到服务器网页的「iOS 接入」页，关联需要使用的号码，再回到 App 连接。服务器只保存令牌哈希，注册成功本身不会授予账户或短信访问权限。
+App 启用了推送通知和后台模式（`audio`、`voip`、`remote-notification`）。`aps-environment` 由构建设置 `APS_ENVIRONMENT` 决定：Debug 为 sandbox（`development`），Release 和 TestFlight 为 `production`。来电使用 PushKit 和 CallKit，短信使用普通通知；Jochen 按设备注册时上报的环境选择 Apple 端点。
 
-每台手机的设备令牌与 APNs / PushKit 令牌分开管理；Apple 令牌更新时会刷新注册。网页可撤销单台设备，而无需更新其他手机。旧服务器的共享接入令牌仍可兼容，新部署不需要共享接入令牌。
+iOS 安装包不包含推送私钥。Jochen 内置 `eu.badasstemple.juice` 的推送身份；更换 Bundle ID 后，需要在 Jochen 中配置自己的证书或 `.p8` 密钥，见 [推送证书说明](../../justcall/certs/apns/README.md)。设备关联和排查见 [iOS 使用说明](../../docs/ios.md)。
 
-Debug 构建注册 sandbox 推送令牌，Release / TestFlight 注册 production 令牌。来电使用 PushKit / CallKit，短信使用普通通知。服务端按设备注册的环境选择 Apple 端点。
-
-自建推送见 [Jochen 证书说明](../../justcall/certs/apns/README.md)。公开分发推送身份时只能使用单应用专用证书；iOS 安装包不包含该私钥。
-
-模拟器构建与测试不能替代真机上的后台来电、扬声器/听筒切换和推送验证。
+模拟器取不到推送令牌。后台来电、听筒与扬声器切换和推送送达需要在真机上验证。

@@ -24,8 +24,8 @@ USAGE_GUIDE = """
   </section>
   <section class="card"><h2>选择通知与通话方式</h2>
     <ul>
-      <li>在<a href="/">设置</a>中选择「iOS Rindt 通话」或「Telegram 通话」，也可以选择「不转接通话」。</li>
-      <li>Telegram 与 iOS Rindt 通话只能选择一个。Bark 来电提醒可以单独开启，也可以与所选通话方式一起使用。</li>
+      <li>在<a href="/">设置</a>的「默认来电接听方式」中选择「iOS Rindt 接听」或「Telegram 接听」，也可以选择「不转接来电」。</li>
+      <li>Telegram 接听与 iOS Rindt 接听只能选择一个。Bark 来电提醒可以单独开启，也可以与所选接听方式一起使用。</li>
       <li>每个号码可在<a href="/accounts">账户</a>页单独选择来电接听方式；「沿用默认」使用设置页中的选择。</li>
       <li>账户页决定来电去向；App 和网页<a href="/mobile">iOS 接入</a>的设备设置决定哪些 iPhone 响铃。只有选择 iOS Rindt 的号码显示设备开关，短信和主动拨号不受影响。</li>
       <li>Telegram 和 Bark 短信通知可分别勾选。连接 Jochen 的 Rindt 仍会接收短信。</li>
@@ -57,8 +57,8 @@ USAGE_GUIDE = """
         <tr><td>设备尚未关联</td><td>复制 App 的设备令牌到网页 iOS 接入页，勾选号码并关联，再返回 App 连接。</td></tr>
         <tr><td>设备令牌不正确</td><td>在 App 获取本设备的令牌，确认已在此服务器关联。设备被撤销后需要重新关联。</td></tr>
         <tr><td>号码登录已过期</td><td>在 Rindt 重新验证该号码，然后同步到 Jochen。</td></tr>
-        <tr><td>手机未连接</td><td>检查网络、服务器地址和接入令牌，在 App 中重试。</td></tr>
-        <tr><td>前台能接听，后台没有来电</td><td>检查通话方式是否为 iOS Rindt，以及 App 是否开启系统来电。网页显示推送服务未就绪时，联系服务提供者。</td></tr>
+        <tr><td>手机未连接</td><td>检查网络、服务器地址和设备令牌，在 App 中重试。</td></tr>
+        <tr><td>前台能接听，后台没有来电</td><td>检查来电接听方式是否为「iOS Rindt 接听」，以及 App 是否开启系统来电。网页显示推送服务未就绪时，联系服务提供者。</td></tr>
         <tr><td>网页显示手机离线</td><td>手机进入后台时可能断开前台连接。离线不等于已退出，通知注册状态需单独查看。</td></tr>
         <tr><td>手机退出后仍显示接管中</td><td>外呼接管会在失联三分钟后自动恢复。若仍未恢复，确认手机已结束通话，再点击账户页的「恢复服务器接听」。</td></tr>
         <tr><td>Telegram 需要登录或连接失败</td><td>在设置页登录 Telegram 或点「重试」。iOS 接听和短信连接继续运行。</td></tr>
