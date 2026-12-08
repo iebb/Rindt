@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart' show IOClient;
 
@@ -63,12 +64,17 @@ class CloudClient {
   Future<Map<String, dynamic>> _decode(
     http.Response resp,
     bool encrypted,
+    String path,
   ) async {
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      debugPrint('RindtApi $path: HTTP ${resp.statusCode}');
       throw ApiException('${resp.statusCode}', resp.body);
     }
     final data =
         jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    if ('${data['code']}' != '0' || path == 'device/v1/sync') {
+      debugPrint('RindtApi $path: code=${data['code']}');
+    }
     if (encrypted) {
       final decrypted = decryptBody(data);
       if (decrypted.isNotEmpty) {
@@ -105,13 +111,13 @@ class CloudClient {
       headers: {'Content-Type': 'application/json; charset=utf-8'},
       body: jsonEncode(body),
     );
-    return _decode(resp, encrypted);
+    return _decode(resp, encrypted, path);
   }
 
   Future<Map<String, dynamic>> get(String path) async {
     final cli = await _client();
     final resp = await cli.get(_uri(path));
-    return _decode(resp, false);
+    return _decode(resp, false, path);
   }
 
   Future<Map<String, dynamic>> sendCode(String country, String mobile) =>
@@ -210,11 +216,16 @@ class CloudClient {
     );
     final list = body['list'];
     if (list is! List) return const {};
-    return list.whereType<Map>().map((item) {
-      final country = '${item['country_code'] ?? item['countryCode'] ?? ''}';
-      final mobile = '${item['mobile'] ?? ''}';
-      return '$country$mobile';
-    }).where((number) => number.isNotEmpty).toSet();
+    return list
+        .whereType<Map>()
+        .map((item) {
+          final country =
+              '${item['country_code'] ?? item['countryCode'] ?? ''}';
+          final mobile = '${item['mobile'] ?? ''}';
+          return '$country$mobile';
+        })
+        .where((number) => number.isNotEmpty)
+        .toSet();
   }
 
   Future<Map<String, dynamic>> applyFreeAccount({
@@ -276,6 +287,26 @@ class CloudClient {
   Future<Map<String, dynamic>> securityVerify(String deviceId) => _checkWrap(
     post('service/voip/v1/securityVerify', {
       'deviceId': deviceId,
+    }, encrypted: true),
+  );
+
+  Future<Map<String, dynamic>> syncDevice({
+    required String deviceId,
+    required String userId,
+    required Map<String, String> deviceInfo,
+  }) => _checkWrap(
+    post('device/v1/sync', {
+      // The provider protocol used here was checked against JegoTrip 8.9.7.0.
+      'app_version': 'V8.9.7',
+      'app_version_code': 8970,
+      'device_id': deviceId,
+      'imei': deviceId,
+      'userId': userId,
+      'os_type': '0',
+      'os_version': deviceInfo['osVersion'] ?? '',
+      'device_type': deviceInfo['model'] ?? '',
+      'terminalBrand': deviceInfo['brand'] ?? '',
+      'terminalModel': deviceInfo['model'] ?? '',
     }, encrypted: true),
   );
 

@@ -87,6 +87,9 @@ class L10nEn extends L10n {
   String get messages => 'Messages';
 
   @override
+  String get allInboxes => 'All inboxes';
+
+  @override
   String get voice => 'Voice';
 
   @override

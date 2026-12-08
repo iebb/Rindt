@@ -46,22 +46,28 @@
             android:name=".SmsRouter0Service"
             android:exported="false"
             android:process=":sms0"
-            android:foregroundServiceType="remoteMessaging" />
+            android:foregroundServiceType="remoteMessaging|microphone" />
         <service
             android:name=".SmsRouter1Service"
             android:exported="false"
             android:process=":sms1"
-            android:foregroundServiceType="remoteMessaging" />
+            android:foregroundServiceType="remoteMessaging|microphone" />
         <service
             android:name=".SmsRouter2Service"
             android:exported="false"
             android:process=":sms2"
-            android:foregroundServiceType="remoteMessaging" />
+            android:foregroundServiceType="remoteMessaging|microphone" />
         <service
             android:name=".SmsRouter3Service"
             android:exported="false"
             android:process=":sms3"
-            android:foregroundServiceType="remoteMessaging" />
+            android:foregroundServiceType="remoteMessaging|microphone" />
+        <service
+            android:name=".SmsRouter4Service"
+            android:exported="false"
+            android:process=":sms4"
+            android:foregroundServiceType="remoteMessaging|microphone" />
+        <receiver android:name=".AccountSessionReceiver" android:exported="false" />
         <receiver
             android:name=".IncomingCallActionReceiver"
             android:exported="false" />

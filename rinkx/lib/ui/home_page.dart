@@ -269,8 +269,9 @@ class IncomingToast extends StatelessWidget {
 }
 
 class _AccountSwitcher extends StatelessWidget {
-  const _AccountSwitcher({required this.state});
+  const _AccountSwitcher({required this.state, this.inbox = false});
   final AppState state;
+  final bool inbox;
 
   @override
   Widget build(BuildContext context) {
@@ -283,11 +284,16 @@ class _AccountSwitcher extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _AccountAvatar(account: current, size: 28),
+          if (inbox && state.allInboxes)
+            const Icon(CupertinoIcons.tray_2, size: 28)
+          else
+            _AccountAvatar(account: current, size: 28),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              current?.display ?? 'Rindt',
+              inbox && state.allInboxes
+                  ? L10n.of(context).allInboxes
+                  : current?.display ?? 'Rindt',
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontWeight: FontWeight.w600,
@@ -313,14 +319,27 @@ class _AccountSwitcher extends StatelessWidget {
       builder: (ctx) => CupertinoActionSheet(
         title: Text(l10n.switchAccount),
         actions: [
+          if (inbox && state.accounts.length > 1)
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                state.selectAllInboxes();
+              },
+              child: Text(l10n.allInboxes),
+            ),
           for (final account in state.accounts)
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
-                state.switchAccount(account);
+                if (inbox) {
+                  state.selectInbox(account);
+                } else {
+                  state.switchAccount(account);
+                }
               },
               child: Text(
-                account.e164 == state.current?.e164
+                account.e164 == state.current?.e164 &&
+                        !(inbox && state.allInboxes)
                     ? '${account.display}  ${l10n.active}'
                     : account.display,
               ),
@@ -366,6 +385,7 @@ class _InboxTabState extends State<_InboxTab> {
   }
 
   String? _currentAccountKey() {
+    if (widget.state.allInboxes) return 'all';
     final account = widget.state.current;
     return account == null ? null : widget.state.accountKey(account);
   }
@@ -373,7 +393,7 @@ class _InboxTabState extends State<_InboxTab> {
   void _accountChanged() {
     final accountKey = _currentAccountKey();
     if (_accountKey == accountKey) {
-      _selected.retainAll(smsIds(widget.state.records));
+      _selected.retainAll(_ids(widget.state.inboxRecords));
       return;
     }
     _accountKey = accountKey;
@@ -381,6 +401,12 @@ class _InboxTabState extends State<_InboxTab> {
     _selected.clear();
     _search.clear();
   }
+
+  Set<String> _ids(Iterable<Map<String, dynamic>> rows) => {
+    for (final row in rows)
+      if ('${row['messageId'] ?? ''}'.isNotEmpty)
+        '${row['accountKey']}\u0000${row['messageId']}',
+  };
 
   void _searchChanged() => setState(_selected.clear);
 
@@ -394,7 +420,7 @@ class _InboxTabState extends State<_InboxTab> {
 
   void _openThread(_Thread thread, {String? messageId}) {
     final state = widget.state;
-    final account = state.current;
+    final account = state.accountForEventKey(thread.accountKey);
     if (account == null) return;
     FocusScope.of(context).unfocus();
     Navigator.of(context).push(
@@ -427,7 +453,16 @@ class _InboxTabState extends State<_InboxTab> {
         return;
       }
       if (!mounted || _accountKey != owner) return;
-      await widget.state.deleteMessages(owner, ids);
+      final byAccount = <String, Set<String>>{};
+      for (final row in widget.state.inboxRecords) {
+        if (!_ids([row]).any(ids.contains)) continue;
+        byAccount
+            .putIfAbsent('${row['accountKey']}', () => {})
+            .add('${row['messageId']}');
+      }
+      for (final entry in byAccount.entries) {
+        await widget.state.deleteMessages(entry.key, entry.value);
+      }
       if (mounted && _accountKey == owner) {
         setState(() => _selected.removeAll(ids));
       }
@@ -475,7 +510,7 @@ class _InboxTabState extends State<_InboxTab> {
     } else if (action == 'select') {
       setState(() {
         _selecting = true;
-        _selected.addAll(ids.intersection(smsIds(widget.state.records)));
+        _selected.addAll(ids.intersection(_ids(widget.state.inboxRecords)));
       });
     } else if (action == 'delete') {
       await _delete(ids);
@@ -489,17 +524,17 @@ class _InboxTabState extends State<_InboxTab> {
     return ListenableBuilder(
       listenable: state,
       builder: (context, _) {
-        final threads = _threads(state.records);
+        final threads = _threads(state.inboxRecords);
         final query = _search.text.trim();
         final matches =
             query.isEmpty
                   ? <Map<String, dynamic>>[]
-                  : state.records
+                  : state.inboxRecords
                         .where((row) => _matchesMessage(row, query))
                         .toList()
               ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
         final itemCount = query.isEmpty ? threads.length : matches.length;
-        final visibleIds = smsIds(query.isEmpty ? state.records : matches);
+        final visibleIds = _ids(query.isEmpty ? state.inboxRecords : matches);
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
             backgroundColor: CupertinoColors.systemBackground.resolveFrom(
@@ -516,7 +551,7 @@ class _InboxTabState extends State<_InboxTab> {
                     }),
                     child: Text(l10n.cancel),
                   )
-                : _AccountSwitcher(state: state),
+                : _AccountSwitcher(state: state, inbox: true),
             middle: Text(l10n.messages),
             trailing: supportsIosBackend
                 ? _selecting
@@ -615,12 +650,14 @@ class _InboxTabState extends State<_InboxTab> {
                                   final thread = message == null
                                       ? threads[i]
                                       : _threadForMessage(message);
-                                  final ids = smsIds(
+                                  final ids = _ids(
                                     message == null
-                                        ? state.records.where(
+                                        ? state.inboxRecords.where(
                                             (row) =>
                                                 '${row['userId']}' ==
-                                                thread.userId,
+                                                    thread.userId &&
+                                                row['accountKey'] ==
+                                                    thread.accountKey,
                                           )
                                         : [message],
                                   );
@@ -709,6 +746,23 @@ class _InboxTabState extends State<_InboxTab> {
                                                         .resolveFrom(context),
                                                   ),
                                                 ),
+                                                if (state.allInboxes) ...[
+                                                  const SizedBox(height: 3),
+                                                  Text(
+                                                    state
+                                                            .accountForEventKey(
+                                                              thread.accountKey,
+                                                            )
+                                                            ?.display ??
+                                                        thread.accountKey,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: CupertinoColors
+                                                          .secondaryLabel
+                                                          .resolveFrom(context),
+                                                    ),
+                                                  ),
+                                                ],
                                               ],
                                             ),
                                           ),
@@ -795,13 +849,21 @@ class _SyncBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final live = state.voice.loggedIn;
+    final accounts = state.allInboxes
+        ? state.accounts
+        : [if (state.current != null) state.current!];
+    final live =
+        accounts.isNotEmpty &&
+        accounts.every((account) => state.routerStatusFor(account).online);
+    final connecting = accounts.any(
+      (account) => state.routerStatusFor(account).connecting,
+    );
     return Padding(
       padding: const EdgeInsets.only(right: 4),
       child: Text(
         live
             ? l10n.syncLive
-            : state.voice.status == 'connecting'
+            : connecting
             ? l10n.syncConnecting
             : l10n.syncOffline,
         style: TextStyle(
@@ -845,16 +907,18 @@ class _ThreadPageState extends State<_ThreadPage> {
   }
 
   void _changed() {
-    final current = widget.state.current;
-    if (current == null ||
-        widget.state.accountKey(current) != widget.accountKey) {
+    if (widget.state.accountForEventKey(widget.accountKey) == null) {
       if (_closing) return;
       _closing = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
       });
     } else if (mounted) {
-      setState(() => _selected.retainAll(smsIds(widget.state.records)));
+      setState(
+        () => _selected.retainAll(
+          smsIds(widget.state.messagesForAccount(widget.accountKey)),
+        ),
+      );
     }
   }
 
@@ -980,11 +1044,7 @@ class _ThreadPageState extends State<_ThreadPage> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final thread = widget.thread;
-    final records =
-        state.current != null &&
-            state.accountKey(state.current!) == widget.accountKey
-        ? state.records
-        : <Map<String, dynamic>>[];
+    final records = state.messagesForAccount(widget.accountKey);
     final rows = records
         .where((row) => '${row['userId']}' == thread.userId)
         .toList()
@@ -2412,12 +2472,14 @@ class _PhoneAvatar extends StatelessWidget {
 
 class _Thread {
   const _Thread({
+    required this.accountKey,
     required this.userId,
     required this.title,
     required this.preview,
     required this.time,
   });
   final String userId;
+  final String accountKey;
   final String title;
   final String preview;
   final int time;
@@ -2427,6 +2489,7 @@ _Thread _threadForMessage(Map<String, dynamic> row) {
   final userId = '${row['userId'] ?? ''}';
   final displayName = '${row['displayName'] ?? ''}'.trim();
   return _Thread(
+    accountKey: '${row['accountKey'] ?? ''}',
     userId: userId,
     title: displayName.isEmpty ? userId : displayName,
     preview: '${row['text'] ?? ''}',
@@ -2464,7 +2527,10 @@ List<_Thread> _threads(List<Map<String, dynamic>> rows) {
   for (final row in rows) {
     final thread = _threadForMessage(row);
     if (thread.userId.isEmpty) continue;
-    map.putIfAbsent(thread.userId, () => thread);
+    final key = '${thread.accountKey}\u0000${thread.userId}';
+    if (!map.containsKey(key) || map[key]!.time < thread.time) {
+      map[key] = thread;
+    }
   }
   return map.values.toList()..sort((a, b) => b.time.compareTo(a.time));
 }

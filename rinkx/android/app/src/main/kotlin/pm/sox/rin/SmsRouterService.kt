@@ -5,353 +5,152 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
+import android.os.Bundle
 import android.os.IBinder
-import android.os.Looper
+import android.os.ResultReceiver
+import android.util.Base64
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import com.justalk.cloud.avatar.ZpandTimer
-import com.justalk.cloud.lemon.MtcCallDbJNI
-import com.justalk.cloud.lemon.MtcCliCfgJNI
-import com.justalk.cloud.lemon.MtcCliDbJNI
-import com.justalk.cloud.lemon.MtcCliJNI
-import com.justalk.cloud.lemon.MtcProfJNI
-import com.justalk.cloud.lemon.MtcSmgwJNI
-import com.justalk.cloud.lemon.MtcUeDbJNI
-import com.justalk.cloud.lemon.MtcVerJNI
-import java.io.File
-import java.security.MessageDigest
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
-import org.json.JSONObject
+import androidx.core.app.ServiceCompat
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
 
 abstract class SmsRouterService : Service() {
     protected abstract val slot: Int
-    private val main = Handler(Looper.getMainLooper())
-    private val cookie = AtomicLong(0)
-    private var initialized = false
-    private var registered = false
-    private var accountKey = ""
-    private var e164 = ""
-    private var password = ""
-    private var sipPassword = ""
-    private var rootDer = ""
-    private var connectionState = "offline"
-    private var connectionDetail = ""
-
-    private val renew = object : Runnable {
-        override fun run() {
-            if (initialized) registerSms()
-            main.postDelayed(this, RENEW_INTERVAL)
-        }
-    }
-
-    private val reconnect = object : Runnable {
-        override fun run() {
-            cleanup()
-            try {
-                initializeAndLogin()
-            } catch (error: Throwable) {
-                scheduleReconnect(error.message ?: "Router login failed")
-            }
-        }
-    }
+    private lateinit var bridge: JustalkBridge
+    private var config: Map<String, Any?> = emptyMap()
+    private var generation = 0L
+    private var state = "offline"
+    private var detail = ""
+    private var microphoneActive = false
+    private var stopping = false
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
-        createChannel()
-        startForeground(notificationId, notification("Starting SMS listener"))
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Account connections", NotificationManager.IMPORTANCE_LOW),
+        )
+        showNotification()
+        bridge = JustalkBridge(this, null, "account-$slot", ::onEvent)
+    }
+
+    private fun onEvent(method: String, value: Any?) {
+        if (stopping) return
+        @Suppress("UNCHECKED_CAST")
+        val event = value as? Map<String, Any?> ?: return
+        if (method == "accountStatus") {
+            state = event["state"].toString()
+            detail = event["detail"]?.toString().orEmpty()
+            Log.i("RindtAccount", "slot=$slot state=$state")
+            showNotification()
+        } else if (method == "callState") {
+            microphoneActive = event["state"] in setOf("dialing", "ringing", "connecting", "connected")
+            showNotification()
+        }
+        sendBroadcast(Intent(this, AccountSessionReceiver::class.java).apply {
+            putExtra(AccountWire.ACCOUNT, config["accountKey"].toString())
+            putExtra(AccountWire.GENERATION, generation)
+            putExtra(AccountWire.METHOD, method)
+            putExtra(AccountWire.PAYLOAD, AccountWire.encode(event))
+        })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            main.post {
-                cleanup()
-                stopSelf()
-            }
-            return START_NOT_STICKY
+        if (intent?.action == AccountWire.COMMAND) {
+            execute(intent)
+            return START_STICKY
         }
-        val config = intent ?: savedConfigIntent()
-        val nextKey = config.getStringExtra(EXTRA_ACCOUNT_KEY).orEmpty()
-        val nextE164 = config.getStringExtra(EXTRA_E164).orEmpty()
-        val nextPassword = config.getStringExtra(EXTRA_PASSWORD).orEmpty()
-        val nextSipPassword = config.getStringExtra(EXTRA_SIP_PASSWORD).orEmpty()
-        val nextRootDer = config.getStringExtra(EXTRA_ROOT_DER).orEmpty()
-        if (nextKey.isEmpty()) {
+        val prefs = getSharedPreferences("account-service-$slot", MODE_PRIVATE)
+        val bytes = intent?.getByteArrayExtra(AccountWire.PAYLOAD)
+            ?: prefs.getString("config", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+        if (bytes == null) {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (
-            nextKey == accountKey &&
-                nextE164 == e164 &&
-                nextPassword == password &&
-                nextSipPassword == sipPassword &&
-                nextRootDer == rootDer &&
-                initialized
-        ) {
-            emitStatus(connectionState, connectionDetail)
-            if (connectionState != "online") {
-                main.removeCallbacks(reconnect)
-                main.post(reconnect)
-            }
+        val next = AccountWire.decode(bytes)
+        generation = intent?.getLongExtra(AccountWire.GENERATION, 0)
+            ?: prefs.getLong("generation", 0)
+        prefs.edit().putString("config", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            .putLong("generation", generation).apply()
+        if (next == config && state in setOf("connecting", "registering", "online") &&
+            intent?.getBooleanExtra("force", false) != true) {
+            onEvent("accountStatus", mapOf("state" to state, "detail" to detail))
             return START_STICKY
         }
-
-        saveConfig(config)
-        accountKey = nextKey
-        e164 = nextE164
-        password = nextPassword
-        sipPassword = nextSipPassword
-        rootDer = nextRootDer
-        startForeground(notificationId, notification("Connecting $e164"))
-        emitStatus("connecting")
-        main.post {
-            cleanup()
-            try {
-                initializeAndLogin()
-            } catch (error: Throwable) {
-                val detail = error.message ?: "login failed"
-                emitStatus("failed", detail)
-                updateNotification("SMS offline: $detail")
+        stopping = true
+        if (config.isNotEmpty()) bridge.disposeSession()
+        stopping = false
+        config = next
+        onEvent("accountStatus", mapOf("state" to "connecting"))
+        bridge.onMethodCall(MethodCall("login", next), object : MethodChannel.Result {
+            override fun success(result: Any?) = Unit
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                onEvent("accountStatus", mapOf("state" to "failed", "detail" to (errorMessage ?: errorCode)))
             }
-        }
+            override fun notImplemented() = Unit
+        })
         return START_STICKY
     }
 
+    @Suppress("DEPRECATION")
+    private fun execute(intent: Intent) {
+        val reply: ResultReceiver? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(AccountWire.REPLY, ResultReceiver::class.java)
+            else intent.getParcelableExtra(AccountWire.REPLY)
+        val result = object : MethodChannel.Result {
+            override fun success(result: Any?) {
+                reply?.send(0, Bundle().apply { putByteArray(AccountWire.PAYLOAD, AccountWire.encode(mapOf("value" to result))) })
+            }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                reply?.send(1, Bundle().apply { putByteArray(AccountWire.PAYLOAD, AccountWire.encode(mapOf("code" to errorCode, "message" to errorMessage))) })
+            }
+            override fun notImplemented() = error("unsupported", "Unsupported account operation", null)
+        }
+        if (intent.getStringExtra(AccountWire.ACCOUNT) != config["accountKey"] ||
+            intent.getLongExtra(AccountWire.GENERATION, 0) != generation) {
+            result.error("account_changed", "The account connection changed", null)
+            return
+        }
+        bridge.onMethodCall(MethodCall(
+            intent.getStringExtra(AccountWire.METHOD).orEmpty(),
+            AccountWire.decode(intent.getByteArrayExtra(AccountWire.PAYLOAD)),
+        ), result)
+    }
+
     override fun onDestroy() {
-        main.removeCallbacks(renew)
-        main.removeCallbacks(reconnect)
-        cleanup()
-        emitStatus("offline")
-        if (instance === this) instance = null
+        stopping = true
+        bridge.disposeSession()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun initializeAndLogin() {
-        require(e164.isNotEmpty() && password.isNotEmpty() && sipPassword.isNotEmpty()) {
-            "Missing Router credentials"
+    private fun showNotification() {
+        val text = when (state) {
+            "online" -> getString(R.string.sync_connected)
+            "connecting", "registering" -> getString(R.string.sync_connecting)
+            else -> getString(R.string.sync_disconnected)
         }
-        System.loadLibrary("zmf")
-        System.loadLibrary("mtc")
-        val base = File(filesDir, "sms-router-$slot").apply { mkdirs() }
-        val profiles = File(base, "profiles").apply { mkdirs() }
-        val logs = File(base, "log").apply { mkdirs() }
-        MtcCliCfgJNI.Mtc_CliCfgSetLogLevel(3)
-        MtcCliCfgJNI.Mtc_CliCfgSetLogDir(logs.absolutePath)
-        MtcCliCfgJNI.Mtc_CliCfgSetLogPrint(true)
-        MtcCliCfgJNI.Mtc_CliCfgSetProvisionUnreadable(true)
-        MtcCliCfgJNI.Mtc_CliCfgSetAppVer(packageManager
-            .getPackageInfo(packageName, 0).longVersionCode.toString())
-        MtcCliCfgJNI.Mtc_CliCfgSetContext(applicationContext)
-        ZpandTimer.init(applicationContext, "$packageName.sms$slot")
-        check(MtcCliJNI.Mtc_CliInit(profiles.absolutePath, 0) == 0) { "Mtc_CliInit failed" }
-        check(MtcCliJNI.Mtc_CliSetJavaNotify(
-            "pm/sox/rin/SmsRouterService",
-            "notified",
-        ) == 0) { "Mtc_CliSetJavaNotify failed" }
-        initialized = true
-
-        val profile = MessageDigest.getInstance("MD5")
-            .digest(e164.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-            .take(11)
-        File(profiles, profile).mkdirs()
-        check(MtcCliJNI.Mtc_CliOpen(profile) == 0) { "Mtc_CliOpen failed" }
-        MtcUeDbJNI.Mtc_UeDbSetUserName(e164)
-        MtcUeDbJNI.Mtc_UeDbSetNetwork(SERVER)
-        MtcUeDbJNI.Mtc_UeDbSetAppKey(APP_KEY)
-        MtcUeDbJNI.Mtc_UeDbSetPassword(password)
-        MtcUeDbJNI.Mtc_UeDbSetIdType(3)
-        MtcCallDbJNI.Mtc_CallDbSetCMCCVersionEnable(false)
-        MtcCliDbJNI.Mtc_CliDbApplyAll()
-        MtcProfJNI.Mtc_ProfSaveProvision()
-        MtcCliDbJNI.Mtc_CliDbSetHttpProxy("")
-        MtcCliDbJNI.Mtc_CliDbSetForceLogin(true)
-        MtcCliDbJNI.Mtc_CliDbSetTrustCert("test", rootDer)
-        MtcCliDbJNI.Mtc_CliDbSetTlsOnly(true)
-        MtcCliDbJNI.Mtc_CliDbSetStsEnable(false)
-        MtcCliDbJNI.Mtc_CliDbSetStsLoginEnable(true)
-        MtcCliDbJNI.Mtc_CliDbSetStsUploadType(1)
-        MtcCallDbJNI.Mtc_CallDbSetTtoRecv(false)
-        MtcCallDbJNI.Mtc_CallDbSetTtoSend(false)
-        MtcCallDbJNI.Mtc_CallDbSetStsEnable(true)
-        MtcCallDbJNI.Mtc_CallDbSetDirectConnectEnable(false)
-        MtcCallDbJNI.Mtc_CallDbSetAudioCodecEnable("PCMA", true)
-        check(MtcCliJNI.Mtc_CliStart() == 0) { "Mtc_CliStart failed" }
-        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.TERMINAL_SW_VERSION", Build.VERSION.RELEASE)
-        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.TERMINAL_MODEL", Build.MODEL)
-        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.TERMINAL_VENDOR", Build.MANUFACTURER)
-        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.CLIENT_VERSION", MtcVerJNI.Mtc_GetLemonVersion())
-        MtcCliJNI.Mtc_CliSetDevInfo("DeviceInfo.LANG", Locale.getDefault().toString())
-        check(MtcCliJNI.Mtc_CliLogin(1, null) == 0) { "Mtc_CliLogin failed" }
+        val notification = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Rindt ${config["e164"] ?: ""}".trim())
+            .setContentText(text)
+            .setContentIntent(PendingIntent.getActivity(this, slot, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .setOngoing(true).setSilent(true).build()
+        var types = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
+        if (microphoneActive && Build.VERSION.SDK_INT >= 30) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        ServiceCompat.startForeground(this, 12300 + slot, notification, types)
     }
-
-    private fun handleNotify(name: String, info: String?) {
-        when (name) {
-            "MtcCliServerLoginOkNotification" -> main.post {
-                main.removeCallbacks(reconnect)
-                emitStatus("registering")
-                registerSms()
-            }
-            "MtcCliServerLoginDidFailNotification" -> main.post {
-                scheduleReconnect(info ?: "Router login failed")
-            }
-            "MtcCliInactiveNotification",
-            "MtcCliProvisionDidFailNotification" -> main.post {
-                scheduleReconnect(info ?: "Router disconnected")
-            }
-            "MtcSmgwUpdateStatusOkNotification" -> main.post {
-                registered = true
-                emitStatus("online")
-                updateNotification("Listening for SMS on $e164")
-                main.removeCallbacks(renew)
-                main.postDelayed(renew, RENEW_INTERVAL)
-            }
-            "MtcSmgwUpdateStatusFailNotification" -> main.post {
-                scheduleReconnect(info ?: "SMS registration failed")
-            }
-            "MtcSmgwMessageRecvNotification" -> emitSms(info)
-        }
-    }
-
-    private fun registerSms() {
-        val params = JSONObject(mapOf(
-            "SipNumber" to e164,
-            "SipPwd" to sipPassword,
-            "SipFlag" to "4",
-            "ChannelId" to "kcc",
-            "DeleteIntCode" to "1",
-            "AuthnamePrefix" to "CMIJEGOM",
-        )).toString()
-        MtcSmgwJNI.Mtc_SmgwUpdateStatus(cookie.incrementAndGet(), 4, params)
-    }
-
-    private fun scheduleReconnect(detail: String) {
-        registered = false
-        emitStatus("reconnecting", detail)
-        updateNotification("SMS reconnecting on $e164")
-        main.removeCallbacks(renew)
-        main.removeCallbacks(reconnect)
-        main.postDelayed(reconnect, RETRY_INTERVAL)
-    }
-
-    private fun emitSms(info: String?) {
-        val payload = try {
-            JSONObject(info ?: return)
-        } catch (_: Throwable) {
-            return
-        }
-        val text = payload.optString("MtcSmgwMessageKey")
-        val sender = payload.optString("MtcSmgwMessageFromKey")
-        if (text.isEmpty() || sender.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val serverTime = payload.optLong("MtcSmgwMessageTimeKey", now)
-        val sentTime = if (serverTime < 1_626_364_800_000L) now else serverTime
-        SmsMessageReceiver.send(applicationContext, accountKey, e164, sender, text, sentTime)
-    }
-
-    private fun emitStatus(state: String, detail: String = "") {
-        connectionState = state
-        connectionDetail = detail
-        SmsRouterStatusReceiver.send(applicationContext, accountKey, state, detail)
-    }
-
-    private fun cleanup() {
-        main.removeCallbacks(renew)
-        main.removeCallbacks(reconnect)
-        if (!initialized) return
-        try {
-            if (registered) MtcSmgwJNI.Mtc_SmgwUpdateStatus(cookie.incrementAndGet(), 3, "{}")
-            MtcCliJNI.Mtc_CliLogout()
-            MtcCliJNI.Mtc_CliStop()
-            MtcCliJNI.Mtc_CliClose()
-            MtcCliJNI.Mtc_CliDestroy()
-        } catch (_: Throwable) {
-        }
-        initialized = false
-        registered = false
-    }
-
-    private fun notification(text: String) = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(R.mipmap.ic_launcher)
-        .setContentTitle("Rindt multi-number SMS")
-        .setContentText(text)
-        .setContentIntent(PendingIntent.getActivity(
-            this,
-            slot,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        ))
-        .setOngoing(true)
-        .setSilent(true)
-        .build()
-
-    private fun updateNotification(text: String) {
-        getSystemService(NotificationManager::class.java).notify(notificationId, notification(text))
-    }
-
-    private fun createChannel() {
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Multi-number SMS", NotificationManager.IMPORTANCE_LOW),
-        )
-    }
-
-    private fun saveConfig(intent: Intent) {
-        getSharedPreferences("sms-router-$slot", MODE_PRIVATE).edit()
-            .putString(EXTRA_ACCOUNT_KEY, intent.getStringExtra(EXTRA_ACCOUNT_KEY))
-            .putString(EXTRA_E164, intent.getStringExtra(EXTRA_E164))
-            .putString(EXTRA_PASSWORD, intent.getStringExtra(EXTRA_PASSWORD))
-            .putString(EXTRA_SIP_PASSWORD, intent.getStringExtra(EXTRA_SIP_PASSWORD))
-            .putString(EXTRA_ROOT_DER, intent.getStringExtra(EXTRA_ROOT_DER))
-            .apply()
-    }
-
-    private fun savedConfigIntent(): Intent {
-        val prefs = getSharedPreferences("sms-router-$slot", MODE_PRIVATE)
-        return Intent().apply {
-            putExtra(EXTRA_ACCOUNT_KEY, prefs.getString(EXTRA_ACCOUNT_KEY, ""))
-            putExtra(EXTRA_E164, prefs.getString(EXTRA_E164, ""))
-            putExtra(EXTRA_PASSWORD, prefs.getString(EXTRA_PASSWORD, ""))
-            putExtra(EXTRA_SIP_PASSWORD, prefs.getString(EXTRA_SIP_PASSWORD, ""))
-            putExtra(EXTRA_ROOT_DER, prefs.getString(EXTRA_ROOT_DER, ""))
-        }
-    }
-
-    private val notificationId get() = 12300 + slot
 
     companion object {
-        const val ACTION_CONFIGURE = "pm.sox.rin.CONFIGURE_SMS_ROUTER"
-        const val ACTION_STOP = "pm.sox.rin.STOP_SMS_ROUTER"
-        const val EXTRA_ACCOUNT_KEY = "accountKey"
-        const val EXTRA_E164 = "e164"
-        const val EXTRA_PASSWORD = "password"
-        const val EXTRA_SIP_PASSWORD = "sipPassword"
-        const val EXTRA_ROOT_DER = "rootDer"
         private const val CHANNEL = "rinkx_multi_sms"
-        private const val RENEW_INTERVAL = 20 * 60 * 1000L
-        private const val RETRY_INTERVAL = 30 * 1000L
-        private const val APP_KEY = "50f3e61050214e8e05a44095"
-        private const val SERVER =
-            "Router:tls -h awstlsa.jegotrip.com.cn -p 10900 -ri 30682;" +
-                "tls -h awstlsb.jegotrip.com.cn -p 10900 -ri 30692"
-        @Volatile private var instance: SmsRouterService? = null
-
-        @JvmStatic
-        fun notified(name: String, cookie: Int, info: String?): Int {
-            instance?.handleNotify(name, info)
-            return 0
-        }
     }
 }
 
-class SmsRouter0Service : SmsRouterService() {
-    override val slot = 0
-}
-class SmsRouter1Service : SmsRouterService() {
-    override val slot = 1
-}
+class SmsRouter0Service : SmsRouterService() { override val slot = 0 }
+class SmsRouter1Service : SmsRouterService() { override val slot = 1 }
 class SmsRouter2Service : SmsRouterService() { override val slot = 2 }
 class SmsRouter3Service : SmsRouterService() { override val slot = 3 }
+class SmsRouter4Service : SmsRouterService() { override val slot = 4 }
