@@ -1,6 +1,6 @@
 # Jochen
 
-Jochen 是 [Rindt](../README.md) 的自建服务器。它同时监听多个无忧行号码，按设置把短信和来电转到 Telegram、Bark 和 iPhone 上的 Rindt，并提供密码保护的中文管理网页。
+Jochen 是 Rindt 的自建服务器。它同时监听多个无忧行号码，按设置把短信和来电转到 Telegram、Bark 和 iPhone 上的 Rindt，并提供密码保护的中文管理网页。[Rindt 项目首页](https://github.com/iebb/Rindt)
 
 ## 运行要求
 
@@ -25,7 +25,7 @@ sudo chmod 600 config.toml
 sudo ./jochen --config config.toml install
 ```
 
-发布包包含 `jochen`、`bin/jochen-monitor`、配置样例和 `certs/`。v1.0.1 还不支持 iOS 接入；需要 iOS 推送时请从源码构建。
+发布包包含 `jochen`、`bin/jochen-monitor`、配置样例和 `certs/`。iOS 接入需要 Jochen 1.0.27 或更新版本。
 
 ### 从源码运行
 
@@ -59,7 +59,7 @@ ssh -L 8080:127.0.0.1:8080 your-server
 ## 导入号码
 
 - 在 Rindt「账号」页点「导出」，把剪贴板中的 JSON 粘贴到网页「账户」页导入。「合并并更新」保留其他号码；「替换全部账户」只保留本次导入的号码。
-- iPhone 上的 Rindt 连接 Jochen 后，可以直接上传号码，见 [iOS 文档](../docs/ios.md)。
+- iPhone 上的 Rindt 连接 Jochen 后，可以直接上传号码。[iOS 使用说明](https://github.com/iebb/Rindt/blob/master/docs/ios.md)
 
 账户保存在 `.local/accounts.json`。号码登录失效时，在 Rindt 重新登录，再导出或同步一次。
 
@@ -131,7 +131,7 @@ certificate_path = "" # 留空使用内置推送身份
 bundle_id = "eu.badasstemple.juice"
 ```
 
-这两项也可以在网页「iOS 接入」中开启。`mobile.api_token` 只用于兼容旧版客户端，新部署留空。iPhone 端的设置、设备关联和排查见 [iOS 文档](../docs/ios.md)；推送身份的范围、更新和自定义 App 的配置见 [推送证书说明](certs/apns/README.md)。
+这两项也可以在网页「iOS 接入」中开启。`mobile.api_token` 只用于兼容旧版客户端，新部署留空。[iOS 设备关联与排查](https://github.com/iebb/Rindt/blob/master/docs/ios.md) · [推送证书与自定义 App](certs/apns/README.md)
 
 启用 iOS 接入后，可以这样检查反向代理，正常情况下依次返回 `{"status": "ok"}`、401 和 403：
 

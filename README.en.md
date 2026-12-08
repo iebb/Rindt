@@ -32,9 +32,9 @@ Jochen server:
 | Receive calls and SMS on an iPhone in the background | [docs/ios.md](docs/ios.md) |
 | Forward SMS and calls to Telegram or Bark | [justcall/README.md](justcall/README.md) |
 
-Android APKs (arm64-v8a) and Jochen Linux builds (x64 and arm64) are available on [GitHub Releases](https://github.com/iebb/Rindt/releases). Release v1.0.1 predates iOS pairing. Build Jochen from `master` for iOS push.
+Android APKs (arm64-v8a) and Jochen Linux builds (x64 and arm64) are available on [GitHub Releases](https://github.com/iebb/Rindt/releases). iOS pairing and push require Jochen 1.0.27 or later.
 
-To install Rindt on an iPhone, install TestFlight and open the invitation. Apple's page lists the beta as “juice.”. [Join the iOS beta](https://testflight.apple.com/join/cdtZvpQr)
+Install TestFlight on your iPhone, then open the invitation for the beta listed by Apple as “juice.” [Join the iOS beta](https://testflight.apple.com/join/cdtZvpQr)
 
 ## Repository
 

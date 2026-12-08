@@ -12,14 +12,14 @@ GitHub Actions 的「Release Rindt and Jochen」工作流（[release.yml](.githu
 
 1. 同步两个版本号：`rinkx/pubspec.yaml` 的 `version`（`+` 后的构建号每次递增）和 `justcall/justcall/__init__.py` 的 `__version__`。
 2. 提交到 `master`，等待 CI 通过。
-3. 推送与版本号一致的标签，例如版本号为 1.0.22 时：
+3. 推送与版本号一致的标签，例如版本号为 1.0.27 时：
 
    ```sh
-   git tag v1.0.22
-   git push origin v1.0.22
+   git tag v1.0.27
+   git push origin v1.0.27
    ```
 
-   也可以在 Actions 页面手动运行工作流并填写标签。
+   也可以在 Actions 页面选择 `master`，手动运行工作流并填写对应标签。
 
 工作流先运行 Rindt 和 Jochen 的测试，再构建，并检查 APK 的包名、签名和 ABI。同一标签再次运行时，Release 中的同名文件会被替换。
 

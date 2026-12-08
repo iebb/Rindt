@@ -7,23 +7,55 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag
+        description: Release tag matching the version in the checked-out source (vX.Y.Z)
         required: true
-        default: v1.0.0
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  version:
+    name: Check release versions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate tag and project versions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["RELEASE_TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              raise SystemExit("The release tag must use vX.Y.Z")
+          version = tag[1:]
+          rindt = pathlib.Path("rinkx/pubspec.yaml").read_text()
+          jochen = pathlib.Path("justcall/justcall/__init__.py").read_text()
+          if not re.search(rf"^version: {re.escape(version)}\+\d+$", rindt, re.M):
+              raise SystemExit("The tag must match the Rindt version in pubspec.yaml")
+          if not re.search(rf'^__version__ = "{re.escape(version)}"$', jochen, re.M):
+              raise SystemExit("The tag must match the Jochen version")
+          PY
+
+          TAG_REF="refs/tags/$RELEASE_TAG"
+          TAG_COMMIT="$(git ls-remote origin "$TAG_REF" "$TAG_REF^{}" | awk 'END {print $1}')"
+          if [[ -n "$TAG_COMMIT" && "$TAG_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "The release tag points to a different commit." >&2
+            exit 1
+          fi
+
   rindt-android:
     name: Rindt Android arm64
+    needs: version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -90,11 +122,15 @@ jobs:
         shell: bash
         run: |
           VERSION="${RELEASE_TAG#v}"
+          BUILD="$(sed -n 's/^version: .*+\([0-9][0-9]*\)$/\1/p' rinkx/pubspec.yaml)"
           APK="rinkx/build/app/outputs/flutter-apk/app-release.apk"
           test -f "$APK"
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          "$AAPT" dump badging "$APK" | grep -F "package: name='pm.sox.rin'"
+          PACKAGE="$("$AAPT" dump badging "$APK" | sed -n '/^package:/p')"
+          [[ "$PACKAGE" == *"name='pm.sox.rin'"* &&
+             "$PACKAGE" == *"versionName='$VERSION'"* &&
+             "$PACKAGE" == *"versionCode='$BUILD'"* ]]
           "$APKSIGNER" verify --verbose "$APK"
           mapfile -t ABIS < <(zipinfo -1 "$APK" | awk -F/ '/^lib\// {print $2}' | sort -u)
           test "${#ABIS[@]}" -eq 1
@@ -113,6 +149,7 @@ jobs:
 
   jochen-linux:
     name: Jochen Linux ${{ matrix.arch }}
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -164,10 +201,14 @@ jobs:
           cp justcall/bin/jochen-monitor "release/$NAME/bin/jochen-monitor"
           cp justcall/config.example.toml "release/$NAME/config.example.toml"
           cp justcall/README.md "release/$NAME/README.md"
+          cp LICENSE "release/$NAME/LICENSE"
           cp justcall/THIRD_PARTY_NOTICES.md "release/$NAME/THIRD_PARTY_NOTICES.md"
           cp justcall/certs/juphoon-ca.pem "release/$NAME/certs/juphoon-ca.pem"
           cp justcall/certs/apns/README.md "release/$NAME/certs/apns/"
           cp justcall/certs/apns/juice.pem "release/$NAME/certs/apns/"
+          cp -R justcall/docs "release/$NAME/docs"
+          mkdir -p "release/$NAME/deploy"
+          cp justcall/deploy/apache-mobile.conf.example "release/$NAME/deploy/"
           chmod 0755 "release/$NAME/jochen" "release/$NAME/bin/jochen-monitor"
           tar -C release -czf "release/$NAME.tar.gz" "$NAME"
           cd release
@@ -184,6 +225,8 @@ jobs:
 
   publish:
     name: Publish GitHub release
+    permissions:
+      contents: write
     needs:
       - rindt-android
       - jochen-linux

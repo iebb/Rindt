@@ -58,7 +58,7 @@ Rindt 可以单独使用，直接连接无忧行服务。需要 Telegram 或 Bar
 
 ## 下载
 
-- Android APK（arm64-v8a）和 Jochen Linux 版（x64、arm64）在 [GitHub Releases](https://github.com/iebb/Rindt/releases)，每个文件都附有 SHA-256 校验文件。目前的 v1.0.1 发布包还不支持 iOS 接入；需要 iOS 推送时，请从源码构建 Jochen。
+- Android APK（arm64-v8a）和 Jochen Linux 版（x64、arm64）在 [GitHub Releases](https://github.com/iebb/Rindt/releases)，每个文件都附有 SHA-256 校验文件。iOS 接入需要 Jochen 1.0.27 或更新版本。
 - iOS 版通过 TestFlight 分发。先在 iPhone 上安装 TestFlight，再打开邀请链接。Apple 的页面会显示「juice.」。[加入 iOS 公测](https://testflight.apple.com/join/cdtZvpQr)
 
 ## 文档

@@ -45,7 +45,7 @@ sequenceDiagram
 
 ## 连接 Jochen
 
-开始前，Jochen 需要可以通过 HTTPS 访问，见服务器文档的「iOS 接入与 HTTPS」。GitHub Releases 中的 v1.0.1 还不支持 iOS 接入，请使用当前 `master` 构建的 Jochen。
+开始前，安装 Jochen 1.0.27 或更新版本，并通过 HTTPS 提供 iOS 接入。设置方法见 [Jochen 部署与配置](../justcall/README.md)。
 
 在 Jochen 管理网页：
 
