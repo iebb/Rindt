@@ -1,6 +1,6 @@
 # iOS 构建与 TestFlight
 
-当前 iOS 构建对应 Nekoko LLC（Team ID `NG3BPUMQ4N`）的 `eu.badasstemple.juice`，仅分发到 TestFlight。Android 包名仍是 `pm.sox.rin`。
+当前 iOS 构建对应 Nekoko LLC（Team ID `NG3BPUMQ4N`）的 `eu.badasstemple.juice`，通过 TestFlight 分发。Apple 的邀请页显示为「juice.」。[加入 iOS 公测](https://testflight.apple.com/join/cdtZvpQr)
 
 ## 图标
 

@@ -5,7 +5,7 @@ Rindt iOS 可以单独使用，也可以连接自建的 [Jochen 服务器](../ju
 ## 安装
 
 - 需要 iOS 16 或更新版本。
-- Rindt iOS 目前只通过 TestFlight 测试分发（Bundle ID `eu.badasstemple.juice`），还没有公开测试链接，也没有 App Store 版本。
+- 先在 iPhone 上安装 TestFlight，再打开邀请链接并安装「juice.」测试版（Bundle ID `eu.badasstemple.juice`）。[加入 iOS 公测](https://testflight.apple.com/join/cdtZvpQr)
 - 自行构建见 [iOS 构建与 TestFlight](../rinkx/docs/testflight.md)。更换 Bundle ID 后，内置推送身份不再适用，需要在 Jochen 中配置自己的推送证书或密钥，见 [推送证书说明](../justcall/certs/apns/README.md)。
 
 ## 登录与号码托管

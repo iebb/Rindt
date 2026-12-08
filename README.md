@@ -59,7 +59,7 @@ Rindt 可以单独使用，直接连接无忧行服务。需要 Telegram 或 Bar
 ## 下载
 
 - Android APK（arm64-v8a）和 Jochen Linux 版（x64、arm64）在 [GitHub Releases](https://github.com/iebb/Rindt/releases)，每个文件都附有 SHA-256 校验文件。目前的 v1.0.1 发布包还不支持 iOS 接入；需要 iOS 推送时，请从源码构建 Jochen。
-- iOS 版目前只通过 TestFlight 测试分发，还没有公开测试链接；也可以自行构建，见 [iOS 构建与 TestFlight](rinkx/docs/testflight.md)。
+- iOS 版通过 TestFlight 分发。先在 iPhone 上安装 TestFlight，再打开邀请链接。Apple 的页面会显示「juice.」。[加入 iOS 公测](https://testflight.apple.com/join/cdtZvpQr)
 
 ## 文档
 
@@ -81,3 +81,7 @@ Rindt 可以单独使用，直接连接无忧行服务。需要 Telegram 或 Bar
 | `.github/workflows/` | CI 和发布流程 |
 
 开发、测试和构建命令见 [Rindt 开发说明](rinkx/README.md) 和 [Jochen 文档的开发部分](justcall/README.md)。向 `master` 推送和每个拉取请求都会运行 CI：Jochen 的 Python 与 Go 测试、Rindt 的 Flutter 测试和 Android 构建，以及 iOS 原生测试。
+
+## 许可
+
+Rindt 和 Jochen 的项目源码采用 GNU Affero General Public License v3.0（`AGPL-3.0-only`）。第三方组件适用各自的条款。[许可证](LICENSE) · [第三方组件说明](THIRD_PARTY_NOTICES.md)
