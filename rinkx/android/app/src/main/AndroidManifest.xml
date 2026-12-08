@@ -41,7 +41,7 @@
         <service
             android:name=".InboxSyncService"
             android:exported="false"
-            android:foregroundServiceType="remoteMessaging|microphone" />
+            android:foregroundServiceType="remoteMessaging" />
         <service
             android:name=".SmsRouter0Service"
             android:exported="false"
@@ -66,6 +66,11 @@
             android:name=".SmsRouter4Service"
             android:exported="false"
             android:process=":sms4"
+            android:foregroundServiceType="remoteMessaging|microphone" />
+        <service
+            android:name=".TemporaryCallService"
+            android:exported="false"
+            android:process=":temporary_call"
             android:foregroundServiceType="remoteMessaging|microphone" />
         <receiver android:name=".AccountSessionReceiver" android:exported="false" />
         <receiver

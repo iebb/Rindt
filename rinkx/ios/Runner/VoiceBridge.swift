@@ -246,7 +246,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
     configureSystemCalling()
     reconcileOwnership()
     backend.connect()
-    if pollTimer == nil {
+  }
+
+  private func updatePollTimer() {
+    if handles.isEmpty && (current?.mediaHandle ?? 0) == 0 {
+      pollTimer?.invalidate()
+      pollTimer = nil
+    } else if pollTimer == nil {
       let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in self?.poll() }
       pollTimer = timer
       RunLoop.main.add(timer, forMode: .common)
@@ -1081,6 +1087,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private func closeAccount(_ account: String, completion: @escaping () -> Void = {}) {
     if pendingAccountStops[account] != nil { pendingAccountStops[account]?.append(completion); return }
     guard let handle = handles.removeValue(forKey: account) else { completion(); return }
+    updatePollTimer()
     pendingAccountStops[account] = [completion]
     let runtime = accountRuntime
     DispatchQueue.global(qos: .userInitiated).async {
@@ -1215,7 +1222,13 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       try pem.write(to: ca, atomically: true, encoding: .utf8)
       let value: [String: Any] = ["ca_path": ca.path, "register_gateway": args["registerGateway"] as? Bool ?? true, "account": ["E164": account, "PhoneLoginToken": args["password"] ?? "", "SIPPassword": args["sipPwd"] ?? "", "DeviceId": backend.deviceID]]
       let data = try JSONSerialization.data(withJSONObject: value)
-      if let json = String(data: data, encoding: .utf8) { let handle = accountRuntime.start(json); if handle != 0 { handles[account] = handle } }
+      if let json = String(data: data, encoding: .utf8) {
+        let handle = accountRuntime.start(json)
+        if handle != 0 {
+          handles[account] = handle
+          updatePollTimer()
+        }
+      }
     } catch { emitStatus(account, state: "failed", detail: error.localizedDescription) }
   }
   private func ownsLocalAccount(_ account: String) -> Bool { localSessions[account] != nil && localSessions[account]?["serverOnly"] as? Bool != true }
@@ -1227,7 +1240,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   func poll() {
     for (account, handle) in handles {
       for _ in 0..<128 {
-        guard var event = accountRuntime.poll(handle) else { break }
+        guard handles[account] == handle, var event = accountRuntime.poll(handle) else { break }
         event["account"] = account; event["_source"] = "local"; self.event(event)
       }
     }
@@ -1461,7 +1474,10 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
   private func stopCallMedia(_ call: VoiceCall) {
     let handle = call.mediaHandle
     call.mediaHandle = 0
-    if handle != 0 { directMedia.stop(handle) }
+    if handle != 0 {
+      updatePollTimer()
+      directMedia.stop(handle)
+    }
   }
   private func mediaOffer(_ event: [String: Any], account: String) {
     guard let call = current, usesBackend(account), call.account == account,
@@ -1490,6 +1506,7 @@ final class VoiceBridge: NSObject, CXProviderDelegate, PKPushRegistryDelegate, Q
       ]
       call.mediaHandle = directMedia.start(value)
       if call.mediaHandle == 0 { requestMediaFallback(call) }
+      else { updatePollTimer() }
     } catch { requestMediaFallback(call) }
     emitCall()
   }

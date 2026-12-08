@@ -14,15 +14,16 @@ class ApiException implements Exception {
   final String message;
 
   bool get isAuthenticationFailure {
-    if (code == '401' || code == '403' || code == '429') return true;
-    final detail = '$code $message'.toLowerCase();
+    if (code == '401' || code == '403') return true;
+    final detail = '$code $message'.toLowerCase().replaceAll(RegExp(r'\s'), '');
     return const [
-      'token invalid',
-      'invalid token',
-      'token expired',
-      'expired token',
+      'tokeninvalid',
+      'invalidtoken',
+      'tokenexpired',
+      'expiredtoken',
       'token失效',
       'token过期',
+      'token不正确',
       '登录失效',
       '登录过期',
       '请先登录',
@@ -36,21 +37,35 @@ class ApiException implements Exception {
 }
 
 class CloudClient {
-  CloudClient({this.token, http.Client? httpClient})
-    : _http = httpClient ?? http.Client();
+  CloudClient({this.token, http.Client? httpClient}) : _http = httpClient;
 
   static const baseUrl = 'https://app3.jegotrip.com.cn/api/';
   static const lang = 'zh_CN';
 
   String? token;
-  http.Client _http;
+  http.Client? _http;
+  Future<http.Client>? _opening;
+  bool _closed = false;
 
-  void close() => _http.close();
+  void close() {
+    _closed = true;
+    _http?.close();
+    _http = null;
+  }
 
-  Future<http.Client> _client() async {
-    if (_http is _WrappedClient) return _http;
-    final inner = await TrustedClient.build();
-    return _http = _WrappedClient(IOClient(inner));
+  Future<http.Client> _client() {
+    if (_closed) throw StateError('HTTP client is closed');
+    final existing = _http;
+    if (existing != null) return Future.value(existing);
+    return _opening ??= TrustedClient.build()
+        .then<http.Client>((inner) {
+          if (_closed) {
+            inner.close(force: true);
+            throw StateError('HTTP client is closed');
+          }
+          return _http = _WrappedClient(IOClient(inner));
+        })
+        .whenComplete(() => _opening = null);
   }
 
   Uri _uri(String path) {
@@ -72,7 +87,7 @@ class CloudClient {
     }
     final data =
         jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-    if ('${data['code']}' != '0' || path == 'device/v1/sync') {
+    if (kDebugMode && '${data['code']}' != '0' && data['code'] is num) {
       debugPrint('RindtApi $path: code=${data['code']}');
     }
     if (encrypted) {

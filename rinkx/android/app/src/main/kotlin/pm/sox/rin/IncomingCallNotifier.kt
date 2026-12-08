@@ -14,7 +14,6 @@ import androidx.core.app.NotificationCompat
 
 class IncomingCallNotifier(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private var ringingNotification: Notification? = null
 
     fun show(callId: Int, number: String) {
         if (!manager.areNotificationsEnabled()) return
@@ -48,32 +47,21 @@ class IncomingCallNotifier(private val context: Context) {
             .setContentIntent(openIntent)
             .addAction(0, context.getString(R.string.decline_call), declineIntent)
             .addAction(0, context.getString(R.string.answer_call), answerIntent)
-        ringingNotification = builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
-        startRinging()
-    }
-
-    fun startRinging() {
-        ringingNotification?.let {
-            try {
-                manager.notify(NOTIFICATION_ID, it)
-            } catch (error: RuntimeException) {
-                // A rejected notification must not terminate the call connection.
-                Log.w("RindtNotification", "Could not post incoming call notification", error)
-            }
+        try {
+            val notification = builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
+            manager.notify(NOTIFICATION_ID, notification)
+        } catch (error: RuntimeException) {
+            // A rejected notification must not terminate the call connection.
+            Log.w("RindtNotification", "Could not post incoming call notification", error)
         }
     }
 
-    fun stopRinging() {
+    fun dismiss() {
         manager.cancel(NOTIFICATION_ID)
     }
 
-    fun dismiss() {
-        stopRinging()
-        ringingNotification = null
-    }
-
     private fun activityIntent(callId: Int, answer: Boolean): PendingIntent = PendingIntent.getActivity(
-        context, if (answer) 1 else 0,
+        context, callId,
         Intent(context, MainActivity::class.java).apply {
             action = if (answer) ACTION_ANSWER else ACTION_SHOW
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

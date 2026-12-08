@@ -393,7 +393,9 @@ class _InboxTabState extends State<_InboxTab> {
   void _accountChanged() {
     final accountKey = _currentAccountKey();
     if (_accountKey == accountKey) {
-      _selected.retainAll(_ids(widget.state.inboxRecords));
+      if (_selected.isNotEmpty) {
+        _selected.retainAll(_ids(widget.state.inboxRecords));
+      }
       return;
     }
     _accountKey = accountKey;
@@ -455,10 +457,10 @@ class _InboxTabState extends State<_InboxTab> {
       if (!mounted || _accountKey != owner) return;
       final byAccount = <String, Set<String>>{};
       for (final row in widget.state.inboxRecords) {
-        if (!_ids([row]).any(ids.contains)) continue;
-        byAccount
-            .putIfAbsent('${row['accountKey']}', () => {})
-            .add('${row['messageId']}');
+        final account = '${row['accountKey']}';
+        final message = '${row['messageId'] ?? ''}';
+        if (!ids.contains('$account\u0000$message')) continue;
+        byAccount.putIfAbsent(account, () => {}).add(message);
       }
       for (final entry in byAccount.entries) {
         await widget.state.deleteMessages(entry.key, entry.value);
@@ -524,17 +526,17 @@ class _InboxTabState extends State<_InboxTab> {
     return ListenableBuilder(
       listenable: state,
       builder: (context, _) {
-        final threads = _threads(state.inboxRecords);
+        final records = state.inboxRecords;
         final query = _search.text.trim();
-        final matches =
-            query.isEmpty
-                  ? <Map<String, dynamic>>[]
-                  : state.inboxRecords
-                        .where((row) => _matchesMessage(row, query))
-                        .toList()
-              ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
+        final threads = query.isEmpty ? _threads(records) : const <_Thread>[];
+        final matches = query.isEmpty
+            ? const <Map<String, dynamic>>[]
+            : (records.where((row) => _matchesMessage(row, query)).toList()
+                ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a))));
         final itemCount = query.isEmpty ? threads.length : matches.length;
-        final visibleIds = _ids(query.isEmpty ? state.inboxRecords : matches);
+        final visibleIds = _selecting
+            ? _ids(query.isEmpty ? records : matches)
+            : const <String>{};
         return CupertinoPageScaffold(
           navigationBar: CupertinoNavigationBar(
             backgroundColor: CupertinoColors.systemBackground.resolveFrom(
@@ -652,7 +654,7 @@ class _InboxTabState extends State<_InboxTab> {
                                       : _threadForMessage(message);
                                   final ids = _ids(
                                     message == null
-                                        ? state.inboxRecords.where(
+                                        ? records.where(
                                             (row) =>
                                                 '${row['userId']}' ==
                                                     thread.userId &&

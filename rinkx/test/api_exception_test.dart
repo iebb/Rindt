@@ -4,7 +4,14 @@ import 'package:rinkx/api/client.dart';
 void main() {
   test('classifies authentication failures', () {
     expect(ApiException('401', '').isAuthenticationFailure, isTrue);
-    expect(ApiException('429', '传入的token 不正确或已过期').isAuthenticationFailure, isTrue);
+    expect(
+      ApiException('429', '传入的token 不正确或已过期').isAuthenticationFailure,
+      isTrue,
+    );
+    expect(
+      ApiException('429', 'Too Many Requests').isAuthenticationFailure,
+      isFalse,
+    );
     expect(
       ApiException('100', 'token expired').isAuthenticationFailure,
       isTrue,

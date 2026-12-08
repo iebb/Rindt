@@ -336,15 +336,18 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         await notifications.start()
         if mobile is not None:
             await mobile.start()
-        if isinstance(sink, TelegramSink):
+        has_telegram = isinstance(sink, TelegramSink)
+        await _replay_pending(
+            config.session.parent / "monitor-events.jsonl",
+            sink, deliveries, notifications, mobile, defer_sms=has_telegram,
+        )
+        if has_telegram:
             if admin is not None:
                 admin.telegram_state = "connecting"
-            telegram_task = asyncio.create_task(_start_telegram(sink, config, deliveries, notifications, admin), name="telegram-connect")
+            telegram_task = asyncio.create_task(_start_telegram(sink, deliveries, admin), name="telegram-connect")
             sms_task = asyncio.create_task(_sms_delivery_loop(sink, deliveries), name="telegram-sms")
-        else:
-            if admin is not None:
-                admin.telegram_state = "disabled"
-            await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
+        elif admin is not None:
+            admin.telegram_state = "disabled"
         diagnostic_args = []
         if probe_after := os.environ.get("JOCHEN_PROBE_AFTER") or os.environ.get(
             "JUSTCALL_PROBE_AFTER"
@@ -386,7 +389,7 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
             try:
                 event = json.loads(line)
                 await _dispatch(event, sink, deliveries, notifications, mobile, admin,
-                                defer_sms=isinstance(sink, TelegramSink))
+                                defer_sms=has_telegram)
             except Exception:
                 log.exception("failed to process monitor event")
         return_code = await process.wait()
@@ -419,7 +422,7 @@ async def run(config: Config, mobile: MobileBackend | None = None, admin: WebAdm
         deliveries.close()
 
 
-async def _start_telegram(sink, config, deliveries, notifications, admin) -> None:
+async def _start_telegram(sink, deliveries, admin) -> None:
     """Telegram readiness is independent of the provider monitor and iOS."""
     try:
         await asyncio.wait_for(sink.start(), 20)
@@ -439,8 +442,7 @@ async def _start_telegram(sink, config, deliveries, notifications, admin) -> Non
         return
     if admin is not None:
         admin.telegram_state = "online"
-    await _replay_pending(config.session.parent / "monitor-events.jsonl", sink, deliveries, notifications)
-    await _deliver_pending_sms(sink, deliveries)
+    deliveries.sms_pending.set()
 
 
 async def _sms_delivery_loop(sink, deliveries: DeliveryStore) -> None:
@@ -558,17 +560,25 @@ async def _replay_pending(
     sink: TelegramSink,
     deliveries: DeliveryStore,
     notifications: NotificationManager | None = None,
+    mobile: MobileBackend | None = None,
+    *,
+    defer_sms: bool = False,
 ) -> None:
     if not path.is_file():
         return
     with path.open("r", encoding="utf-8") as source:
-        for line in source:
+        for line_number, line in enumerate(source, start=1):
             try:
                 event = json.loads(line)
+            except ValueError:
+                # The old monitor may have stopped midway through an append.
+                log.warning("Skipping unreadable buffered monitor event at line %d", line_number)
+                continue
+            try:
                 # Calls belong to the monitor session that emitted them; replaying
                 # a stale invitation would ring a phone with nothing to answer.
-                if event.get("type") == "sms":
-                    await _dispatch(event, sink, deliveries, notifications)
+                if isinstance(event, dict) and event.get("type") == "sms":
+                    await _dispatch(event, sink, deliveries, notifications, mobile, defer_sms=defer_sms)
             except Exception:
                 log.exception("failed to replay buffered monitor event")
                 raise

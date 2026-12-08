@@ -399,6 +399,19 @@ class RouterSession {
     await _native.invokeMethod<void>('startBackgroundSession');
   }
 
+  Future<void> stopBackgroundAccount(String account) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    await _native.invokeMethod<void>('stopAccount', {'accountKey': account});
+    if (_activeAccountKey == account) {
+      _loginGeneration++;
+      _activeAccountKey = '';
+      _historyAccountKey = '';
+      loggedIn = false;
+      status = 'offline';
+    }
+    updateAccountStatus(account, 'offline', authExpired: false);
+  }
+
   Future<void> setBackgroundStatus(String state) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     await _native.invokeMethod<void>('backgroundStatus', {'state': state});
@@ -424,11 +437,21 @@ class RouterSession {
         {'accounts': registrations},
       );
       final capacity = result?['capacity'] as int? ?? registrations.length;
+      for (final account in (result?['deferred'] as List? ?? const [])) {
+        if (account is String) {
+          updateAccountStatus(
+            account,
+            'failed',
+            detail: 'Could not start the account connection',
+          );
+        }
+      }
       for (var index = capacity; index < registrations.length; index++) {
         updateAccountStatus(
           '${registrations[index]['accountKey'] ?? ''}',
           'failed',
           detail: 'Background account limit reached',
+          errorCode: 'account_limit',
         );
       }
       _changes.add(null);
@@ -446,7 +469,12 @@ class RouterSession {
     lastError = null;
     try {
       final revision = _callRevision;
-      if (_activeCallRecord == null && !inCall) _resetRecordingScope();
+      if (_activeCallRecord == null && !inCall) {
+        _resetRecordingScope();
+        if (e164 != null && !_activeAccountKey.startsWith('free:')) {
+          _callAccountKey = e164;
+        }
+      }
       final result = await _native.invokeMapMethod<String, dynamic>('dial', {
         'number': number,
         'displayName': displayName,

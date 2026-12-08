@@ -47,12 +47,21 @@ class _Client extends CloudClient {
 }
 
 class _State extends AppState {
+  final invalidTokens = <String>{};
+
   @override
   Future<void> bootstrap() async {}
   @override
-  CloudClient createAccountClient(SavedAccount account) => _Client();
+  CloudClient createAccountClient(SavedAccount account) =>
+      invalidTokens.contains(account.httpToken) ? _ExpiredClient() : _Client();
   @override
   CloudClient createPublicClient() => _Client();
+}
+
+class _ExpiredClient extends _Client {
+  @override
+  Future<Map<String, dynamic>> getUser() async =>
+      throw ApiException('401', 'token expired');
 }
 
 void main() {
@@ -140,6 +149,24 @@ void main() {
         _second.e164,
       );
       expect(calls.where((call) => call.method == 'logout'), isEmpty);
+      expect(state.routerStatusFor(_first).online, isTrue);
+    },
+  );
+
+  test(
+    'an expired account is removed from Android background registration',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final state = await loaded();
+      state.invalidTokens.add(_second.httpToken);
+      await state.connectVoice();
+      final registrations =
+          calls
+                  .singleWhere((call) => call.method == 'syncSmsAccounts')
+                  .arguments['accounts']
+              as List;
+      expect(registrations.map((row) => row['e164']), [_first.e164]);
+      expect(state.accounts.last.loginExpired, isTrue);
       expect(state.routerStatusFor(_first).online, isTrue);
     },
   );

@@ -6,17 +6,18 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import androidx.core.content.ContextCompat;
 
 public final class ZpandTimer {
     static Context sContext;
     private static AlarmManager alarmManager;
     private static PendingIntent operation;
     private static BroadcastReceiver receiver;
-    private static boolean wakeup = true;
+    private static volatile boolean wakeup = true;
+    private static long deadline;
     private static final Handler handler = new Handler(Looper.getMainLooper());
     private static final Runnable timer = ZpandTimer::fire;
 
@@ -31,11 +32,8 @@ public final class ZpandTimer {
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) { fire(); }
         };
-        if (Build.VERSION.SDK_INT >= 33) {
-            sContext.registerReceiver(receiver, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            sContext.registerReceiver(receiver, new IntentFilter(action));
-        }
+        ContextCompat.registerReceiver(sContext, receiver,
+                new IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED);
         operation = PendingIntent.getBroadcast(sContext, 0,
                 new Intent(action).setPackage(sContext.getPackageName()).addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -58,18 +56,22 @@ public final class ZpandTimer {
     public static void setWakeup(boolean value) { wakeup = value; }
 
     private static void fire() {
-        stop();
+        synchronized (ZpandTimer.class) {
+            if (deadline == 0 || SystemClock.elapsedRealtime() < deadline) return;
+            stop();
+        }
         active();
     }
 
-    private static void start(long delayMs) {
+    private static synchronized void start(long delayMs) {
         AlarmManager manager = alarmManager;
         PendingIntent pending = operation;
         if (manager == null || pending == null) return;
         // Keep short timers accurate while awake; the alarm also runs after sleep.
         handler.removeCallbacks(timer);
-        handler.postDelayed(timer, delayMs);
-        long deadline = SystemClock.elapsedRealtime() + delayMs;
+        long delay = Math.max(0, delayMs);
+        deadline = SystemClock.elapsedRealtime() + delay;
+        handler.postDelayed(timer, delay);
         if (wakeup) {
             manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, pending);
         } else {
@@ -77,7 +79,8 @@ public final class ZpandTimer {
         }
     }
 
-    private static void stop() {
+    private static synchronized void stop() {
+        deadline = 0;
         handler.removeCallbacks(timer);
         if (alarmManager != null && operation != null) alarmManager.cancel(operation);
     }

@@ -15,7 +15,6 @@ import androidx.core.app.ServiceCompat
 import java.util.concurrent.atomic.AtomicInteger
 
 class InboxSyncService : Service() {
-    private var callActive = false
     private var connectionState = "connecting"
 
     override fun onCreate() {
@@ -29,7 +28,7 @@ class InboxSyncService : Service() {
     }
 
     private fun notification(): Notification {
-        val text = if (callActive) R.string.call_in_progress else when (connectionState) {
+        val text = when (connectionState) {
             "online" -> R.string.sync_connected
             "connecting", "registering" -> R.string.sync_connecting
             "loginExpired" -> R.string.sync_login_expired
@@ -46,10 +45,7 @@ class InboxSyncService : Service() {
     }
 
     private fun showForeground() {
-        var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
-        if (callActive && Build.VERSION.SDK_INT >= 30) {
-            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        }
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
         ServiceCompat.startForeground(
             this,
             SYNC_NOTIFICATION_ID,
@@ -58,13 +54,7 @@ class InboxSyncService : Service() {
         )
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.hasExtra(EXTRA_CALL_ACTIVE) == true) {
-            callActive = intent.getBooleanExtra(EXTRA_CALL_ACTIVE, false)
-            showForeground()
-        }
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,7 +67,6 @@ class InboxSyncService : Service() {
         private const val SYNC_CHANNEL = "rinkx_inbox_sync"
         private const val MESSAGE_CHANNEL = "rinkx_incoming_sms"
         private const val SYNC_NOTIFICATION_ID = 12001
-        private const val EXTRA_CALL_ACTIVE = "callActive"
         private val nextMessageId = AtomicInteger(12100)
         private var instance: InboxSyncService? = null
 
@@ -98,10 +87,6 @@ class InboxSyncService : Service() {
             service.connectionState = state
             service.getSystemService(NotificationManager::class.java)
                 .notify(SYNC_NOTIFICATION_ID, service.notification())
-        }
-
-        fun setCallActive(context: Context, active: Boolean) {
-            context.startService(Intent(context, InboxSyncService::class.java).putExtra(EXTRA_CALL_ACTIVE, active))
         }
 
         fun notifyMessage(context: Context, sender: String, text: String) {
